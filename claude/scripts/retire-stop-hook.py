@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""Remove one asynchronous Stop hook from a checkout's local Claude settings.
+
+Usage:
+  retire-stop-hook.py --checkout DIR                       preview
+  retire-stop-hook.py --checkout DIR --apply --expect-sha256 HEX
+  retire-stop-hook.py --rollback RECORD
+
+--command replaces the handler to look for (exact text). Preview prints the
+SHA-256 that --apply must be given, so an edit made in between is refused. The
+record of an apply (original bytes, removed handlers) is private and lives under
+$XDG_STATE_HOME/dotfiles/settings-edits. Rolling back re-arms the hook.
+
+Exit status: 0 done or nothing to do, 1 refused, 2 usage.
+Self-test: claude/scripts/tests/retire-stop-hook.test.py
+"""
+
+import argparse
+import contextlib
+import ctypes
+import errno
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+
+DEFAULT_COMMAND = "cd $CLAUDE_PROJECT_DIR && npm test 2>&1 | tail -20"
+AT_FDCWD = -100
+RENAME_EXCHANGE = 2
+
+
+class Refused(Exception):
+    """The edit cannot be made safely; the message says why."""
+
+
+# ── Pure core ──────────────────────────────────────────────────────
+
+
+def _unique(pairs):
+    found = {}
+    for key, value in pairs:
+        if key in found:
+            raise Refused(f"duplicate key {key!r}: rewriting the file would drop one of them")
+        found[key] = value
+    return found
+
+
+def _no_constant(name):
+    raise Refused(f"{name} is not JSON")
+
+
+def parse(raw):
+    """The settings document, or Refused for anything but the expected shape."""
+    try:
+        doc = json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_no_constant
+        )
+    except (ValueError, RecursionError) as error:
+        raise Refused(f"malformed JSON: {error}") from error
+    if not isinstance(doc, dict):
+        raise Refused("the settings are not a JSON object")
+    hooks = doc.get("hooks", {})
+    if not isinstance(hooks, dict):
+        raise Refused("hooks is not an object")
+    groups = hooks.get("Stop", [])
+    if not isinstance(groups, list):
+        raise Refused("hooks.Stop is not an array")
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+            raise Refused("a hooks.Stop entry is not an object with a hooks array")
+    return doc
+
+
+def render(doc, like):
+    """Serialise with the indentation and final newline of the original bytes."""
+    text = like.decode("utf-8")
+    indent = re.search(r"\n([ \t]+)\S", text)
+    body = json.dumps(doc, indent=indent.group(1) if indent else None, ensure_ascii=False)
+    return (body + ("\n" if text.endswith("\n") else "")).encode("utf-8")
+
+
+def matches(handler, command):
+    return (
+        isinstance(handler, dict)
+        and handler.get("type") == "command"
+        and handler.get("command") == command
+        and handler.get("async") is True
+    )
+
+
+def remove(doc, command):
+    """Drop matching handlers in place; return what is needed to put them back."""
+    groups = doc.get("hooks", {}).get("Stop", [])
+    removed = []
+    kept = []
+    for group_index, group in enumerate(groups):
+        found = [(i, h) for i, h in enumerate(group["hooks"]) if matches(h, command)]
+        rest = [h for h in group["hooks"] if not matches(h, command)]
+        shell = {key: value for key, value in group.items() if key != "hooks"}
+        removed += [
+            {"group": group_index, "index": i, "shell": shell, "dropped": not rest, "handler": h}
+            for i, h in found
+        ]
+        group["hooks"] = rest
+        if rest or not found:
+            kept.append(group)
+    if removed:
+        if kept:
+            doc["hooks"]["Stop"] = kept
+        else:
+            del doc["hooks"]["Stop"]
+    return removed
+
+
+def restore(doc, removed):
+    """Put removed handlers back, keeping every later edit. Count those added."""
+    groups = doc.setdefault("hooks", {}).setdefault("Stop", [])
+    present = [h for group in groups for h in group["hooks"]]
+    added = 0
+    home = {}
+    for item in removed:
+        if item["handler"] in present:
+            present.remove(item["handler"])
+            continue
+        key = item["group"]
+        if key not in home:
+            same = None
+            if not item["dropped"] and key < len(groups):
+                shell = {k: v for k, v in groups[key].items() if k != "hooks"}
+                same = groups[key] if shell == item["shell"] else None
+            if same is None:
+                same = dict(item["shell"], hooks=[])
+                groups.insert(min(key, len(groups)), same)
+            home[key] = same
+        home[key]["hooks"].insert(item["index"], item["handler"])
+        added += 1
+    return added
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+# ── Files ──────────────────────────────────────────────────────────
+
+
+def read_regular(path):
+    """Bytes and mode of a regular file, without following a symlink."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise Refused(f"{path} is a symlink") from error
+        raise Refused(f"cannot read {path}: {error.strerror}") from error
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused(f"{path} is not a regular file")
+        return handle.read(), stat.S_IMODE(info.st_mode)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_new(directory, prefix, raw, mode):
+    fd, name = tempfile.mkstemp(prefix=prefix, dir=directory)
+    with os.fdopen(fd, "wb") as handle:
+        os.fchmod(handle.fileno(), mode)
+        handle.write(raw)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return name
+
+
+def exchange(one, two):
+    libc = ctypes.CDLL(None, use_errno=True)
+    call = getattr(libc, "renameat2", None)
+    if call is None:
+        raise Refused("this system has no renameat2, so a concurrent edit cannot be detected")
+    if call(AT_FDCWD, os.fsencode(one), AT_FDCWD, os.fsencode(two), RENAME_EXCHANGE):
+        code = ctypes.get_errno()
+        raise Refused(f"cannot exchange {two}: {os.strerror(code)}")
+
+
+def replace_checked(path, raw, mode, expected):
+    """Swap the new bytes in, and swap back if the displaced file was not the one read.
+
+    A rename cannot be conditional on content. An exchange can be checked after the
+    fact, because the displaced file is still there to hash.
+    """
+    name = write_new(path.parent, ".settings-edit-", raw, mode)
+    drop = True
+    try:
+        exchange(name, path)
+        try:
+            displaced = read_regular(name)
+        except Refused:
+            displaced = None
+        if displaced is None or digest(displaced[0]) != expected:
+            drop = False
+            exchange(name, path)
+            drop = True
+            raise Refused(f"{path} changed during the edit; nothing was changed. Preview again.")
+        sync_directory(path.parent)
+    finally:
+        if drop:
+            os.unlink(name)
+        else:
+            print(f"retire-stop-hook: the displaced file is kept at {name}", file=sys.stderr)
+
+
+def state_directory():
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    return Path(base) / "dotfiles/settings-edits"
+
+
+@contextlib.contextmanager
+def edit_lock():
+    directory = state_directory()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(directory, 0o700)
+    with open(directory / "lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield directory
+
+
+def load(path):
+    found = read_regular(path)
+    if found is None:
+        return None
+    raw, mode = found
+    return raw, mode, parse(raw)
+
+
+# ── Commands ───────────────────────────────────────────────────────
+
+
+def settings_path(checkout):
+    root = Path(checkout).resolve()
+    if not root.is_dir():
+        raise Refused(f"{checkout} is not a directory")
+    return root / ".claude/settings.local.json"
+
+
+def apply(path, command, expected):
+    with edit_lock() as directory:
+        loaded = load(path)
+        if loaded is None:
+            print(f"{path}: no file, nothing to remove")
+            return
+        raw, mode, doc = loaded
+        removed = remove(doc, command)
+        if not removed:
+            print(f"{path}: no matching handler, nothing to remove")
+            return
+        before = digest(raw)
+        if before != expected:
+            raise Refused(f"{path} changed since the preview (now {before}). Preview again.")
+        inside = directory.resolve()
+        if path.parents[1] in (inside, *inside.parents):
+            raise Refused(f"the record directory {inside} is inside the checkout")
+        new = render(doc, raw)
+        record = {
+            "settings": str(path),
+            "original": raw.decode("utf-8"),
+            "after_sha256": digest(new),
+            "removed": removed,
+        }
+        body = json.dumps(record, indent=2).encode("utf-8")
+        saved = write_new(directory, "record-", body, 0o600)
+        sync_directory(directory)
+        replace_checked(path, new, mode, before)
+    print(f"{path}: removed {len(removed)} handler(s)")
+    print(f"record: {saved}")
+    print(f"undo:   retire-stop-hook.py --rollback {saved}")
+
+
+def read_record(path):
+    found = read_regular(path)
+    if found is None:
+        raise Refused(f"{path} does not exist")
+    try:
+        record = json.loads(found[0])
+        settings = Path(record["settings"])
+        original = record["original"].encode("utf-8")
+        after = record["after_sha256"]
+        removed = record["removed"]
+        sound = isinstance(after, str) and all(
+            isinstance(r["group"], int)
+            and isinstance(r["index"], int)
+            and isinstance(r["shell"], dict)
+            and isinstance(r["dropped"], bool)
+            and isinstance(r["handler"], dict)
+            for r in removed
+        )
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise Refused(f"{path} is not a record of an edit: {error!r}") from error
+    if not sound or not settings.is_absolute():
+        raise Refused(f"{path} is not a record of an edit")
+    return settings, original, after, removed
+
+
+def rollback(record):
+    settings, original, after, removed = read_record(record)
+    with edit_lock():
+        loaded = load(settings)
+        if loaded is None:
+            raise Refused(f"{settings} no longer exists; the original is in {record}")
+        raw, mode, doc = loaded
+        now = digest(raw)
+        if now == digest(original):
+            print(f"{settings}: already restored")
+            return
+        if now == after:
+            replace_checked(settings, original, mode, now)
+            print(f"{settings}: restored exactly")
+            return
+        added = restore(doc, removed)
+        if added:
+            replace_checked(settings, render(doc, raw), mode, now)
+        print(f"{settings}: put back {added} handler(s), later edits kept")
+
+
+def preview(path, command):
+    loaded = load(path)
+    if loaded is None:
+        print(f"{path}: no file, nothing to remove")
+        return
+    raw, _, doc = loaded
+    removed = remove(doc, command)
+    if not removed:
+        print(f"{path}: no matching handler, nothing to remove")
+        return
+    print(f"{path}: would remove from hooks.Stop")
+    for item in removed:
+        print("  " + json.dumps(item["handler"], ensure_ascii=False))
+    print(f"apply with: --apply --expect-sha256 {digest(raw)}")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--checkout")
+    what.add_argument("--rollback", metavar="RECORD")
+    parser.add_argument("--command", default=DEFAULT_COMMAND)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--expect-sha256")
+    args = parser.parse_args(argv)
+    if args.apply != bool(args.expect_sha256):
+        parser.error("--apply and --expect-sha256 go together; preview prints the value")
+    if args.rollback and args.apply:
+        parser.error("--rollback takes no --apply")
+    try:
+        if args.rollback:
+            rollback(args.rollback)
+        elif args.apply:
+            apply(settings_path(args.checkout), args.command, args.expect_sha256)
+        else:
+            preview(settings_path(args.checkout), args.command)
+    except (Refused, OSError) as error:
+        print(f"retire-stop-hook: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

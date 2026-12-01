@@ -683,6 +683,13 @@ if "$REPO_ROOT/claude/scripts/tests/hook-guards.test.sh"; then
 else
   fail "hook-guards suite failed (output above)"
 fi
+# The one-time settings edit that retires an asynchronous Stop hook rides here
+# too, so the existing CI step covers it.
+if python3 "$REPO_ROOT/claude/scripts/tests/retire-stop-hook.test.py"; then
+  ok "retire-stop-hook suite passed"
+else
+  fail "retire-stop-hook suite failed (output above)"
+fi
 
 echo ""
 echo "setup-dry-run: $pass passed, $failed failed"

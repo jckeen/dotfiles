@@ -897,3 +897,27 @@ for pending releases. User authorization and release ownership remain
 prerequisites for mutation, including when a standing order covers cleanup.
 Quarantine retains late writes; it does not prevent a filesystem owner from
 resuming work or creating a new directory at the original path.
+
+## Retiring an asynchronous Stop hook
+
+A `Stop` hook with `"async": true` in a checkout's
+`.claude/settings.local.json` starts a process after every response. When its
+command is a test suite, each response starts another full run. That file is
+local and Git-ignored, so no tracked change can repair it.
+`retire-stop-hook.py` edits one named checkout:
+
+```bash
+retire-stop-hook.py --checkout ~/dev/REPO                       # preview
+retire-stop-hook.py --checkout ~/dev/REPO --apply --expect-sha256 HEX
+retire-stop-hook.py --rollback RECORD                           # undo
+```
+
+The preview prints the exact `--apply` arguments. Only a handler with exactly
+the expected command and `"async": true` is removed (`--command` names a
+different one), and a checkout without it is a successful no-op. The original
+bytes are kept in a private record under `~/.local/state/dotfiles/settings-edits/`.
+A rollback restores the file exactly when nothing else has changed it, and
+otherwise puts back only the handler; either way the hook runs again after every
+response. A save that replaces the file during the edit is detected and kept. A
+program writing into the open file at that moment is not, so close its editor
+first.
