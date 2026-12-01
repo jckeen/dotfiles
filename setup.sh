@@ -1079,7 +1079,7 @@ fi
 #   pinned (default) — checksum-verified nodejs.org binary into ~/.local
 #   apt              — distro nodejs + npm (older, but fully distro-signed)
 #   skip             — don't install Node (npm-dependent steps will skip)
-NODE_VERSION="v24.22.1"
+NODE_VERSION="v24.22.3"
 
 # Map this host to a nodejs.org release asset basename (no .tar.gz), e.g.
 # node-v24.18.0-linux-x64. Linux only — macOS installs Node via brew.
