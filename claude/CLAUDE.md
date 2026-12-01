@@ -231,18 +231,20 @@ selection, handoff payload, and verdict-persistence mechanics: the
 - **Independent pull requests off the default branch are the default.** Stack
   only when one change cannot be built without another that is still open,
   and at most three layers deep. A stack is GitHub's native one, made with
-  the `gh stack` extension.
-  - *Merge* with `gh stack merge`; `gh pr merge` refuses a stacked pull
-    request. Where the base has a merge queue, each layer becomes a queue
-    entry with a build of its own.
+  the `gh stack` extension (`gh extension install github/gh-stack`).
+  - *Merge* a stack with `gh stack merge --yes`, not `gh pr merge`. Where the
+    base has a merge queue, each layer becomes a queue entry with a build of
+    its own.
   - *Land the whole stack at once.* When a lower layer lands alone, GitHub
-    replaces the commits of every layer above it, so a review receipt for the
-    old head no longer matches and each of those layers needs its required
-    review again.
-  - *Force-pushes:* `gh stack sync` and `gh stack rebase` force-push. They
-    are allowed without asking only on stack branches this session created;
-    on any other branch a force-push still confirms first. After GitHub has
-    rewritten a layer, fetch and reset to the remote head; do not sync.
+    replaces the commits of the layers above it, so a review receipt for an
+    old head no longer matches and those layers need their required review
+    again. After that, do not run `gh stack sync`: once the layer has no
+    unpushed commits, fetch and reset it to the remote head.
+  - *Force-pushes:* `gh stack sync`, `gh stack push` and `gh stack submit`
+    push with a lease and may rewrite the remote branches. Only these
+    commands may do so without asking, and only on a stack whose every branch
+    this session created. Every other force-push still confirms first,
+    `git push --force` on those same branches included.
 
 ## CI cost
 
