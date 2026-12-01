@@ -127,6 +127,24 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
     follows that code's current shape, and nothing existing is rewritten to
     conform.
 
+## Stacked Pull Requests
+
+- **Independent pull requests off the default branch are the default.** Stack
+  only when one change cannot be built without another that is still open,
+  and at most three layers deep. A stack is GitHub's native one, made with
+  the `gh stack` extension.
+  - *Merge* with `gh stack merge`; `gh pr merge` refuses a stacked pull
+    request. Where the base has a merge queue, each layer becomes a queue
+    entry with a build of its own.
+  - *Land the whole stack at once.* When a lower layer lands alone, GitHub
+    replaces the commits of every layer above it, so a review receipt for the
+    old head no longer matches and each of those layers needs its required
+    review again.
+  - *Force-pushes:* `gh stack sync` and `gh stack rebase` force-push. They
+    are allowed without asking only on stack branches this session created;
+    on any other branch a force-push still confirms first. After GitHub has
+    rewritten a layer, fetch and reset to the remote head; do not sync.
+
 ## CI Cost
 
 - **Hosted CI minutes are a budget, in every repo.** The target: the full

@@ -211,7 +211,8 @@ selection, handoff payload, and verdict-persistence mechanics: the
   commit or push unless asked, but a standing order may grant blanket
   authorization for ordinary commits/push. Destructive or shared-branch
   operations (force-push, rebase, branch deletion, pushing to a protected
-  branch) always confirm first.
+  branch) always confirm first. The one exception is in Stacked pull requests
+  below.
 - Use conventional commit messages: `type: short description` — the full type
   set is the one enforced by `claude/scripts/check-commit-format.sh`
   (`feat`, `fix`, `refactor`, `chore`, `docs`, `test`, `style`, `perf`,
@@ -224,6 +225,24 @@ selection, handoff payload, and verdict-persistence mechanics: the
   instruction surface are skipped and pass at once). Commit locally as often as you like,
   run lint/types/tests locally, and push when the change is ready for review
   or CI.
+
+## Stacked pull requests
+
+- **Independent pull requests off the default branch are the default.** Stack
+  only when one change cannot be built without another that is still open,
+  and at most three layers deep. A stack is GitHub's native one, made with
+  the `gh stack` extension.
+  - *Merge* with `gh stack merge`; `gh pr merge` refuses a stacked pull
+    request. Where the base has a merge queue, each layer becomes a queue
+    entry with a build of its own.
+  - *Land the whole stack at once.* When a lower layer lands alone, GitHub
+    replaces the commits of every layer above it, so a review receipt for the
+    old head no longer matches and each of those layers needs its required
+    review again.
+  - *Force-pushes:* `gh stack sync` and `gh stack rebase` force-push. They
+    are allowed without asking only on stack branches this session created;
+    on any other branch a force-push still confirms first. After GitHub has
+    rewritten a layer, fetch and reset to the remote head; do not sync.
 
 ## CI cost
 

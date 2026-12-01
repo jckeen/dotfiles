@@ -79,6 +79,8 @@ RULES=(
   "two-floor-grounding|two-floor grounding|project floor.*external floor"
   # CI cost standard (canon block ci-cost):
   "ci-cost|CI minutes are a budget"
+  # Stacked pull requests (canon block stacked-prs):
+  "stacked-prs|only on stack branches this session created"
   # Build standards (canon block build-standards, ADR-0010):
   "build-standards|build standards hold in every language"
 )

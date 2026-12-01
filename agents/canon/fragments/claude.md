@@ -174,7 +174,8 @@ selection, handoff payload, and verdict-persistence mechanics: the
   commit or push unless asked, but a standing order may grant blanket
   authorization for ordinary commits/push. Destructive or shared-branch
   operations (force-push, rebase, branch deletion, pushing to a protected
-  branch) always confirm first.
+  branch) always confirm first. The one exception is in Stacked pull requests
+  below.
 - Use conventional commit messages: `type: short description` — the full type
   set is the one enforced by `claude/scripts/check-commit-format.sh`
   (`feat`, `fix`, `refactor`, `chore`, `docs`, `test`, `style`, `perf`,
@@ -187,6 +188,10 @@ selection, handoff payload, and verdict-persistence mechanics: the
   instruction surface are skipped and pass at once). Commit locally as often as you like,
   run lint/types/tests locally, and push when the change is ready for review
   or CI.
+
+## Stacked pull requests
+
+<!-- include:stacked-prs -->
 
 ## CI cost
 

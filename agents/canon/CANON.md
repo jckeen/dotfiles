@@ -124,6 +124,26 @@ Claude Code carries the same ownership and verification rules in its fragment.
   change. Never save minutes by weakening what gates a merge.
 <!-- /canon:ci-cost -->
 
+## Stacked pull requests (every local runtime)
+
+<!-- canon:stacked-prs -->
+- **Independent pull requests off the default branch are the default.** Stack
+  only when one change cannot be built without another that is still open,
+  and at most three layers deep. A stack is GitHub's native one, made with
+  the `gh stack` extension.
+  - *Merge* with `gh stack merge`; `gh pr merge` refuses a stacked pull
+    request. Where the base has a merge queue, each layer becomes a queue
+    entry with a build of its own.
+  - *Land the whole stack at once.* When a lower layer lands alone, GitHub
+    replaces the commits of every layer above it, so a review receipt for the
+    old head no longer matches and each of those layers needs its required
+    review again.
+  - *Force-pushes:* `gh stack sync` and `gh stack rebase` force-push. They
+    are allowed without asking only on stack branches this session created;
+    on any other branch a force-push still confirms first. After GitHub has
+    rewritten a layer, fetch and reset to the remote head; do not sync.
+<!-- /canon:stacked-prs -->
+
 ## Build standards (every runtime, cloud included; ADR-0010)
 
 The shape of the code, in every language. The numbers live in each repo's lint
