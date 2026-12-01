@@ -916,6 +916,7 @@ The preview prints the exact `--apply` arguments. Only a handler with exactly
 the expected command and `"async": true` is removed (`--command` names a
 different one), and a checkout without it is a successful no-op. The original
 bytes are kept in a private record under `~/.local/state/dotfiles/settings-edits/`.
+Each record sits in a directory of its own that Git ignores, wherever that is.
 A rollback restores the file exactly when nothing else has changed it, and
 otherwise puts back only the handler; either way the hook runs again after every
 response. A save that replaces the file during the edit is detected and kept. A

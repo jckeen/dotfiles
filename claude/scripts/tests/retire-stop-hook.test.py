@@ -30,6 +30,7 @@ class RetireStopHook(unittest.TestCase):
         root = Path(self.temp.name).resolve()
         self.home = root / "home"
         self.home.mkdir()
+        self.extra = {}
         self.checkout = root / "checkout"
         (self.checkout / ".claude").mkdir(parents=True)
         self.settings = self.checkout / ".claude/settings.local.json"
@@ -60,10 +61,13 @@ class RetireStopHook(unittest.TestCase):
     def read(self):
         return json.loads(self.settings.read_text())
 
+    def env(self):
+        """For every child process: nothing inherited may say where to write or look."""
+        kept = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "GIT_"))}
+        return dict(kept, HOME=str(self.home), GIT_CONFIG_GLOBAL="/dev/null", **self.extra)
+
     def run_tool(self, *args):
-        env = dict(os.environ, HOME=str(self.home))
-        env.pop("XDG_STATE_HOME", None)
-        return subprocess.run([str(SCRIPT), *args], env=env, text=True, capture_output=True)
+        return subprocess.run([str(SCRIPT), *args], env=self.env(), text=True, capture_output=True)
 
     def preview(self):
         done = self.run_tool("--checkout", str(self.checkout))
@@ -170,12 +174,10 @@ class RetireStopHook(unittest.TestCase):
         return {p.read_bytes() for p in self.settings.parent.rglob("*") if p.is_file()}
 
     def git_sees(self):
-        subprocess.run(["git", "init", "-q", self.checkout], check=True)
+        subprocess.run(["git", "init", "-q", self.checkout], env=self.env(), check=True)
         done = subprocess.run(
             ["git", "-C", self.checkout, "ls-files", "-o", "--exclude-standard"],
-            env=dict(
-                os.environ, HOME=str(self.home), XDG_CONFIG_HOME="", GIT_CONFIG_GLOBAL="/dev/null"
-            ),
+            env=self.env(),
             text=True,
             capture_output=True,
             check=True,
@@ -226,9 +228,57 @@ class RetireStopHook(unittest.TestCase):
         original = self.settings.read_bytes()
         done = self.apply(self.preview())
         undo = re.search(r"^undo: +(.+)$", done.stdout, re.M).group(1)
-        env = dict(os.environ, HOME=str(self.home))
-        subprocess.run(["sh", "-c", undo], env=env, check=True, capture_output=True)
+        subprocess.run(["sh", "-c", undo], env=self.env(), check=True, capture_output=True)
         self.assertEqual(self.settings.read_bytes(), original)
+
+    def test_a_record_in_an_enclosing_worktree_is_hidden_from_git(self):
+        service = self.checkout / "service"
+        (service / ".claude").mkdir(parents=True)
+        self.settings = self.settings.rename(service / ".claude/settings.local.json")
+        self.extra = {"XDG_STATE_HOME": str(self.checkout / "state")}
+        whole, self.checkout = self.checkout, service
+        record = Path(self.applied_record())
+        self.checkout = whole
+        self.assertIn(whole, record.parents)
+        self.assertNotIn(str(record.relative_to(whole)), self.git_sees())
+        self.assertFalse([name for name in self.git_sees() if "edit-" in name])
+
+    def test_every_copy_is_written_after_its_ignore_rule_is_durable(self):
+        synced = set()
+        fsync, write_new = tool.os.fsync, tool.write_new
+
+        def recording_fsync(fd):
+            fsync(fd)
+            info = os.fstat(fd)
+            synced.add((info.st_ino, info.st_size if stat.S_ISREG(info.st_mode) else None))
+
+        def checked(directory, *args):
+            for path in (directory / ".gitignore", directory, directory.parent):
+                info = path.stat()
+                size = info.st_size if path.is_file() else None
+                self.assertIn((info.st_ino, size), synced, path)
+            return write_new(directory, *args)
+
+        self.addCleanup(setattr, tool.os, "fsync", fsync)
+        self.addCleanup(setattr, tool, "write_new", write_new)
+        before = os.environ.get("XDG_STATE_HOME")
+        self.addCleanup(
+            lambda: os.environ.pop("XDG_STATE_HOME")
+            if before is None
+            else os.environ.update(XDG_STATE_HOME=before)
+        )
+        os.environ["XDG_STATE_HOME"] = str(self.home / "state")
+        sha = self.preview()
+        tool.os.fsync, tool.write_new = recording_fsync, checked
+        tool.apply(self.settings, COMMAND, sha)
+
+    def test_rollback_tells_true_from_one(self):
+        self.write({"hooks": {"Stop": [{"hooks": [dict(TARGET, **{"async": 1}), TARGET]}]}})
+        record = self.applied_record()
+        self.write(dict(self.read(), later=1))
+        self.assertEqual(self.run_tool("--rollback", record).returncode, 0)
+        flags = [h["async"] for h in self.read()["hooks"]["Stop"][0]["hooks"]]
+        self.assertEqual([type(flag) for flag in flags], [int, bool])
 
     def test_a_damaged_record_is_refused(self):
         record = Path(self.applied_record())
@@ -271,6 +321,8 @@ class RetireStopHook(unittest.TestCase):
             b'{"a": 1, "a": 2}',
             b'{"a": NaN}',
             b'{"a": 1e400}',
+            b'{"a": -0}',
+            b'{"a": 1e-99999999999999999999}',
             b'{"a": 0.10000000000000000001}',
             b'{"hooks": []}',
             b'{"hooks": {"Stop": {}}}',

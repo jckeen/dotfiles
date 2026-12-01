@@ -65,6 +65,18 @@ def _exact_float(text):
     return value
 
 
+def _exact_int(text):
+    value = int(text)
+    if str(value) != text:
+        raise Refused(f"the number {text} would change if the file were rewritten")
+    return value
+
+
+def identity(value):
+    """JSON text to compare by: Python's == holds true, 1 and 1.0 to be the same."""
+    return json.dumps(value, sort_keys=True)
+
+
 def parse(raw):
     """The settings document, or Refused for anything but the expected shape."""
     try:
@@ -73,8 +85,9 @@ def parse(raw):
             object_pairs_hook=_unique,
             parse_constant=_no_constant,
             parse_float=_exact_float,
+            parse_int=_exact_int,
         )
-    except (ValueError, RecursionError) as error:
+    except (ValueError, ArithmeticError, RecursionError) as error:
         raise Refused(f"malformed JSON: {error}") from error
     if not isinstance(doc, dict):
         raise Refused("the settings are not a JSON object")
@@ -99,7 +112,7 @@ def render(doc, like):
         raw = (body + ("\n" if text.endswith("\n") else "")).encode("utf-8")
     except UnicodeEncodeError as error:
         raise Refused(f"a string cannot be written back as UTF-8: {error.reason}") from error
-    if parse(raw) != doc:
+    if identity(parse(raw)) != identity(doc):
         raise Refused("the settings would change if the file were rewritten")
     return raw
 
@@ -140,19 +153,20 @@ def remove(doc, command):
 def restore(doc, removed):
     """Put removed handlers back, keeping every later edit. Count those added."""
     groups = doc.setdefault("hooks", {}).setdefault("Stop", [])
-    present = [h for group in groups for h in group["hooks"]]
+    present = [identity(h) for group in groups for h in group["hooks"]]
     added = 0
     home = {}
     for item in removed:
-        if item["handler"] in present:
-            present.remove(item["handler"])
+        handler = identity(item["handler"])
+        if handler in present:
+            present.remove(handler)
             continue
         key = item["group"]
         if key not in home:
             same = None
             if not item["dropped"] and key < len(groups):
                 shell = {k: v for k, v in groups[key].items() if k != "hooks"}
-                same = groups[key] if shell == item["shell"] else None
+                same = groups[key] if identity(shell) == identity(item["shell"]) else None
             if same is None:
                 same = dict(item["shell"], hooks=[])
                 groups.insert(min(key, len(groups)), same)
@@ -253,6 +267,22 @@ def snapshot_or_none(path):
         return None
 
 
+def hidden_directory(parent, prefix):
+    """A fresh private directory that Git ignores, durably so before anything is put in it.
+
+    Every copy of the settings goes into one, so a worktree around it cannot see it.
+    """
+    directory = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    ignore = directory / ".gitignore"
+    with open(ignore, "x") as handle:
+        handle.write("*\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    sync_directory(directory)
+    sync_directory(parent)
+    return directory, ignore
+
+
 @contextlib.contextmanager
 def staging(beside):
     """A private directory on the same filesystem that Git ignores from its first file.
@@ -260,12 +290,12 @@ def staging(beside):
     It must be beside the settings for an exchange to be possible, and a crash can
     leave it there, so it carries its own ignore rule. It goes only when it is empty.
     """
-    directory = Path(tempfile.mkdtemp(prefix=".settings-edit-", dir=beside))
-    ignore = directory / ".gitignore"
+    directory, ignore = hidden_directory(beside, ".settings-edit-")
     try:
-        ignore.write_text("*\n")
         yield directory
     finally:
+        # The removal of a copy must not be undone by a crash that keeps that of its rule.
+        sync_directory(directory)
         if set(os.listdir(directory)) <= {ignore.name}:
             ignore.unlink(missing_ok=True)
             directory.rmdir()
@@ -304,7 +334,10 @@ def state_directory():
 @contextlib.contextmanager
 def edit_lock():
     directory = state_directory()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for each in (*reversed(directory.parents), directory):
+        if not each.is_dir():
+            each.mkdir(mode=0o700, exist_ok=True)
+            sync_directory(each.parent)
     os.chmod(directory, 0o700)
     with open(directory / "lock", "a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -352,8 +385,9 @@ def apply(path, command, expected):
         }
         body = json.dumps(record, indent=2).encode("utf-8")
         replaceable(found, path)
-        saved = write_new(directory, "record-", body, 0o600)
-        sync_directory(directory)
+        private, _ = hidden_directory(directory, "edit-")
+        saved = write_new(private, "record-", body, 0o600)
+        sync_directory(private)
         replace_checked(path, new, found)
     print(f"{path}: removed {len(removed)} handler(s)")
     print(f"record: {saved}")
