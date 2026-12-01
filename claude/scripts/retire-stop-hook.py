@@ -18,6 +18,7 @@ Self-test: claude/scripts/tests/retire-stop-hook.test.py
 import argparse
 import contextlib
 import ctypes
+from dataclasses import dataclass
 from decimal import Decimal
 import errno
 import fcntl
@@ -27,6 +28,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -167,8 +169,20 @@ def digest(raw):
 # ── Files ──────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True)
+class Snapshot:
+    """Everything about a file that replacing it could lose."""
+
+    raw: bytes
+    mode: int
+    owner: int
+    group: int
+    links: int
+    attributes: tuple
+
+
 def read_regular(path):
-    """Bytes and mode of a regular file, without following a symlink."""
+    """A snapshot of a regular file, without following a symlink; None if absent."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -178,10 +192,28 @@ def read_regular(path):
             raise Refused(f"{path} is a symlink") from error
         raise Refused(f"cannot read {path}: {error.strerror}") from error
     with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
+        info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise Refused(f"{path} is not a regular file")
-        return handle.read(), stat.S_IMODE(info.st_mode)
+        names = os.listxattr(fd) if hasattr(os, "listxattr") else []
+        return Snapshot(
+            handle.read(),
+            stat.S_IMODE(info.st_mode),
+            info.st_uid,
+            info.st_gid,
+            info.st_nlink,
+            tuple((name, os.getxattr(fd, name)) for name in sorted(names)),
+        )
+
+
+def replaceable(found, path):
+    """Refuse a file that a new file of ours could not faithfully stand in for."""
+    if found.owner != os.geteuid():
+        raise Refused(f"{path} belongs to another user")
+    if found.links != 1:
+        raise Refused(f"{path} has other hard links, which an edit would detach")
+    if found.attributes:
+        raise Refused(f"{path} has extended attributes, which an edit would drop")
 
 
 def sync_directory(path):
@@ -192,10 +224,12 @@ def sync_directory(path):
         os.close(fd)
 
 
-def write_new(directory, prefix, raw, mode):
+def write_new(directory, prefix, raw, mode, group=None):
     fd, name = tempfile.mkstemp(prefix=prefix, dir=directory)
     with os.fdopen(fd, "wb") as handle:
-        os.fchmod(handle.fileno(), mode)
+        if group is not None and group != os.fstat(fd).st_gid:
+            os.fchown(fd, -1, group)
+        os.fchmod(fd, mode)
         handle.write(raw)
         handle.flush()
         os.fsync(handle.fileno())
@@ -212,35 +246,54 @@ def exchange(one, two):
         raise Refused(f"cannot exchange {two}: {os.strerror(code)}")
 
 
-def holds(path, digests):
-    """Whether the file is readable and its bytes are one of the known versions."""
+def snapshot_or_none(path):
     try:
-        found = read_regular(path)
+        return read_regular(path)
     except (Refused, OSError):
-        return False
-    return found is not None and digest(found[0]) in digests
+        return None
 
 
-def replace_checked(path, raw, mode, expected):
-    """Swap the new bytes in, and swap back if the displaced file was not the one read.
+@contextlib.contextmanager
+def staging(beside):
+    """A private directory on the same filesystem that Git ignores from its first file.
+
+    It must be beside the settings for an exchange to be possible, and a crash can
+    leave it there, so it carries its own ignore rule. It goes only when it is empty.
+    """
+    directory = Path(tempfile.mkdtemp(prefix=".settings-edit-", dir=beside))
+    ignore = directory / ".gitignore"
+    try:
+        ignore.write_text("*\n")
+        yield directory
+    finally:
+        if set(os.listdir(directory)) <= {ignore.name}:
+            ignore.unlink(missing_ok=True)
+            directory.rmdir()
+        else:
+            print(f"retire-stop-hook: another version is kept in {directory}", file=sys.stderr)
+
+
+def replace_checked(path, raw, expected):
+    """Swap new bytes in, and swap back if the displaced file was not the one read.
 
     A rename cannot be conditional on content. An exchange can be checked after the
-    fact, because the displaced file is still there to hash. Whatever ends up beside
-    the settings is deleted only when its bytes are the version read or the version
+    fact, because the displaced file is still there to compare. Whatever ends up in
+    the staging directory is deleted only when it is the version read or the version
     written; anything else is somebody's save and stays, on every way out.
     """
-    name = write_new(path.parent, ".settings-edit-", raw, mode)
-    try:
-        exchange(name, path)
-        if not holds(name, {expected}):
+    replaceable(expected, path)
+    with staging(path.parent) as directory:
+        name = Path(write_new(directory, "settings-", raw, expected.mode, expected.group))
+        written = read_regular(name)
+        try:
             exchange(name, path)
-            raise Refused(f"{path} changed during the edit, which was undone. Preview again.")
-        sync_directory(path.parent)
-    finally:
-        if holds(name, {expected, digest(raw)}):
-            os.unlink(name)
-        else:
-            print(f"retire-stop-hook: another version is kept at {name}", file=sys.stderr)
+            if snapshot_or_none(name) != expected:
+                exchange(name, path)
+                raise Refused(f"{path} changed during the edit, which was undone. Preview again.")
+            sync_directory(path.parent)
+        finally:
+            if snapshot_or_none(name) in (expected, written):
+                name.unlink()
 
 
 def state_directory():
@@ -260,10 +313,7 @@ def edit_lock():
 
 def load(path):
     found = read_regular(path)
-    if found is None:
-        return None
-    raw, mode = found
-    return raw, mode, parse(raw)
+    return None if found is None else (found, parse(found.raw))
 
 
 # ── Commands ───────────────────────────────────────────────────────
@@ -282,31 +332,32 @@ def apply(path, command, expected):
         if loaded is None:
             print(f"{path}: no file, nothing to remove")
             return
-        raw, mode, doc = loaded
+        found, doc = loaded
         removed = remove(doc, command)
         if not removed:
             print(f"{path}: no matching handler, nothing to remove")
             return
-        before = digest(raw)
+        before = digest(found.raw)
         if before != expected:
             raise Refused(f"{path} changed since the preview (now {before}). Preview again.")
         inside = directory.resolve()
         if path.parents[1] in (inside, *inside.parents):
             raise Refused(f"the record directory {inside} is inside the checkout")
-        new = render(doc, raw)
+        new = render(doc, found.raw)
         record = {
             "settings": str(path),
-            "original": raw.decode("utf-8"),
+            "original": found.raw.decode("utf-8"),
             "after_sha256": digest(new),
             "command": command,
         }
         body = json.dumps(record, indent=2).encode("utf-8")
+        replaceable(found, path)
         saved = write_new(directory, "record-", body, 0o600)
         sync_directory(directory)
-        replace_checked(path, new, mode, before)
+        replace_checked(path, new, found)
     print(f"{path}: removed {len(removed)} handler(s)")
     print(f"record: {saved}")
-    print(f"undo:   retire-stop-hook.py --rollback {saved}")
+    print("undo:   " + shlex.join([sys.argv[0], "--rollback", saved]))
 
 
 def read_record(path):
@@ -315,7 +366,7 @@ def read_record(path):
     if found is None:
         raise Refused(f"{path} does not exist")
     try:
-        record = json.loads(found[0])
+        record = json.loads(found.raw)
         settings = Path(record["settings"])
         original = record["original"].encode("utf-8")
         command = record["command"]
@@ -336,18 +387,18 @@ def rollback(record):
         loaded = load(settings)
         if loaded is None:
             raise Refused(f"{settings} no longer exists; the original is in {record}")
-        raw, mode, doc = loaded
-        now = digest(raw)
+        found, doc = loaded
+        now = digest(found.raw)
         if now == digest(original):
             print(f"{settings}: already restored")
             return
         if now == after:
-            replace_checked(settings, original, mode, now)
+            replace_checked(settings, original, found)
             print(f"{settings}: restored exactly")
             return
         added = restore(doc, removed)
         if added:
-            replace_checked(settings, render(doc, raw), mode, now)
+            replace_checked(settings, render(doc, found.raw), found)
         print(f"{settings}: put back {added} handler(s), later edits kept")
 
 
@@ -356,7 +407,7 @@ def preview(path, command):
     if loaded is None:
         print(f"{path}: no file, nothing to remove")
         return
-    raw, _, doc = loaded
+    found, doc = loaded
     removed = remove(doc, command)
     if not removed:
         print(f"{path}: no matching handler, nothing to remove")
@@ -364,7 +415,7 @@ def preview(path, command):
     print(f"{path}: would remove from hooks.Stop")
     for item in removed:
         print("  " + json.dumps(item["handler"], ensure_ascii=False))
-    print(f"apply with: --apply --expect-sha256 {digest(raw)}")
+    print(f"apply with: --apply --expect-sha256 {digest(found.raw)}")
 
 
 def main(argv):

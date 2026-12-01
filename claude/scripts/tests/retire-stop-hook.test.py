@@ -143,11 +143,11 @@ class RetireStopHook(unittest.TestCase):
         self.assertEqual(self.read(), self.doc)
 
     def test_a_save_racing_the_write_survives(self):
-        raw = self.settings.read_bytes()
+        read = tool.read_regular(self.settings)
         racing = b'{"saved": "by someone else"}\n'
         self.settings.write_bytes(racing)
         with self.assertRaises(tool.Refused):
-            tool.replace_checked(self.settings, b"{}", 0o600, tool.digest(raw))
+            tool.replace_checked(self.settings, b"{}", read)
         self.assertEqual(self.settings.read_bytes(), racing)
         self.assertEqual(os.listdir(self.settings.parent), [self.settings.name])
 
@@ -167,17 +167,31 @@ class RetireStopHook(unittest.TestCase):
         self.addCleanup(setattr, tool, "exchange", real)
 
     def versions(self):
-        return {p.read_bytes() for p in self.settings.parent.iterdir()}
+        return {p.read_bytes() for p in self.settings.parent.rglob("*") if p.is_file()}
+
+    def git_sees(self):
+        subprocess.run(["git", "init", "-q", self.checkout], check=True)
+        done = subprocess.run(
+            ["git", "-C", self.checkout, "ls-files", "-o", "--exclude-standard"],
+            env=dict(
+                os.environ, HOME=str(self.home), XDG_CONFIG_HOME="", GIT_CONFIG_GLOBAL="/dev/null"
+            ),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        return done.stdout.split()
 
     def test_a_second_save_during_the_undo_survives(self):
-        sha = tool.digest(self.settings.read_bytes())
+        read = tool.read_regular(self.settings)
         self.racing_exchange(b'{"save": "A"}', b'{"save": "B"}')
         with self.assertRaises(tool.Refused):
-            tool.replace_checked(self.settings, b"{}", 0o600, sha)
+            tool.replace_checked(self.settings, b"{}", read)
         self.assertIn(b'{"save": "B"}', self.versions())
+        self.assertEqual(self.git_sees(), [".claude/settings.local.json"])
 
     def test_an_interruption_after_the_exchange_keeps_the_save(self):
-        sha = tool.digest(self.settings.read_bytes())
+        read = tool.read_regular(self.settings)
         self.racing_exchange(b'{"save": "A"}')
         raced = tool.exchange
 
@@ -187,8 +201,34 @@ class RetireStopHook(unittest.TestCase):
 
         tool.exchange = interrupted
         with self.assertRaises(KeyboardInterrupt):
-            tool.replace_checked(self.settings, b"{}", 0o600, sha)
+            tool.replace_checked(self.settings, b"{}", read)
         self.assertIn(b'{"save": "A"}', self.versions())
+        self.assertEqual(self.git_sees(), [".claude/settings.local.json"])
+
+    def test_a_save_that_only_tightens_permissions_survives(self):
+        self.settings.chmod(0o644)
+        read = tool.read_regular(self.settings)
+        self.settings.chmod(0o600)
+        with self.assertRaises(tool.Refused):
+            tool.replace_checked(self.settings, b"{}", read)
+        self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
+        self.assertEqual(self.settings.read_bytes(), read.raw)
+
+    def test_a_hard_linked_file_is_refused(self):
+        os.link(self.settings, self.checkout / "other-name")
+        done = self.apply(self.preview())
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("hard links", done.stderr)
+
+    def test_the_printed_undo_command_runs_as_printed(self):
+        self.home = self.home / "with space"
+        self.home.mkdir()
+        original = self.settings.read_bytes()
+        done = self.apply(self.preview())
+        undo = re.search(r"^undo: +(.+)$", done.stdout, re.M).group(1)
+        env = dict(os.environ, HOME=str(self.home))
+        subprocess.run(["sh", "-c", undo], env=env, check=True, capture_output=True)
+        self.assertEqual(self.settings.read_bytes(), original)
 
     def test_a_damaged_record_is_refused(self):
         record = Path(self.applied_record())
