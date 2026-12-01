@@ -263,9 +263,11 @@ class RetireStopHook(unittest.TestCase):
         self.addCleanup(setattr, tool, "write_new", write_new)
         before = os.environ.get("XDG_STATE_HOME")
         self.addCleanup(
-            lambda: os.environ.pop("XDG_STATE_HOME")
-            if before is None
-            else os.environ.update(XDG_STATE_HOME=before)
+            lambda: (
+                os.environ.pop("XDG_STATE_HOME")
+                if before is None
+                else os.environ.update(XDG_STATE_HOME=before)
+            )
         )
         os.environ["XDG_STATE_HOME"] = str(self.home / "state")
         sha = self.preview()
