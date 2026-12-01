@@ -63,9 +63,7 @@ class RetireStopHook(unittest.TestCase):
     def run_tool(self, *args):
         env = dict(os.environ, HOME=str(self.home))
         env.pop("XDG_STATE_HOME", None)
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args], env=env, text=True, capture_output=True
-        )
+        return subprocess.run([str(SCRIPT), *args], env=env, text=True, capture_output=True)
 
     def preview(self):
         done = self.run_tool("--checkout", str(self.checkout))
@@ -153,6 +151,70 @@ class RetireStopHook(unittest.TestCase):
         self.assertEqual(self.settings.read_bytes(), racing)
         self.assertEqual(os.listdir(self.settings.parent), [self.settings.name])
 
+    def racing_exchange(self, *saves):
+        """Run the real exchange, with one save landing just before each call."""
+        real = tool.exchange
+        pending = list(saves)
+
+        def exchange(one, two):
+            if pending:
+                fresh = self.checkout / "fresh"
+                fresh.write_bytes(pending.pop(0))
+                os.replace(fresh, two)
+            real(one, two)
+
+        tool.exchange = exchange
+        self.addCleanup(setattr, tool, "exchange", real)
+
+    def versions(self):
+        return {p.read_bytes() for p in self.settings.parent.iterdir()}
+
+    def test_a_second_save_during_the_undo_survives(self):
+        sha = tool.digest(self.settings.read_bytes())
+        self.racing_exchange(b'{"save": "A"}', b'{"save": "B"}')
+        with self.assertRaises(tool.Refused):
+            tool.replace_checked(self.settings, b"{}", 0o600, sha)
+        self.assertIn(b'{"save": "B"}', self.versions())
+
+    def test_an_interruption_after_the_exchange_keeps_the_save(self):
+        sha = tool.digest(self.settings.read_bytes())
+        self.racing_exchange(b'{"save": "A"}')
+        raced = tool.exchange
+
+        def interrupted(one, two):
+            raced(one, two)
+            raise KeyboardInterrupt
+
+        tool.exchange = interrupted
+        with self.assertRaises(KeyboardInterrupt):
+            tool.replace_checked(self.settings, b"{}", 0o600, sha)
+        self.assertIn(b'{"save": "A"}', self.versions())
+
+    def test_a_damaged_record_is_refused(self):
+        record = Path(self.applied_record())
+        before = self.settings.read_bytes()
+        sound = json.loads(record.read_text())
+        for change in (
+            {"original": "not JSON"},
+            {"original": "{}"},
+            {"command": "other"},
+            {"command": 3},
+            {"after_sha256": "0" * 64},
+            {"settings": "/etc/passwd"},
+        ):
+            with self.subTest(change=change):
+                record.write_text(json.dumps(dict(sound, **change)))
+                self.assertEqual(self.run_tool("--rollback", str(record)).returncode, 1)
+                self.assertEqual(self.settings.read_bytes(), before)
+
+    def test_unencodable_text_is_refused_untouched(self):
+        raw = self.settings.read_bytes().replace(b'"caf\xc3\xa9"', b'"\\ud800"')
+        self.settings.write_bytes(raw)
+        done = self.apply(tool.digest(raw))
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual(self.settings.read_bytes(), raw)
+
     def test_nothing_to_remove_succeeds(self):
         self.write({"hooks": {}})
         self.assertIsNone(self.preview())
@@ -168,6 +230,8 @@ class RetireStopHook(unittest.TestCase):
             b"\xff",
             b'{"a": 1, "a": 2}',
             b'{"a": NaN}',
+            b'{"a": 1e400}',
+            b'{"a": 0.10000000000000000001}',
             b'{"hooks": []}',
             b'{"hooks": {"Stop": {}}}',
             b'{"hooks": {"Stop": [{"hooks": null}]}}',

@@ -18,10 +18,12 @@ Self-test: claude/scripts/tests/retire-stop-hook.test.py
 import argparse
 import contextlib
 import ctypes
+from decimal import Decimal
 import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -54,11 +56,21 @@ def _no_constant(name):
     raise Refused(f"{name} is not JSON")
 
 
+def _exact_float(text):
+    value = float(text)
+    if not math.isfinite(value) or Decimal(text) != Decimal(repr(value)):
+        raise Refused(f"the number {text} would change if the file were rewritten")
+    return value
+
+
 def parse(raw):
     """The settings document, or Refused for anything but the expected shape."""
     try:
         doc = json.loads(
-            raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_no_constant
+            raw.decode("utf-8"),
+            object_pairs_hook=_unique,
+            parse_constant=_no_constant,
+            parse_float=_exact_float,
         )
     except (ValueError, RecursionError) as error:
         raise Refused(f"malformed JSON: {error}") from error
@@ -81,7 +93,13 @@ def render(doc, like):
     text = like.decode("utf-8")
     indent = re.search(r"\n([ \t]+)\S", text)
     body = json.dumps(doc, indent=indent.group(1) if indent else None, ensure_ascii=False)
-    return (body + ("\n" if text.endswith("\n") else "")).encode("utf-8")
+    try:
+        raw = (body + ("\n" if text.endswith("\n") else "")).encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise Refused(f"a string cannot be written back as UTF-8: {error.reason}") from error
+    if parse(raw) != doc:
+        raise Refused("the settings would change if the file were rewritten")
+    return raw
 
 
 def matches(handler, command):
@@ -194,31 +212,35 @@ def exchange(one, two):
         raise Refused(f"cannot exchange {two}: {os.strerror(code)}")
 
 
+def holds(path, digests):
+    """Whether the file is readable and its bytes are one of the known versions."""
+    try:
+        found = read_regular(path)
+    except (Refused, OSError):
+        return False
+    return found is not None and digest(found[0]) in digests
+
+
 def replace_checked(path, raw, mode, expected):
     """Swap the new bytes in, and swap back if the displaced file was not the one read.
 
     A rename cannot be conditional on content. An exchange can be checked after the
-    fact, because the displaced file is still there to hash.
+    fact, because the displaced file is still there to hash. Whatever ends up beside
+    the settings is deleted only when its bytes are the version read or the version
+    written; anything else is somebody's save and stays, on every way out.
     """
     name = write_new(path.parent, ".settings-edit-", raw, mode)
-    drop = True
     try:
         exchange(name, path)
-        try:
-            displaced = read_regular(name)
-        except Refused:
-            displaced = None
-        if displaced is None or digest(displaced[0]) != expected:
-            drop = False
+        if not holds(name, {expected}):
             exchange(name, path)
-            drop = True
-            raise Refused(f"{path} changed during the edit; nothing was changed. Preview again.")
+            raise Refused(f"{path} changed during the edit, which was undone. Preview again.")
         sync_directory(path.parent)
     finally:
-        if drop:
+        if holds(name, {expected, digest(raw)}):
             os.unlink(name)
         else:
-            print(f"retire-stop-hook: the displaced file is kept at {name}", file=sys.stderr)
+            print(f"retire-stop-hook: another version is kept at {name}", file=sys.stderr)
 
 
 def state_directory():
@@ -276,7 +298,7 @@ def apply(path, command, expected):
             "settings": str(path),
             "original": raw.decode("utf-8"),
             "after_sha256": digest(new),
-            "removed": removed,
+            "command": command,
         }
         body = json.dumps(record, indent=2).encode("utf-8")
         saved = write_new(directory, "record-", body, 0o600)
@@ -288,6 +310,7 @@ def apply(path, command, expected):
 
 
 def read_record(path):
+    """The edit a record describes, replayed from its original rather than trusted."""
     found = read_regular(path)
     if found is None:
         raise Refused(f"{path} does not exist")
@@ -295,20 +318,15 @@ def read_record(path):
         record = json.loads(found[0])
         settings = Path(record["settings"])
         original = record["original"].encode("utf-8")
-        after = record["after_sha256"]
-        removed = record["removed"]
-        sound = isinstance(after, str) and all(
-            isinstance(r["group"], int)
-            and isinstance(r["index"], int)
-            and isinstance(r["shell"], dict)
-            and isinstance(r["dropped"], bool)
-            and isinstance(r["handler"], dict)
-            for r in removed
-        )
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
-        raise Refused(f"{path} is not a record of an edit: {error!r}") from error
-    if not sound or not settings.is_absolute():
-        raise Refused(f"{path} is not a record of an edit")
+        command = record["command"]
+        doc = parse(original)
+        removed = remove(doc, command)
+        after = digest(render(doc, original))
+        sound = removed and after == record["after_sha256"]
+    except (ValueError, KeyError, TypeError, AttributeError, Refused) as error:
+        raise Refused(f"{path} is not a sound record of an edit: {error}") from error
+    if not sound or settings.parts[-2:] != (".claude", "settings.local.json"):
+        raise Refused(f"{path} is not a sound record of an edit")
     return settings, original, after, removed
 
 
