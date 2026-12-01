@@ -18,7 +18,7 @@ Self-test: claude/scripts/tests/retire-stop-hook.test.py
 import argparse
 import contextlib
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 import errno
 import fcntl
@@ -274,6 +274,14 @@ def hidden_directory(parent, prefix):
     """
     directory = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     ignore = directory / ".gitignore"
+    # A default ACL on the parent would put grants on every file made in here.
+    for name in ("system.posix_acl_default", "system.posix_acl_access"):
+        try:
+            os.removexattr(directory, name)
+        except OSError as error:
+            if error.errno not in (errno.ENODATA, errno.ENOTSUP):
+                raise
+    os.chmod(directory, 0o700)
     with open(ignore, "x") as handle:
         handle.write("*\n")
         handle.flush()
@@ -316,6 +324,8 @@ def replace_checked(path, raw, expected):
         name = Path(write_new(directory, "settings-", raw, expected.mode, expected.group))
         written = read_regular(name)
         try:
+            if written != replace(expected, raw=raw):
+                raise Refused(f"a copy of {path} would not have its owner, mode and attributes")
             exchange(name, path)
             if snapshot_or_none(name) != expected:
                 exchange(name, path)

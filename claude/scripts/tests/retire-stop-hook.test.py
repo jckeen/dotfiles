@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -215,6 +216,39 @@ class RetireStopHook(unittest.TestCase):
             tool.replace_checked(self.settings, b"{}", read)
         self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
         self.assertEqual(self.settings.read_bytes(), read.raw)
+
+    def test_an_inherited_acl_is_not_put_on_the_settings(self):
+        # user::rwx, user:65534:rwx, group::r-x, mask::rwx, other::---
+        entries = ((1, 7, -1), (2, 7, 65534), (4, 5, -1), (16, 7, -1), (32, 0, -1))
+        acl = struct.pack("<I", 2) + b"".join(
+            struct.pack("<HHI", tag, perm, who & 0xFFFFFFFF) for tag, perm, who in entries
+        )
+        self.settings.chmod(0o640)
+        try:
+            os.setxattr(self.settings.parent, "system.posix_acl_default", acl)
+        except OSError as error:
+            self.skipTest(f"no ACLs here: {error}")
+        original = self.settings.read_bytes()
+        record = self.applied_record()
+        self.assertEqual(os.listxattr(self.settings), [])
+        self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o640)
+        done = self.run_tool("--rollback", record)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.settings.read_bytes(), original)
+
+    def test_a_copy_with_other_metadata_is_not_published(self):
+        read = tool.read_regular(self.settings)
+        write_new = tool.write_new
+        self.addCleanup(setattr, tool, "write_new", write_new)
+
+        def looser(directory, prefix, raw, mode, group):
+            return write_new(directory, prefix, raw, 0o666, group)
+
+        tool.write_new = looser
+        with self.assertRaises(tool.Refused):
+            tool.replace_checked(self.settings, b"{}", read)
+        self.assertEqual(tool.read_regular(self.settings), read)
+        self.assertEqual(os.listdir(self.settings.parent), [self.settings.name])
 
     def test_a_hard_linked_file_is_refused(self):
         os.link(self.settings, self.checkout / "other-name")
