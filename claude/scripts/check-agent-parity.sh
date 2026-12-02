@@ -80,7 +80,7 @@ RULES=(
   # CI cost standard (canon block ci-cost):
   "ci-cost|CI minutes are a budget"
   # Stacked pull requests (canon block stacked-prs):
-  "stacked-prs|Every other force-push still confirms first"
+  "stacked-prs|Independent pull requests off the default branch are the default"
   # Build standards (canon block build-standards, ADR-0010):
   "build-standards|build standards hold in every language"
 )

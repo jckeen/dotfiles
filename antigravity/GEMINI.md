@@ -144,11 +144,16 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
     old head no longer matches and those layers need their required review
     again. After that, do not run `gh stack sync`: once the layer has no
     unpushed commits, fetch and reset it to the remote head.
-  - *Force-pushes:* `gh stack sync`, `gh stack push` and `gh stack submit`
-    push with a lease and may rewrite the remote branches. Only these
-    commands may do so without asking, and only on a stack whose every branch
-    this session created. Every other force-push still confirms first,
-    `git push --force` on those same branches included.
+  - *Publishing layers:* `gh stack push`, `submit` and `sync` push every
+    branch of the stack in one push. Where a pre-push hook checks review
+    receipts, which accept only the checked-out head, push one layer at a
+    time instead: check out the layer, run its required review, push that
+    branch alone. A rebase gives every layer above it a new head, so each
+    needs its review again before it is pushed.
+  - *Force-pushes:* those three commands push with a lease and may rewrite
+    the remote branches, and a lease does not protect commits someone else
+    added to a branch. Treat each such run as a force-push, under the same
+    confirmation rule as any other.
 
 ## CI Cost
 

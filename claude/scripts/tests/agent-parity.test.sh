@@ -102,7 +102,7 @@ assert() {
 #   handoff-claim-repro     -> "claim to disprove"
 #   two-floor-grounding     -> "two-floor grounding"
 #   ci-cost                 -> "CI minutes are a budget"
-#   stacked-prs             -> "Every other force-push still confirms first"
+#   stacked-prs             -> "Independent pull requests off the default branch are the default"
 #   build-standards         -> "build standards hold in every language"
 #   tests-assert-behavior   -> "a test asserts behavior"
 #   real-engine-tests       -> "real engine or parser over ... hand-rolled regex"
@@ -121,7 +121,7 @@ claude_frag() {
     '- A handoff carries the claim to disprove and the exact repro command.' \
     '- Two-floor grounding: a project floor plus an external floor.' \
     '- Hosted CI minutes are a budget, in every repo.' \
-    '- Every other force-push still confirms first.' \
+    '- Independent pull requests off the default branch are the default.' \
     '- Build standards hold in every language.' \
     '- A test asserts behavior: call the code and check its result.' \
     '- Prefer the real engine or parser over a hand-rolled regex scanner in tests.'
@@ -143,7 +143,7 @@ gemini_frag() {
     '- Ask for the claim to disprove and the exact repro command.' \
     '- Two-floor grounding: verify a project floor and an external floor.' \
     '- Hosted CI minutes are a budget, in every repo.' \
-    '- Every other force-push still confirms first.' \
+    '- Independent pull requests off the default branch are the default.' \
     '- Build standards hold in every language.' \
     '- A test asserts behavior: call the code and check its result.' \
     '- Prefer the real engine or parser over a hand-rolled regex scanner in tests.'
@@ -179,7 +179,7 @@ codex_frag() {
   [[ "$omit" == ci-cost ]] \
     || lines+=('- Hosted CI minutes are a budget, in every repo.')
   [[ "$omit" == stacked-prs ]] \
-    || lines+=('- Every other force-push still confirms first.')
+    || lines+=('- Independent pull requests off the default branch are the default.')
   [[ "$omit" == build-standards ]] \
     || lines+=('- Build standards hold in every language.')
   [[ "$omit" == tests-assert-behavior ]] \
