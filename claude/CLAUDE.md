@@ -228,10 +228,13 @@ selection, handoff payload, and verdict-persistence mechanics: the
 
 ## Stacked pull requests
 
-- **Independent pull requests off the default branch are the default.** Stack
-  only when one change cannot be built without another that is still open,
-  and at most three layers deep. A stack is GitHub's native one, made with
-  the `gh stack` extension (`gh extension install github/gh-stack`).
+- **Independent pull requests off the default branch are the default.** When
+  one change depends on another that is still open, first try to land the
+  lower one on the default branch on its own, complete and unused (behind a
+  flag, or as a new implementation nothing calls yet). Stack only when that
+  is not possible, and at most three layers deep. A stack is GitHub's native
+  one, made with the `gh stack` extension
+  (`gh extension install github/gh-stack`).
   - *Merge* a stack with `gh stack merge --yes`, not `gh pr merge`. Where the
     base has a merge queue, each layer becomes a queue entry with a build of
     its own.
