@@ -188,6 +188,10 @@ selection, handoff payload, and verdict-persistence mechanics: the
   run lint/types/tests locally, and push when the change is ready for review
   or CI.
 
+## Stacked pull requests
+
+<!-- include:stacked-prs -->
+
 ## CI cost
 
 <!-- include:ci-cost -->

@@ -46,6 +46,10 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
 
 <!-- include:build-standards -->
 
+## Stacked Pull Requests
+
+<!-- include:stacked-prs -->
+
 ## CI Cost
 
 <!-- include:ci-cost -->

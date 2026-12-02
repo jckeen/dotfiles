@@ -225,6 +225,34 @@ selection, handoff payload, and verdict-persistence mechanics: the
   run lint/types/tests locally, and push when the change is ready for review
   or CI.
 
+## Stacked pull requests
+
+- **Independent pull requests off the default branch are the default.** When
+  one change depends on another that is still open, first try to land the
+  lower one on the default branch on its own, complete and unused (behind a
+  flag, or as a new implementation nothing calls yet). Stack only when that
+  is not possible, and at most three layers deep. A stack is GitHub's native
+  one, made with the `gh stack` extension
+  (`gh extension install github/gh-stack`).
+  - *Merge* a stack with `gh stack merge --yes`, not `gh pr merge`. Where the
+    base has a merge queue, each layer becomes a queue entry with a build of
+    its own.
+  - *Land the whole stack at once.* When a lower layer lands alone, GitHub
+    replaces the commits of the layers above it, so a review receipt for an
+    old head no longer matches and those layers need their required review
+    again. After that, do not run `gh stack sync`: once the layer has no
+    unpushed commits, fetch and reset it to the remote head.
+  - *Publishing layers:* `gh stack push`, `submit` and `sync` push every
+    branch of the stack in one push. Where a pre-push hook checks review
+    receipts, which accept only the checked-out head, push one layer at a
+    time instead: check out the layer, run its required review, push that
+    branch alone. A rebase gives every layer above it a new head, so each
+    needs its review again before it is pushed.
+  - *Force-pushes:* those three commands push with a lease and may rewrite
+    the remote branches, and a lease does not protect commits someone else
+    added to a branch. Treat each such run as a force-push, under the same
+    confirmation rule as any other.
+
 ## CI cost
 
 - **Hosted CI minutes are a budget, in every repo.** The target: the full
