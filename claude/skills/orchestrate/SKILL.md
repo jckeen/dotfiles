@@ -36,11 +36,11 @@ concurrent edits to shared files cause conflicts.
 - **Worktree isolation** — For any task touching 2+ independent areas of code,
   spawn agents with `isolation: "worktree"` so they work on isolated copies. Each
   agent gets its own branch. Merge results after.
-- **Fork mode** — On by default since 2.1.302 (`CLAUDE_CODE_FORK_SUBAGENT=0`
-  turns it off): in interactive sessions Claude cannot wait on a subagent, so
-  plan for results to arrive as messages. `subagent_type: "fork"`
-  inherits the whole conversation: use it for a side task needing full
-  context, never for unbiased review, which needs a fresh one.
+- **Fork mode** — `subagent_type: "fork"` inherits the whole conversation:
+  use it for a side task needing full context, never for unbiased review,
+  which needs a fresh one. A subagent's result may arrive as a later message
+  instead of as the call's result; when it does, carry on with other work
+  rather than waiting.
 - **Named teammates** — Agent teams cost several times the tokens of a
   single session, so prefer plain subagents unless workstreams must talk to each
   other. When they must, spawn named teammates (Agent `name:`) and coordinate
@@ -66,8 +66,9 @@ A subagent that names no model inherits the session's, and its price. Set
 - Agents that write code: `haiku` for a tightly scoped fix, `sonnet` for
   multi-file or repeatedly failing work. Orchestration, review and judgment
   calls stay on the session's model.
-- The Agent call takes `effort` (2.1.292), overriding the agent definition's
-  `effort` field. Honor the model the user names for the session; absent one,
+- To set effort for one delegation, pass `effort` on the Agent call if the
+  tool offers it; otherwise the agent's own level applies. Never edit an
+  agent definition to change one run. Honor the model the user names for the session; absent one,
   the routing above applies.
 - Raise effort before changing model; use high effort for review, security,
   and edge-case work.
@@ -94,8 +95,7 @@ A subagent that names no model inherits the session's, and its price. Set
   take no mid-run input. Keep orchestration itself in the session: it needs
   approval breaks, commits, and pushes.
 - **Waiting and loops** — `Monitor` for streams (logs, file changes);
-  `run_in_background` Bash for one long command (default timeout 30 min, max
-  2 h), never a polling loop. `/loop PROMPT` with a written stop condition to
+  `run_in_background` Bash for one long command, never a polling loop. `/loop PROMPT` with a written stop condition to
   watch something external until done (CI, review, deploy). `/goal CONDITION …
   or stop after N turns` for "keep going until" (a session-scoped Stop hook
   judged by a small model). A command Stop hook only for a mechanically
@@ -130,8 +130,6 @@ A subagent that names no model inherits the session's, and its price. Set
   it must not rediscover; for verification, the Claim to disprove and exact
   repro; Done-when (binary criteria); Report (where to write it, what evidence).
 - **TDD for bugs** — Reproduce with a failing test first, then fix.
-- **Context compaction** — At phase boundaries, self-summarize to prevent
-  context rot in long runs.
 
 ## Close the Loop
 
