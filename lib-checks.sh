@@ -284,7 +284,8 @@ dotfiles_dev_dir() {
 # Memory-link findings are advisory (#818): each prints a [WARN] line but adds
 # to neither ERRORS nor WARNINGS, so a renamed checkout or a moved memory repo
 # never stops the cc launcher. MEMORY_LINKS_REPORTED collects each reported
-# destination (newline-separated) so check-claude.sh's link sweeps skip it.
+# destination (newline-separated) so check-claude.sh's link sweeps skip it;
+# check_claude_memory_links resets it at the start of each audit.
 _check_one_claude_memory_link() {
   local label="$1" src="$2" dst="$3" memory_repo="$4" target msg=""
   if [ -L "$dst" ]; then
@@ -323,6 +324,7 @@ check_claude_memory_links() {
   local checkout_prefix="${checkout_dev_dir%/}"
   local memory_repo="${companion_dev_dir%/}/claude-memory"
   local dev_munged _proj _proj_name _proj_munged
+  MEMORY_LINKS_REPORTED=""  # this audit's findings only, never the caller's env
 
   dev_munged="$(echo "$checkout_dev_dir" | sed 's|^/||; s|/|-|g')"
   _check_one_claude_memory_link "memory" \

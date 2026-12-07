@@ -466,7 +466,7 @@ git init && git add -A && git commit -m "init: claude memory"
 gh repo create claude-memory --private --source=. --push
 ```
 
-`check-claude.sh` and `setup.sh --check` report a missing, wrong or broken memory symlink as a warning. It never fails the check or stops `cc`.
+`check-claude.sh` and `setup.sh --check` report a missing, wrong or broken memory symlink as a warning, and this repo's own checks never fail or stop `cc` because of it. When `claude-memory/bootstrap.sh` exists, `setup.sh --check` and `--repair` also run `bootstrap.sh --check`, which sets its own exit code: if it fails, the setup audit fails, even when `--repair` then repairs the links.
 
 </details>
 
@@ -584,17 +584,22 @@ This setup supports one person on one machine:
 - **Launcher repair:** `cc` can also start a repair itself. When
   `~/.claude/settings.json` or `~/.claude/CLAUDE.md` is missing or broken, it
   runs `claude-memory/bootstrap.sh`, or `setup.sh --repair` when there is no
-  bootstrap script.
+  bootstrap script. `cc` goes on to its health check whether or not that
+  repair succeeds.
 - **Several launchers at once:** the same user may start `cc`, `cx` or `agy`
   in several terminals at the same time, so launcher health checks and
   repairs can overlap.
 
-`check-claude.sh` (which `cc` runs at launch) never fails on three kinds of
-finding: a memory-link finding (printed as a warning), a dangling
-`~/.claude/projects/ONE_DIR/memory` link (printed as a warning), and a
-dangling `~/.claude/debug/latest` link (skipped without output). Every other
-managed link still blocks the launch when it is missing or broken, including
-`~/.claude/settings.json`, which links into the private repo.
+The health check `cc` runs at launch is `check-claude.sh --heal`. It
+recreates a missing managed link whose source still exists, and the launch
+stops only on an error or warning that remains after that. Three kinds of
+finding never stop it: a memory-link finding (printed as a warning), a
+dangling `~/.claude/projects/ONE_DIR/memory` link (printed as a warning), and
+a dangling `~/.claude/debug/latest` link (skipped without output). A
+`~/.claude/settings.json` link into the private repo that is still dangling
+after the repair above stops the launch. An absent `~/.claude/settings.json`
+does not: `check-claude.sh` does not check for that file, so when the repair
+above does not create it, `cc` launches without it.
 
 ---
 

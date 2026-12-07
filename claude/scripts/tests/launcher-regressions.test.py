@@ -1070,10 +1070,12 @@ cct "$@"
 
         # --fix deletes dangling links into dotfiles; it must never delete an
         # exempt one. Each deletion-capable mode gets a fresh fixture, with a
-        # non-exempt orphan as the control that --fix still cleans.
+        # non-exempt orphan as the control that --fix still cleans. Here
+        # debug/latest points into dotfiles, so only its exemption keeps the
+        # orphan sweep from deleting it.
         other_link.unlink()
         exempt = {
-            claude_dst / "debug" / "latest": self.root / "gone" / "debug.txt",
+            claude_dst / "debug" / "latest": setup_repo / "gone-debug.txt",
             orphan_mem: setup_repo / "gone-memory",
             elsewhere_mem: companions_proj_only / "claude-memory" / "gone" / "memory",
             proj_mem_dir: self.root / "gone" / "memory",
