@@ -830,8 +830,8 @@ cct "$@"
         )
 
         # Switching DOTFILES_DEV_DIR to a second populated companion repo while the
-        # first still exists on disk must fail check-claude.sh (and launcher health)
-        # with WRONG memory target errors until setup.sh re-links them.
+        # first still exists on disk reports WRONG memory targets as warnings that
+        # never fail check-claude.sh, launcher health or setup.sh's audit (#818).
         companions2 = self.root / "companions2"
         (companions2 / "claude-memory" / "dev" / "memory").mkdir(parents=True)
         (companions2 / "claude-memory" / "dev" / "memory" / "MEMORY.md").write_text("# comp2\n")
@@ -848,9 +848,12 @@ cct "$@"
             capture_output=True,
             timeout=60,
         )
-        self.assertNotEqual(switched_direct.returncode, 0, switched_direct.stdout)
-        self.assertIn("WRONG  memory ->", switched_direct.stdout)
-        self.assertIn("WRONG  memory (dotfiles) ->", switched_direct.stdout)
+        self.assertEqual(switched_direct.returncode, 0, switched_direct.stdout)
+        self.assertIn("[WARN] WRONG  memory ->", switched_direct.stdout)
+        self.assertIn("[WARN] WRONG  memory (dotfiles) ->", switched_direct.stdout)
+        self.assertNotIn("run setup.sh", switched_direct.stdout)
+        self.assertNotIn("error(s) found", switched_direct.stdout)
+        self.assertNotIn("warning(s) found", switched_direct.stdout)
 
         switched_launch = subprocess.run(
             [
@@ -865,8 +868,8 @@ cct "$@"
             capture_output=True,
             timeout=60,
         )
-        self.assertNotEqual(switched_launch.returncode, 0, switched_launch.stdout)
-        self.assertIn("WRONG  memory ->", switched_launch.stdout)
+        self.assertEqual(switched_launch.returncode, 0, switched_launch.stdout)
+        self.assertIn("[WARN] WRONG  memory ->", switched_launch.stdout)
 
         for audit_flags in (["--check"], ["--repair"], ["--dry-run", "--repair"]):
             setup_audit = subprocess.run(
@@ -877,9 +880,9 @@ cct "$@"
                 capture_output=True,
                 timeout=60,
             )
-            self.assertNotEqual(setup_audit.returncode, 0, f"{audit_flags}: {setup_audit.stdout}")
-            self.assertIn("WRONG  memory ->", setup_audit.stdout)
-            self.assertIn("WRONG  memory (dotfiles) ->", setup_audit.stdout)
+            self.assertEqual(setup_audit.returncode, 0, f"{audit_flags}: {setup_audit.stdout}")
+            self.assertIn("[WARN] WRONG  memory ->", setup_audit.stdout)
+            self.assertIn("[WARN] WRONG  memory (dotfiles) ->", setup_audit.stdout)
         # --dry-run --repair must not alter the existing memory symlink target.
         self.assertEqual(
             (self.root / ".claude" / "projects" / f"-{munged}" / "memory").resolve(),
@@ -934,8 +937,9 @@ cct "$@"
             )
 
         # Project-only claude-memory (no dev/memory): missing/unlinked project
-        # destinations must be flagged by both check-claude and setup --check,
-        # while the absent dev/memory link that setup skips must not be required.
+        # destinations are warned about by both check-claude and setup --check
+        # without failing either (#818), while the absent dev/memory link that
+        # setup skips must not be required.
         shutil.rmtree(self.root / ".claude" / "projects")
         companions_proj_only = self.root / "companions-proj-only"
         (companions_proj_only / "claude-memory" / "dotfiles" / "memory").mkdir(parents=True)
@@ -955,8 +959,8 @@ cct "$@"
                 capture_output=True,
                 timeout=60,
             )
-            self.assertNotEqual(missing_proj.returncode, 0, missing_proj.stdout)
-            self.assertIn("MISSING  memory (dotfiles)", missing_proj.stdout)
+            self.assertEqual(missing_proj.returncode, 0, missing_proj.stdout)
+            self.assertIn("[WARN] MISSING  memory (dotfiles)", missing_proj.stdout)
             self.assertNotIn("MISSING  memory symlink", missing_proj.stdout)
 
         proj_mem_dir = self.root / ".claude" / "projects" / f"-{dotfiles_munged}" / "memory"
@@ -974,8 +978,8 @@ cct "$@"
                 capture_output=True,
                 timeout=60,
             )
-            self.assertNotEqual(unlinked_proj.returncode, 0, unlinked_proj.stdout)
-            self.assertIn("NOT LINKED  memory (dotfiles)", unlinked_proj.stdout)
+            self.assertEqual(unlinked_proj.returncode, 0, unlinked_proj.stdout)
+            self.assertIn("[WARN] NOT LINKED  memory (dotfiles)", unlinked_proj.stdout)
 
         proj_only_setup = subprocess.run(
             ["bash", str(setup_repo / "setup.sh"), "--yes"],
@@ -1010,6 +1014,59 @@ cct "$@"
                 timeout=60,
             )
             self.assertEqual(proj_only_ok.returncode, 0, proj_only_ok.stdout + proj_only_ok.stderr)
+
+        # Dangling links Claude Code owns (debug/latest) or that hold project
+        # memory (projects/KEY/memory) never fail the audit, by exact path
+        # shape (#818); any other dangling link under projects/ still does.
+        claude_dst = self.root / ".claude"
+        (claude_dst / "debug").mkdir(exist_ok=True)
+        (claude_dst / "debug" / "latest").symlink_to(self.root / "gone" / "debug.txt")
+        elsewhere_mem = claude_dst / "projects" / "-elsewhere" / "memory"
+        elsewhere_mem.parent.mkdir(parents=True)
+        elsewhere_mem.symlink_to(companions_proj_only / "claude-memory" / "gone" / "memory")
+        orphan_mem = claude_dst / "projects" / "-orphan" / "memory"
+        orphan_mem.parent.mkdir(parents=True)
+        orphan_mem.symlink_to(setup_repo / "gone-memory")
+        proj_mem_dir.rename(proj_mem_dir.with_name("memory.moved"))
+        proj_mem_dir.symlink_to(self.root / "gone" / "memory")
+        for cmd in (
+            ["bash", str(setup_repo / "check-claude.sh")],
+            ["bash", str(setup_repo / "check-claude.sh"), "--heal"],
+            ["bash", str(setup_repo / "setup.sh"), "--check"],
+        ):
+            dangling_ok = subprocess.run(
+                cmd,
+                cwd=setup_repo,
+                env=proj_only_env,
+                text=True,
+                capture_output=True,
+                timeout=60,
+            )
+            out = dangling_ok.stdout
+            self.assertEqual(dangling_ok.returncode, 0, f"{cmd}: {out + dangling_ok.stderr}")
+            self.assertNotIn("[ERR]", out, cmd)
+            self.assertNotIn("debug/latest", out, cmd)
+            self.assertIn("[WARN] WRONG  memory (dotfiles)", out, cmd)
+            # The memory audit names the checkout's own link; the sweep must
+            # not report it a second time.
+            self.assertEqual(out.count(str(self.root / "gone" / "memory")), 1, f"{cmd}: {out}")
+            if cmd[1].endswith("check-claude.sh"):
+                self.assertIn(f"[WARN] BROKEN  {elsewhere_mem} ->", out, cmd)
+                self.assertIn("[WARN] ORPHAN  projects/-orphan/memory ->", out, cmd)
+
+        other_link = claude_dst / "projects" / "-elsewhere" / "other"
+        other_link.symlink_to(self.root / "gone" / "other.jsonl")
+        for flags in ([], ["--heal"]):
+            other_dangling = subprocess.run(
+                ["bash", str(setup_repo / "check-claude.sh"), *flags],
+                cwd=setup_repo,
+                env=proj_only_env,
+                text=True,
+                capture_output=True,
+                timeout=60,
+            )
+            self.assertNotEqual(other_dangling.returncode, 0, other_dangling.stdout)
+            self.assertIn(f"[ERR] BROKEN  {other_link} ->", other_dangling.stdout)
 
 
 if __name__ == "__main__":

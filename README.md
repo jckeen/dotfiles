@@ -21,7 +21,7 @@ Best practices sourced from [Boris Cherny](https://howborisusesclaudecode.com) (
 
 After setup, you don't have to remember much. Open a terminal and:
 
-- **`cc` / `cx` / `agy`** — the three launchers share project selection, fast-forward-only repo sync, and runtime health checks. `cc` safely publishes approved Claude memory paths; `cx` reapplies portable Codex defaults and reconnects opted-in Remote Control; `agy` launches the Gemini-powered Antigravity CLI. Ordinary checkouts fast-forward; linked worktrees are fetched, never pulled. Repository and Claude memory sync failures warn and continue with local state. Required runtime health checks still stop the launch on failure.
+- **`cc` / `cx` / `agy`** — the three launchers share project selection, fast-forward-only repo sync, and runtime health checks. `cc` safely publishes approved Claude memory paths; `cx` reapplies portable Codex defaults and reconnects opted-in Remote Control; `agy` launches the Gemini-powered Antigravity CLI. Ordinary checkouts fast-forward; linked worktrees are fetched, never pulled. Repository and Claude memory sync failures warn and continue with local state. Required runtime health checks still stop the launch on failure; a Claude memory-link finding is only a warning.
 - **A live status line** — model name, context-bar (green/yellow/red), git branch, lines added/removed, session cost in USD. You always know how warm your context is, what branch you're on, and what the session has cost — without asking.
 - **20 slash commands** that cover the whole loop — `/kickoff` (new project), `/review` (quality + security), `/simplify` (de-engineer), `/fix-issue` (GitHub issue end-to-end), `/handoff` (clean session transition), `/changelog`, `/log-error`, `/commit-push-pr`, `/claude-server`, `/decompose`, `/orchestrate` (full-lifecycle max-effort mode), `/autonomous-run` (pick the loop primitive, stop condition and cap for unattended work), `/branch-hygiene`, `/jj` (jujutsu driver), `/session-retro` (improve your own skills), `/drift-sweep` (doc-contract bootstrap + drift audit), `/antigravity-review` (Gemini second-opinion review gate), `/review-gates` (which review lane a change needs, handoff payload, verdict persistence). Type the verb, get the workflow.
 - **A 25-agent pack** — reviewers (`qa-lead`, `security-reviewer`, `frontend-architect`, `backend-architect`, `ux-reviewer`, `growth-strategist`, `trust-safety`, `perf-accessibility`, and more), utility agents, and six `sme-*` subject-matter experts you delegate questions about Claude Code tooling newer than the model's training. Each runs in its own isolated context and reports back without polluting your main session. Three-phase orchestration (Product → Architecture → Launch) for serious reviews.
@@ -466,7 +466,7 @@ git init && git add -A && git commit -m "init: claude memory"
 gh repo create claude-memory --private --source=. --push
 ```
 
-`check-claude.sh` verifies the memory symlink is healthy alongside everything else.
+`check-claude.sh` and `setup.sh --check` report a missing, wrong or broken memory symlink as a warning. It never fails the check or stops `cc`.
 
 </details>
 
@@ -571,6 +571,24 @@ This repo is designed to be forked and adapted. Here's what to edit vs. leave al
 - `claude/statusline.sh` — status line display
 
 </details>
+
+---
+
+## Operating assumptions
+
+This setup is built and reviewed for one person on one machine:
+
+- One user owns the home directory and every checkout in it. There is no
+  hostile local user.
+- `setup.sh` is run by hand, and never twice at the same time.
+- A review of this repo judges a change against these assumptions. A
+  finding that needs a second user, a concurrent setup run, or a crafted
+  path from another account is out of scope.
+
+Health checks follow from this. `check-claude.sh` (which `cc` runs at launch)
+reports a memory-link finding or a dangling `~/.claude/debug/latest` as a
+warning and still passes, so a renamed checkout or a moved memory repo never
+stops a launch.
 
 ---
 
