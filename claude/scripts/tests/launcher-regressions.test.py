@@ -1068,6 +1068,37 @@ cct "$@"
             self.assertNotEqual(other_dangling.returncode, 0, other_dangling.stdout)
             self.assertIn(f"[ERR] BROKEN  {other_link} ->", other_dangling.stdout)
 
+        # --fix deletes dangling links into dotfiles; it must never delete an
+        # exempt one. Each deletion-capable mode gets a fresh fixture, with a
+        # non-exempt orphan as the control that --fix still cleans.
+        other_link.unlink()
+        exempt = {
+            claude_dst / "debug" / "latest": self.root / "gone" / "debug.txt",
+            orphan_mem: setup_repo / "gone-memory",
+            elsewhere_mem: companions_proj_only / "claude-memory" / "gone" / "memory",
+            proj_mem_dir: self.root / "gone" / "memory",
+        }
+        control = claude_dst / "projects" / "-orphan" / "other.jsonl"
+        for flags in (["--fix"], ["--fix", "--heal"]):
+            for link, target in {**exempt, control: setup_repo / "gone-other"}.items():
+                if link.is_symlink():
+                    link.unlink()
+                link.symlink_to(target)
+            fixed = subprocess.run(
+                ["bash", str(setup_repo / "check-claude.sh"), *flags],
+                cwd=setup_repo,
+                env=proj_only_env,
+                text=True,
+                capture_output=True,
+                timeout=60,
+            )
+            self.assertEqual(fixed.returncode, 0, f"{flags}: {fixed.stdout + fixed.stderr}")
+            for link, target in exempt.items():
+                self.assertTrue(link.is_symlink(), f"{flags}: {link} removed")
+                self.assertEqual(os.readlink(link), str(target), flags)
+            self.assertFalse(control.is_symlink(), f"{flags}: {fixed.stdout}")
+            self.assertIn("CLEANED  projects/-orphan/other.jsonl", fixed.stdout, flags)
+
 
 if __name__ == "__main__":
     unittest.main()

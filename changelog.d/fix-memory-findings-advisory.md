@@ -15,12 +15,19 @@
   including other entries under `projects/`, keeps its severity.
 - **`setup.sh --check` / `--repair`** no longer count memory-link findings as
   errors. The private repo's own `bootstrap.sh --check` is unchanged.
-- **Docs**: the README gains an "Operating assumptions" section (one user,
-  one machine, `setup.sh` run by hand and never twice at once, no hostile
-  local user; review scope follows it). The README and `CLAUDE-GUIDE.md`
-  now say a memory finding is a warning, not a launch blocker.
+- **Docs**: the README gains an "Operating assumptions" section: one user
+  on one machine, no hostile local user, `setup.sh` run by hand, a repair
+  `cc` may start on its own, and several launchers running at once. It
+  names the three findings that never block a launch and says every other
+  managed link still does. `CLAUDE-GUIDE.md` matches.
 - **Tests**: `launcher-regressions.test.py` now expects WRONG, MISSING and
-  NOT LINKED memory findings to pass with a `[WARN]`, and covers dangling
-  `debug/latest` and `projects/KEY/memory` links (exit 0) against a dangling
-  `projects/KEY/other` link (still fails) under `check-claude.sh`,
-  `check-claude.sh --heal` and `setup.sh --check`.
+  NOT LINKED memory findings to pass with a `[WARN]` under `check-claude.sh`
+  and `setup.sh --check`. Dangling `debug/latest` and `projects/KEY/memory`
+  links exit 0 under `check-claude.sh`, `check-claude.sh --heal` and
+  `setup.sh --check`; a dangling `projects/KEY/other` link still fails
+  `check-claude.sh` and `check-claude.sh --heal`. Under `--fix` and
+  `--fix --heal` every exempt link keeps its target, while a non-exempt
+  orphan is still cleaned.
+- **The exemption does not depend on output**: `advisory_link` returns 0
+  once the path shape matches, so a failed write cannot send an exempt link
+  to the `--fix` removal branch.

@@ -257,8 +257,9 @@ advisory_link() {
   esac
   case $'\n'"${MEMORY_LINKS_REPORTED:-}" in
     *$'\n'"$1"$'\n'*) ;;
-    *) yellow "$2" ;;
+    *) yellow "$2" || true ;;
   esac
+  return 0  # exempt by path shape, whether or not the warning could print
 }
 
 # Check for orphaned symlinks — symlinks in ~/.claude/ pointing into dotfiles

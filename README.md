@@ -576,19 +576,25 @@ This repo is designed to be forked and adapted. Here's what to edit vs. leave al
 
 ## Operating assumptions
 
-This setup is built and reviewed for one person on one machine:
+This setup supports one person on one machine:
 
 - One user owns the home directory and every checkout in it. There is no
   hostile local user.
-- `setup.sh` is run by hand, and never twice at the same time.
-- A review of this repo judges a change against these assumptions. A
-  finding that needs a second user, a concurrent setup run, or a crafted
-  path from another account is out of scope.
+- **Installation:** that user runs `setup.sh` by hand.
+- **Launcher repair:** `cc` can also start a repair itself. When
+  `~/.claude/settings.json` or `~/.claude/CLAUDE.md` is missing or broken, it
+  runs `claude-memory/bootstrap.sh`, or `setup.sh --repair` when there is no
+  bootstrap script.
+- **Several launchers at once:** the same user may start `cc`, `cx` or `agy`
+  in several terminals at the same time, so launcher health checks and
+  repairs can overlap.
 
-Health checks follow from this. `check-claude.sh` (which `cc` runs at launch)
-reports a memory-link finding or a dangling `~/.claude/debug/latest` as a
-warning and still passes, so a renamed checkout or a moved memory repo never
-stops a launch.
+`check-claude.sh` (which `cc` runs at launch) never fails on three kinds of
+finding: a memory-link finding (printed as a warning), a dangling
+`~/.claude/projects/ONE_DIR/memory` link (printed as a warning), and a
+dangling `~/.claude/debug/latest` link (skipped without output). Every other
+managed link still blocks the launch when it is missing or broken, including
+`~/.claude/settings.json`, which links into the private repo.
 
 ---
 
