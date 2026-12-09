@@ -66,12 +66,6 @@ A subagent that names no model inherits the session's, and its price. Set
 - Agents that write code: `haiku` for a tightly scoped fix, `sonnet` for
   multi-file or repeatedly failing work. Orchestration, review and judgment
   calls stay on the session's model.
-- To ask for an effort level on one delegation, pass `effort` on the Agent
-  call if the tool offers it. It is a request: the runtime decides the level
-  from its own settings, and an environment setting can override both the
-  call and the agent definition. Without the field, the runtime resolves
-  effort from the existing configuration. Never edit an agent definition to
-  change one run.
 - Honor the model the user names for the session; absent one, the routing
   above applies.
 - Raise effort before changing model; use high effort for review, security,
