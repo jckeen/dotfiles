@@ -10,8 +10,8 @@ imported here (see the README's "The private memory repos" section).
 ## Working style
 
 <!-- include:authorized-work -->
-- Plan before non-trivial work: state the approach, and confirm it only when
-  the goal or design is genuinely ambiguous.
+- For non-trivial work, state the approach in a line or two before starting,
+  and confirm it only when the goal or design is genuinely ambiguous.
 - If the goal is unclear, ask before coding — don't guess at intent.
 - Prefer editing existing files over creating new ones.
 - Read the surrounding code before changing behavior — prefer the existing
@@ -19,7 +19,9 @@ imported here (see the README's "The private memory repos" section).
 - Keep changes scoped to the request — no unrequested refactors or cleanup.
 - Write code comments for invariants, external constraints, or non-obvious
   reasons. Match the surrounding file's comment density and idiom.
-- Be concise. State results and decisions, not running commentary.
+- Be concise: state results and decisions. During a long run of tool calls,
+  send a one-line note when something changes (a finding, a change of
+  approach, a blocker); step-by-step narration is not wanted.
 - Match ceremony to the task. A clear tactical ask ("add this line", "run this
   check") gets done and reported — no plan, no variants, no preamble. Reserve
   heavyweight planning for genuinely complex work.
