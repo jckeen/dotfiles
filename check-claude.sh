@@ -292,6 +292,8 @@ done < <(find "$CLAUDE_DST" -maxdepth 3 -type l 2>/dev/null)
 echo ""
 echo "Checking for broken symlinks..."
 while IFS= read -r broken; do
+  # -type l plus this test, not GNU-only -xtype l: stock macOS find lacks it.
+  [ -e "$broken" ] && continue
   in_archive "$broken" && continue
   target="$(readlink "$broken")"
   # Skip dotfiles-managed links (already handled above)
@@ -299,7 +301,7 @@ while IFS= read -r broken; do
   advisory_link "$broken" "BROKEN  $broken -> $target" && continue
   red "BROKEN  $broken -> $target"
   ERRORS=$((ERRORS + 1))
-done < <(find "$CLAUDE_DST" -maxdepth 3 -xtype l 2>/dev/null)
+done < <(find "$CLAUDE_DST" -maxdepth 3 -type l 2>/dev/null)
 
 # Check for stale backup files created by setup.sh's link_file()
 # Only flags .backup files where a working symlink exists for the original

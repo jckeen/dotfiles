@@ -37,3 +37,6 @@
 - **The exemption does not depend on output**: `advisory_link` returns 0
   once the path shape matches, so a failed write cannot send an exempt link
   to the `--fix` removal branch.
+- **Portability**: the broken-link sweep in `check-claude.sh` no longer uses
+  the GNU-only `find -xtype`; it lists links and tests each target, so it
+  also runs on stock macOS (#839).
