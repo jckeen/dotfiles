@@ -22,8 +22,7 @@
   on one machine, no hostile local user, `setup.sh` run by hand, a repair
   `cc` may start on its own, and several launchers running at once. It
   says the launch stops only on what `check-claude.sh --heal` still reports
-  after healing, names the three findings that never stop it, and notes that
-  an absent `settings.json` does not stop it. The memory section says a
+  after healing and names the three findings that never stop it. The memory section says a
   private `bootstrap.sh --check` keeps its own exit code. `CLAUDE-GUIDE.md`
   matches.
 - **Tests**: `launcher-regressions.test.py` now expects WRONG, MISSING and

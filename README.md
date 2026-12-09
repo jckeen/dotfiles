@@ -466,7 +466,7 @@ git init && git add -A && git commit -m "init: claude memory"
 gh repo create claude-memory --private --source=. --push
 ```
 
-`check-claude.sh` and `setup.sh --check` report a missing, wrong or broken memory symlink as a warning, and this repo's own checks never fail or stop `cc` because of it. When `claude-memory/bootstrap.sh` exists, `setup.sh --check` and `--repair` also run `bootstrap.sh --check`, which sets its own exit code: if it fails, the setup audit fails, even when `--repair` then repairs the links.
+`check-claude.sh` and `setup.sh --check` report a missing, wrong or broken memory symlink as a warning, and this repo's own checks never fail or stop `cc` because of it. When Claude is a selected service and `claude-memory/bootstrap.sh` exists, `setup.sh --check` and `--repair` also run `bootstrap.sh --check`, which sets its own exit code: if it fails, the setup audit fails, even when `--repair` then repairs the links.
 
 </details>
 
@@ -590,16 +590,12 @@ This setup supports one person on one machine:
   in several terminals at the same time, so launcher health checks and
   repairs can overlap.
 
-The health check `cc` runs at launch is `check-claude.sh --heal`. It
-recreates a missing managed link whose source still exists, and the launch
-stops only on an error or warning that remains after that. Three kinds of
+The health check `cc` runs at launch is `check-claude.sh --heal`, and the
+launch stops on an error or warning that remains after it. Three kinds of
 finding never stop it: a memory-link finding (printed as a warning), a
 dangling `~/.claude/projects/ONE_DIR/memory` link (printed as a warning), and
-a dangling `~/.claude/debug/latest` link (skipped without output). A
-`~/.claude/settings.json` link into the private repo that is still dangling
-after the repair above stops the launch. An absent `~/.claude/settings.json`
-does not: `check-claude.sh` does not check for that file, so when the repair
-above does not create it, `cc` launches without it.
+a dangling `~/.claude/debug/latest` link (skipped without output). Every
+other finding keeps the severity it had before.
 
 ---
 
