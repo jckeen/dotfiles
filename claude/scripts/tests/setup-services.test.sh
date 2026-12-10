@@ -428,7 +428,7 @@ for c in check-codex.sh:AGENTS.local.md check-antigravity.sh:GEMINI.local.md; do
     '! grep -Fq "$planted" <<< "$over_out" && ! grep -Fq "$FAKE_DEV" <<< "$over_out"'
 done
 # Status and output from one invocation: the launcher stops on the status, and
-# the refusal must come before the audit proper starts.
+# the refused run must not go on to the orphan sweep.
 refuse_rc=0
 refuse_out="$(env -i PATH="$CLEAN_PATH" HOME="$ISO/test-home" TERM=dumb LC_ALL=C \
   DOTFILES_DEV_DIR=relative/dir "$FAKE_DEV/dotfiles/check-claude.sh" 2>&1)" || refuse_rc=$?
@@ -436,7 +436,7 @@ check "#701 check-claude.sh exits non-zero on a relative DOTFILES_DEV_DIR" \
   '[ "$refuse_rc" -ne 0 ]'
 check "#701 check-claude.sh names the relative DOTFILES_DEV_DIR it refuses" \
   'grep -Fq "DOTFILES_DEV_DIR must be an absolute path" <<< "$refuse_out"'
-check "#701 check-claude.sh stops before the audit on a relative DOTFILES_DEV_DIR" \
+check "#701 check-claude.sh does not reach the orphan sweep on a relative DOTFILES_DEV_DIR" \
   '! grep -Fq "Checking for orphaned symlinks" <<< "$refuse_out" && grep -Fq "Checking for orphaned symlinks" <<< "$(run_checker check-claude.sh)"'
 check "#701 check-codex.sh explicit CODEX_MEMORY_REPO wins over DOTFILES_DEV_DIR" \
   'grep -Fq "AGENTS.local.md" <<< "$(run_checker check-codex.sh DOTFILES_DEV_DIR="$ISO/empty" CODEX_MEMORY_REPO="$FAKE_DEV/codex-memory")"'

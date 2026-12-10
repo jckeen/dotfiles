@@ -710,7 +710,9 @@ cct "$@"
         dotfiles_mem_link = claude_projects / f"-{dotfiles_munged}" / "memory"
         dotfiles_mem_link.parent.mkdir(parents=True)
         dotfiles_mem_link.symlink_to(companions / "claude-memory" / "dotfiles" / "memory")
-        (installed_dev / "newproj").mkdir()
+        subprocess.run(
+            ["git", "init", "-q", str(installed_dev / "newproj")], check=True, env=self.env
+        )
         (companions / "claude-memory" / "newproj" / "memory").mkdir(parents=True)
         (companions / "claude-memory" / "newproj" / "memory" / "MEMORY.md").write_text("# new\n")
         newproj_key = claude_projects / (
@@ -725,6 +727,12 @@ cct "$@"
                 st = os.lstat(path)
                 if path.is_symlink():
                     content = os.readlink(path)
+                    # A write through the link changes what it points at.
+                    if path.is_dir():
+                        for inner in sorted(path.rglob("*")):
+                            if inner.is_file():
+                                inner_rel = f"{rel} -> {inner.relative_to(path)}"
+                                tree[inner_rel] = ("target", inner.read_bytes())
                 elif path.is_dir():
                     content = ""
                 else:
