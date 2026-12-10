@@ -13,20 +13,32 @@
   and adds no replacement writer or audit.
 - **Kept**: `check-claude.sh` still rejects an invalid `DOTFILES_DEV_DIR`. A
   dangling `~/.claude/projects/ONE_DIR/memory` link left by an older setup
-  still prints one `[WARN]`, counts nothing and is never removed by `--fix`;
+  counts nothing and is never removed by `--fix`; when `~/.claude` and
+  `~/.claude/projects` are real directories it prints one `[WARN]`, and under
+  a symlinked one the sweeps do not reach it, so it is not reported.
   `debug/latest` is still skipped. Existing memory links keep working and are
   left alone. The private `bootstrap.sh` handling and `sync-memory` are
   unchanged.
 - **Manual step** (README, private memory repos section): for a new checkout
-  or a fresh machine, create the checkout's `.claude/settings.local.json` with
-  an `autoMemoryDirectory` pointing at `claude-memory/NAME/memory`, and make
-  sure the file is git-ignored.
-- **Tests**: `launcher-regressions.test.py` now runs setup in a temp HOME over
-  a real `projects/KEY/memory` directory holding a file and an existing memory
-  link, and asserts that setup, `--check`, `--repair`, `--dry-run --repair`
-  and the launcher health check leave the whole `projects/` tree unchanged,
-  also after `DOTFILES_DEV_DIR` switches companion repos. The tests of the
-  MISSING, WRONG and NOT LINKED memory findings are gone with the audit; the
-  dangling-link and `--fix` exemption tests remain. `setup-services.test.sh`
-  drops the check-claude memory-finding case and checks instead that
-  `check-claude.sh` refuses a relative `DOTFILES_DEV_DIR`.
+  or a fresh machine, point `autoMemoryDirectory` in the checkout's
+  `.claude/settings.local.json` at `NAME/memory` inside the same memory repo
+  `sync-memory` publishes (by default under `~/dev/claude-memory`, elsewhere
+  when `DOTFILES_DEV_DIR` says so). Copy notes that exist only in the
+  checkout's current memory directory into the store first, without
+  overwriting; add the key to an existing file rather than replacing it; make
+  sure the file is git-ignored; and check from a worktree if you depend on
+  worktrees reading the main checkout's setting.
+- **Tests**: `launcher-regressions.test.py` runs setup in a temp HOME over
+  three prior states: a real `projects/KEY/memory` directory holding a file, a
+  memory link that already has the target the linker computed, and a checked-out
+  project with populated companion memory and no entry. Setup, `--check`,
+  `--repair`, `--dry-run --repair`, `--dry-run --yes` and the launcher health
+  check must leave the `projects/` tree unchanged (entry type, inode, mtime,
+  link target and file bytes), keep the new project's entry absent, and print
+  none of the removed audit's or linker's messages, also after
+  `DOTFILES_DEV_DIR` switches companion repos. The dangling-link and `--fix`
+  exemption tests remain, and a new case pins that a dangling memory link
+  under a symlinked `projects` directory exits 0 with no error and no report.
+  `setup-services.test.sh` drops the check-claude memory-finding case and
+  checks, from one invocation, that `check-claude.sh` exits non-zero on a
+  relative `DOTFILES_DEV_DIR`, names it, and stops before the audit.

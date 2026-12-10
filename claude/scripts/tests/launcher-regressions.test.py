@@ -8,6 +8,7 @@ import select
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -695,29 +696,40 @@ cct "$@"
         (installed_dev / "agy-memory").mkdir(parents=True)
         (installed_dev / "agy-memory" / "GEMINI.local.md").write_text("# rival agy\n")
 
-        # Project memory from an older setup, at the keys that setup once
-        # managed: a real directory holding a local file, and a link into the
-        # companion repo. Setup and its audits must leave both untouched.
+        # Project memory in each state an older setup could meet, at the keys
+        # it once managed: a real directory holding a local file, a link that
+        # already has the target the linker computed, and a checked-out
+        # project whose companion memory is populated but that has no entry
+        # yet. Setup and its audits must leave all three as they are.
         munged = str(installed_dev).lstrip("/").replace("/", "-")
         dotfiles_munged = str(setup_repo).lstrip("/").replace("/", "-")
         claude_projects = self.root / ".claude" / "projects"
         dev_mem = claude_projects / f"-{munged}" / "memory"
         dev_mem.mkdir(parents=True)
-        (dev_mem / "local.md").write_text("local only\n")
+        (dev_mem / "local.md").write_bytes(b"local only\n")
         dotfiles_mem_link = claude_projects / f"-{dotfiles_munged}" / "memory"
         dotfiles_mem_link.parent.mkdir(parents=True)
         dotfiles_mem_link.symlink_to(companions / "claude-memory" / "dotfiles" / "memory")
+        (installed_dev / "newproj").mkdir()
+        (companions / "claude-memory" / "newproj" / "memory").mkdir(parents=True)
+        (companions / "claude-memory" / "newproj" / "memory" / "MEMORY.md").write_text("# new\n")
+        newproj_key = claude_projects / (
+            "-" + str(installed_dev / "newproj").lstrip("/").replace("/", "-")
+        )
 
         def projects_tree():
+            # Inode and mtime catch an entry removed and recreated identically.
             tree = {}
             for path in sorted(claude_projects.rglob("*")):
                 rel = str(path.relative_to(claude_projects))
+                st = os.lstat(path)
                 if path.is_symlink():
-                    tree[rel] = ("link", os.readlink(path))
+                    content = os.readlink(path)
                 elif path.is_dir():
-                    tree[rel] = ("dir", "")
+                    content = ""
                 else:
-                    tree[rel] = ("file", path.read_text())
+                    content = path.read_bytes()
+                tree[rel] = (stat.S_IFMT(st.st_mode), st.st_ino, st.st_mtime_ns, content)
             return tree
 
         projects_before = projects_tree()
@@ -799,6 +811,7 @@ cct "$@"
             (companions / "agy-memory" / "GEMINI.local.md").resolve(),
         )
         self.assertEqual(projects_tree(), projects_before)
+        self.assertFalse(os.path.lexists(newproj_key))
         self.assertTrue((self.root / "comp-codex-boot").exists())
         self.assertTrue((self.root / "comp-agy-boot").exists())
         self.assertFalse((self.root / "rival-codex-boot").exists())
@@ -862,6 +875,8 @@ cct "$@"
         (companions2 / "claude-memory" / "dotfiles" / "memory" / "MEMORY.md").write_text(
             "# comp2 dotfiles\n"
         )
+        (companions2 / "claude-memory" / "newproj" / "memory").mkdir(parents=True)
+        (companions2 / "claude-memory" / "newproj" / "memory" / "MEMORY.md").write_text("# new2\n")
         switched_env = dict(test_env, DOTFILES_DEV_DIR=str(companions2))
         for cmd in (
             ["bash", str(setup_repo / "check-claude.sh")],
@@ -874,6 +889,7 @@ cct "$@"
             ["bash", str(setup_repo / "setup.sh"), "--check"],
             ["bash", str(setup_repo / "setup.sh"), "--repair"],
             ["bash", str(setup_repo / "setup.sh"), "--dry-run", "--repair"],
+            ["bash", str(setup_repo / "setup.sh"), "--dry-run", "--yes"],
             ["bash", str(setup_repo / "setup.sh"), "--yes"],
         ):
             switched = subprocess.run(
@@ -885,9 +901,19 @@ cct "$@"
                 timeout=60,
             )
             self.assertEqual(switched.returncode, 0, f"{cmd}: {switched.stdout + switched.stderr}")
-            self.assertNotIn("memory ->", switched.stdout, cmd)
+            # Every form the removed audit and linker printed for this fixture.
+            for removed in (
+                "NOT LINKED  memory",
+                "WRONG  memory",
+                "MISSING  memory",
+                "BROKEN  memory",
+                "link project memory",
+                "Claude memory linked",
+            ):
+                self.assertNotIn(removed, switched.stdout, cmd)
             self.assertEqual(projects_tree(), projects_before, cmd)
-        self.assertEqual((dev_mem / "local.md").read_text(), "local only\n")
+            self.assertFalse(os.path.lexists(newproj_key), cmd)
+        self.assertEqual((dev_mem / "local.md").read_bytes(), b"local only\n")
 
         # Dangling links Claude Code owns (debug/latest) or that hold project
         # memory (projects/KEY/memory) never fail the audit, by exact path
@@ -973,6 +999,30 @@ cct "$@"
                 self.assertEqual(os.readlink(link), str(target), flags)
             self.assertFalse(control.is_symlink(), f"{flags}: {fixed.stdout}")
             self.assertIn("CLEANED  projects/-orphan/other.jsonl", fixed.stdout, flags)
+
+        # Neither sweep descends a symlinked ~/.claude/projects, so a dangling
+        # memory link beneath one is not reported at all: exit 0, no error, and
+        # never removed.
+        real_projects = self.root / "projects-elsewhere"
+        claude_projects.rename(real_projects)
+        claude_projects.symlink_to(real_projects)
+        hidden_mem = real_projects / "-hidden" / "memory"
+        hidden_mem.parent.mkdir()
+        hidden_mem.symlink_to(self.root / "gone" / "hidden-memory")
+        for flags in ([], ["--heal"], ["--fix"]):
+            behind_link = subprocess.run(
+                ["bash", str(setup_repo / "check-claude.sh"), *flags],
+                cwd=setup_repo,
+                env=switched_env,
+                text=True,
+                capture_output=True,
+                timeout=60,
+            )
+            out = behind_link.stdout + behind_link.stderr
+            self.assertEqual(behind_link.returncode, 0, f"{flags}: {out}")
+            self.assertNotIn("[ERR]", out, flags)
+            self.assertNotIn("hidden-memory", out, flags)
+            self.assertTrue(hidden_mem.is_symlink(), flags)
 
 
 if __name__ == "__main__":
