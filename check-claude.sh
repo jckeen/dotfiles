@@ -243,6 +243,25 @@ for entry in "$ARCHIVE"/* "$ARCHIVE"/.* "$ARCHIVE/kept"/* "$ARCHIVE/kept"/.*; do
   WARNINGS=$((WARNINGS + 1))
 done
 
+# advisory_link <link> <message> — true when the two sweeps below must count
+# nothing for this dangling link (#818), matched by exact path shape: Claude
+# Code owns debug/latest (skipped silently), and projects/<one dir>/memory is a
+# memory link, advisory like the memory audit (one [WARN], unless that audit
+# already reported it). Never deleted, even under --fix.
+advisory_link() {
+  [ "$1" = "$CLAUDE_DST/debug/latest" ] && return 0
+  case "${1#"$CLAUDE_DST/projects/"}" in
+    "$1" | /* | */*/*) return 1 ;;
+    */memory) ;;
+    *) return 1 ;;
+  esac
+  case $'\n'"${MEMORY_LINKS_REPORTED:-}" in
+    *$'\n'"$1"$'\n'*) ;;
+    *) yellow "$2" || true ;;
+  esac
+  return 0  # exempt by path shape, whether or not the warning could print
+}
+
 # Check for orphaned symlinks — symlinks in ~/.claude/ pointing into dotfiles
 # whose source was removed (e.g., AgentPack.md after we stopped linking it)
 echo ""
@@ -253,6 +272,7 @@ while IFS= read -r link; do
   # Only check symlinks that point into our dotfiles repo
   if [[ "$target" == "$DOTFILES_DIR"* ]] && [ ! -e "$link" ]; then
     label="${link#"$CLAUDE_DST"/}"
+    advisory_link "$link" "ORPHAN  $label -> $target (source removed from dotfiles)" && continue
     if [ "$FIX" -eq 1 ]; then
       if rm "$link" 2>/dev/null; then
         green "CLEANED  $label (removed orphaned link -> $target)"
@@ -272,13 +292,16 @@ done < <(find "$CLAUDE_DST" -maxdepth 3 -type l 2>/dev/null)
 echo ""
 echo "Checking for broken symlinks..."
 while IFS= read -r broken; do
+  # -type l plus this test, not GNU-only -xtype l: stock macOS find lacks it.
+  [ -e "$broken" ] && continue
   in_archive "$broken" && continue
   target="$(readlink "$broken")"
   # Skip dotfiles-managed links (already handled above)
   [[ "$target" == "$DOTFILES_DIR"* ]] && continue
+  advisory_link "$broken" "BROKEN  $broken -> $target" && continue
   red "BROKEN  $broken -> $target"
   ERRORS=$((ERRORS + 1))
-done < <(find "$CLAUDE_DST" -maxdepth 3 -xtype l 2>/dev/null)
+done < <(find "$CLAUDE_DST" -maxdepth 3 -type l 2>/dev/null)
 
 # Check for stale backup files created by setup.sh's link_file()
 # Only flags .backup files where a working symlink exists for the original

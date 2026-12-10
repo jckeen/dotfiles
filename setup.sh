@@ -237,11 +237,10 @@ run_health_audit() {
     else
       echo "  (bootstrap.sh not found at $BOOTSTRAP_SCRIPT — skipping bootstrap.sh checks)"
     fi
-    # Enforce project-memory symlink targets even when bootstrap.sh is absent (#701).
-    local ERRORS=0 WARNINGS=0
-    if ! check_claude_memory_links "$CHECKOUT_DEV_DIR" "$COMPANION_DEV_DIR" "$CLAUDE_DST"; then
-      errors=$((errors + ERRORS + WARNINGS))
-    fi
+    # Report project-memory symlink targets even when bootstrap.sh is absent
+    # (#701). Advisory: a finding here never fails the audit (#818); the
+    # bootstrap.sh --check above keeps its own exit code.
+    check_claude_memory_links "$CHECKOUT_DEV_DIR" "$COMPANION_DEV_DIR" "$CLAUDE_DST"
   fi
 
   echo ""

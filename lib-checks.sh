@@ -281,30 +281,34 @@ dotfiles_dev_dir() {
   fi
 }
 
+# Memory-link findings are advisory (#818): each prints a [WARN] line but adds
+# to neither ERRORS nor WARNINGS, so a renamed checkout or a moved memory repo
+# never stops the cc launcher. MEMORY_LINKS_REPORTED collects each reported
+# destination (newline-separated) so check-claude.sh's link sweeps skip it;
+# check_claude_memory_links resets it at the start of each audit.
 _check_one_claude_memory_link() {
-  local label="$1" src="$2" dst="$3" memory_repo="$4" target
+  local label="$1" src="$2" dst="$3" memory_repo="$4" target msg=""
   if [ -L "$dst" ]; then
     target="$(readlink "$dst" 2>/dev/null || true)"
     if [ -d "$memory_repo" ] && [ -e "$src" ] && [ "$target" != "$src" ]; then
-      red "WRONG  $label -> $target (expected $src — run setup.sh)"
-      ERRORS=$((${ERRORS:-0} + 1))
+      msg="WRONG  $label -> $target (expected $src)"
     elif [ ! -e "$dst" ]; then
-      red "BROKEN  $label -> $target (target missing)"
-      ERRORS=$((${ERRORS:-0} + 1))
+      msg="BROKEN  $label -> $target (target missing)"
     elif [ -d "$memory_repo" ] && [ -d "$dst" ] && [ "$target" != "$src" ]; then
-      red "WRONG  $label -> $target (expected $src — run setup.sh)"
-      ERRORS=$((${ERRORS:-0} + 1))
+      msg="WRONG  $label -> $target (expected $src)"
     fi
   elif [ -d "$memory_repo" ] && [ -d "$dst" ]; then
-    yellow "NOT LINKED  $label (exists as directory, not symlink — run setup.sh)"
-    WARNINGS=$((${WARNINGS:-0} + 1))
+    msg="NOT LINKED  $label (exists as directory, not symlink — run setup.sh)"
   elif [ -d "$memory_repo" ] && [ -e "$src" ]; then
     if [ -e "$dst" ]; then
-      yellow "NOT LINKED  $label (exists as non-directory, not symlink — run setup.sh)"
+      msg="NOT LINKED  $label (exists as non-directory, not symlink — run setup.sh)"
     else
-      yellow "MISSING  $label symlink (repo memory exists but not linked — run setup.sh)"
+      msg="MISSING  $label symlink (repo memory exists but not linked — run setup.sh)"
     fi
-    WARNINGS=$((${WARNINGS:-0} + 1))
+  fi
+  if [ -n "$msg" ]; then
+    yellow "$msg"
+    MEMORY_LINKS_REPORTED="${MEMORY_LINKS_REPORTED:-}$dst"$'\n'
   fi
 }
 
@@ -314,13 +318,13 @@ _check_one_claude_memory_link() {
 # and setup.sh run_health_audit so --check / --repair enforce the exact
 # resolved-target invariant even when claude-memory/bootstrap.sh is absent.
 # Must stay safe under set -euo pipefail + ERR trap (callers check return
-# status). Returns 0 iff clean, 1 if any ERRORS or WARNINGS were added.
+# status). Always returns 0: every finding is advisory (see above).
 check_claude_memory_links() {
   local checkout_dev_dir="$1" companion_dev_dir="$2" claude_dst="$3"
   local checkout_prefix="${checkout_dev_dir%/}"
   local memory_repo="${companion_dev_dir%/}/claude-memory"
   local dev_munged _proj _proj_name _proj_munged
-  local start_errors="${ERRORS:-0}" start_warnings="${WARNINGS:-0}"
+  MEMORY_LINKS_REPORTED=""  # this audit's findings only, never the caller's env
 
   dev_munged="$(echo "$checkout_dev_dir" | sed 's|^/||; s|/|-|g')"
   _check_one_claude_memory_link "memory" \
@@ -344,6 +348,5 @@ check_claude_memory_links() {
         "$memory_repo"
     done
   fi
-
-  [ "${ERRORS:-0}" -eq "$start_errors" ] && [ "${WARNINGS:-0}" -eq "$start_warnings" ]
+  return 0
 }
