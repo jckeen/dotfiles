@@ -83,7 +83,6 @@ source "$DOTFILES_DIR/lib-checks.sh"
 # dotfiles-update keep finding <dev-dir>/dotfiles even when DOTFILES_DEV_DIR
 # redirects companion memory repos elsewhere (#701).
 CHECKOUT_DEV_DIR="$(dirname "$DOTFILES_DIR")"
-CHECKOUT_DEV_PREFIX="${CHECKOUT_DEV_DIR%/}"
 # Companion repo root: DOTFILES_DEV_DIR when set, else CHECKOUT_DEV_DIR.
 # Namespaced, not DEV_DIR, because DEV_DIR is a common ambient variable.
 COMPANION_DEV_DIR="$(dotfiles_dev_dir "$DOTFILES_DIR")" || exit 1
@@ -215,7 +214,7 @@ run_health_audit() {
 
   echo ""
 
-  # ── Claude-memory symlinks (via bootstrap.sh --check + memory-link check) ──
+  # ── Claude-memory symlinks (via bootstrap.sh --check) ──
   echo "--- Claude-memory symlinks ---"
   if ! service_selected claude; then
     echo "  (Claude Code not selected — skipping claude-memory checks)"
@@ -237,10 +236,6 @@ run_health_audit() {
     else
       echo "  (bootstrap.sh not found at $BOOTSTRAP_SCRIPT — skipping bootstrap.sh checks)"
     fi
-    # Report project-memory symlink targets even when bootstrap.sh is absent
-    # (#701). Advisory: a finding here never fails the audit (#818); the
-    # bootstrap.sh --check above keeps its own exit code.
-    check_claude_memory_links "$CHECKOUT_DEV_DIR" "$COMPANION_DEV_DIR" "$CLAUDE_DST"
   fi
 
   echo ""
@@ -2038,64 +2033,6 @@ if [ "${DRY_RUN:-0}" = "1" ]; then
 else
   echo "$CHECKOUT_DEV_DIR" > "$HOME_DIR/.claude/dev-dir"
   echo "  -> dev-dir set to $CHECKOUT_DEV_DIR"
-fi
-
-# Memory (optional private repo for persistent Claude memory)
-#
-# Claude Code keeps per-project auto-memory under
-# ~/.claude/projects/-<munged-cwd>/memory/ (MEMORY.md + fact files), alongside
-# the session .jsonl transcripts. That dir is machine-local and gitignored —
-# lose the machine and the facts are gone, and they never reach your other
-# machines. We fix that by symlinking each project's memory/ (and ONLY memory/,
-# never the transcripts) into the private claude-memory repo at
-# claude-memory/<project-basename>/memory, so durable facts are version-
-# controlled and synced. The source of truth lives in the repo; the symlink
-# points Claude at it.
-MEMORY_REPO="$COMPANION_DEV_PREFIX/claude-memory"
-if ! service_selected claude; then
-  echo "  -> Claude Code not selected: skipping Claude memory links (existing links left as-is)"
-elif [ -d "$MEMORY_REPO" ]; then
-  # Link one project's memory dir. $1 = claude-memory subdir (project basename),
-  # $2 = the dash-munged project key Claude uses under ~/.claude/projects/.
-  link_project_memory() {
-    local name="$1" munged="$2"
-    local src="$MEMORY_REPO/$name/memory"
-    local dst="$HOME_DIR/.claude/projects/-${munged}/memory"
-    # Skip projects with no memory on either side — don't create empty dirs.
-    [ -e "$src" ] || [ -d "$dst" ] || return 0
-    # Honor --dry-run: these are destructive (rm/cp/ln), so a preview must not
-    # actually move or relink anyone's memory dirs.
-    if [ "${DRY_RUN:-0}" = "1" ]; then
-      echo "[DRY] link project memory: $dst -> $src"
-      return 0
-    fi
-    mkdir -p "$src" "$(dirname "$dst")"
-    if [ -L "$dst" ]; then
-      rm "$dst"
-    elif [ -d "$dst" ]; then
-      # Promote any local-only facts into the repo before replacing the dir.
-      # cp -n never clobbers a newer repo copy; we only move *.md memory files,
-      # never the sibling .jsonl session transcripts.
-      cp -n "$dst"/*.md "$src/" 2>/dev/null || true
-      rm -r "$dst"
-    fi
-    ln -sn "$src" "$dst"
-  }
-  # The dev root holding projects/dotfiles (key "dev"), then every immediate
-  # project under it. Anchored to CHECKOUT_DEV_DIR so DOTFILES_DEV_DIR only
-  # relocates companion memory storage, not the project tree keys (#701).
-  link_project_memory "dev" "$(echo "$CHECKOUT_DEV_DIR" | sed 's|^/||; s|/|-|g')"
-  for _proj in "$CHECKOUT_DEV_PREFIX"/*/; do
-    [ -d "$_proj" ] || continue
-    [ "$(basename "$_proj")" = "claude-memory" ] && continue  # the repo itself
-    link_project_memory "$(basename "$_proj")" \
-      "$(echo "${_proj%/}" | sed 's|^/||; s|/|-|g')"
-  done
-  echo "  -> Claude memory linked for dev + project dirs (private repo)"
-else
-  echo "  -> Claude memory repo not found at $MEMORY_REPO"
-  echo "     For auto-memory persistence: mkdir -p ~/dev/claude-memory/dev/memory,"
-  echo "     then 'gh repo create claude-memory --private --source=. --push' and re-run setup.sh."
 fi
 
 # ─── 5b. Codex config ────────────────────────────────────────────────

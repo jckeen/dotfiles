@@ -21,7 +21,7 @@ Best practices sourced from [Boris Cherny](https://howborisusesclaudecode.com) (
 
 After setup, you don't have to remember much. Open a terminal and:
 
-- **`cc` / `cx` / `agy`** — the three launchers share project selection, fast-forward-only repo sync, and runtime health checks. `cc` safely publishes approved Claude memory paths; `cx` reapplies portable Codex defaults and reconnects opted-in Remote Control; `agy` launches the Gemini-powered Antigravity CLI. Ordinary checkouts fast-forward; linked worktrees are fetched, never pulled. Repository and Claude memory sync failures warn and continue with local state. Required runtime health checks still stop the launch on failure; a Claude memory-link finding is only a warning.
+- **`cc` / `cx` / `agy`** — the three launchers share project selection, fast-forward-only repo sync, and runtime health checks. `cc` safely publishes approved Claude memory paths; `cx` reapplies portable Codex defaults and reconnects opted-in Remote Control; `agy` launches the Gemini-powered Antigravity CLI. Ordinary checkouts fast-forward; linked worktrees are fetched, never pulled. Repository and Claude memory sync failures warn and continue with local state. Required runtime health checks still stop the launch on failure; a dangling memory link under `~/.claude/projects` is only a warning.
 - **A live status line** — model name, context-bar (green/yellow/red), git branch, lines added/removed, session cost in USD. You always know how warm your context is, what branch you're on, and what the session has cost — without asking.
 - **20 slash commands** that cover the whole loop — `/kickoff` (new project), `/review` (quality + security), `/simplify` (de-engineer), `/fix-issue` (GitHub issue end-to-end), `/handoff` (clean session transition), `/changelog`, `/log-error`, `/commit-push-pr`, `/claude-server`, `/decompose`, `/orchestrate` (full-lifecycle max-effort mode), `/autonomous-run` (pick the loop primitive, stop condition and cap for unattended work), `/branch-hygiene`, `/jj` (jujutsu driver), `/session-retro` (improve your own skills), `/drift-sweep` (doc-contract bootstrap + drift audit), `/antigravity-review` (Gemini second-opinion review gate), `/review-gates` (which review lane a change needs, handoff payload, verdict persistence). Type the verb, get the workflow.
 - **A 25-agent pack** — reviewers (`qa-lead`, `security-reviewer`, `frontend-architect`, `backend-architect`, `ux-reviewer`, `growth-strategist`, `trust-safety`, `perf-accessibility`, and more), utility agents, and six `sme-*` subject-matter experts you delegate questions about Claude Code tooling newer than the model's training. Each runs in its own isolated context and reports back without polluting your main session. Three-phase orchestration (Product → Architecture → Launch) for serious reviews.
@@ -403,7 +403,7 @@ This public dotfiles repo pairs with up to three **separate private repos** — 
 `claude-memory` holds:
 
 1. Your **Claude Code settings** (`settings.json`) — private permissions, MCP servers, and enabled plugins.
-2. Your **persistent Claude memory** (`dev/memory/`) — auto-memory files (`MEMORY.md` + `feedback_*.md`) Claude Code writes to `~/.claude/projects/`. Without this repo they only exist locally and vanish on machine rebuild. `sync-memory` publishes only `*/memory/**` paths and refuses any file whose *name* looks credential-like (`auth`, `oauth`, `session`, `cache`, `log`, `credential`, `token`, `secret`, `.env`, `.key`, `.pem`); name memory files after the topic, not the mechanism, or the sync aborts and names the file.
+2. Your **persistent Claude memory** (`dev/memory/`) — auto-memory files (`MEMORY.md` + `feedback_*.md`), one `NAME/memory/` folder per project. Claude Code writes them there when a checkout's `autoMemoryDirectory` setting points at the folder (see below); otherwise they stay under `~/.claude/projects/`, only exist locally, and vanish on machine rebuild. `sync-memory` publishes only `*/memory/**` paths and refuses any file whose *name* looks credential-like (`auth`, `oauth`, `session`, `cache`, `log`, `credential`, `token`, `secret`, `.env`, `.key`, `.pem`); name memory files after the topic, not the mechanism, or the sync aborts and names the file.
 3. **Archived personal context** (`identity/`) — identity and steering notes kept for reference. These are no longer live-linked into Claude; they're retained as an archive.
 4. **Project notes** (`stringer/`, `trnn/`) — durable per-project context.
 5. Your **personal identity & preferences** (`CLAUDE.md`) — imported by the public `claude/CLAUDE.md` via `@~/dev/claude-memory/CLAUDE.md`, so identity loads globally while staying out of the public repo.
@@ -466,7 +466,9 @@ git init && git add -A && git commit -m "init: claude memory"
 gh repo create claude-memory --private --source=. --push
 ```
 
-`check-claude.sh` and `setup.sh --check` report a missing, wrong or broken memory symlink as a warning, and this repo's own checks never fail or stop `cc` because of it. When Claude is a selected service and `claude-memory/bootstrap.sh` exists, `setup.sh --check` and `--repair` also run `bootstrap.sh --check`, which sets its own exit code: if it fails, the setup audit fails, even when `--repair` then repairs the links.
+**Attaching memory to a checkout** (once per checkout, on each new machine): create the checkout's `.claude/settings.local.json` with `{"autoMemoryDirectory": "~/dev/claude-memory/NAME/memory"}`, where `NAME` is the project's folder in this repo, and make sure `.claude/settings.local.json` is git-ignored in that checkout. Claude Code uses that directory as the project's memory and creates it on first write; linked worktrees and subdirectories of the checkout use the main checkout's value. `setup.sh` does not write this setting and manages nothing under `~/.claude/projects`: memory symlinks that older versions of `setup.sh` created there keep working and are left alone, and `check-claude.sh` reports a dangling one as a warning that never fails or stops `cc`.
+
+When Claude is a selected service and `claude-memory/bootstrap.sh` exists, `setup.sh --check` and `--repair` also run `bootstrap.sh --check`, which sets its own exit code: if it fails, the setup audit fails, even when `--repair` then repairs the links.
 
 </details>
 
@@ -591,11 +593,11 @@ This setup supports one person on one machine:
   repairs can overlap.
 
 The health check `cc` runs at launch is `check-claude.sh --heal`, and the
-launch stops on an error or warning that remains after it. Three kinds of
-finding never stop it: a memory-link finding (printed as a warning), a
-dangling `~/.claude/projects/ONE_DIR/memory` link (printed as a warning), and
-a dangling `~/.claude/debug/latest` link (skipped without output). Every
-other finding keeps the severity it had before.
+launch stops on an error or warning that remains after it. These findings
+never stop it: a dangling `~/.claude/projects/ONE_DIR/memory` link
+left by an older setup (printed as a warning) and a dangling
+`~/.claude/debug/latest` link (skipped without output). Every other finding
+keeps the severity it had before.
 
 ---
 

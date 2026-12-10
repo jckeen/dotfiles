@@ -408,7 +408,6 @@ check "#701 explicit AGY_MEMORY_REPO still wins over DOTFILES_DEV_DIR (bootstrap
 # The health checkers derive the same sibling paths (setup.sh --check runs
 # them), so they must follow the override too. Planted files make the control
 # run name the planted sibling; the override run must not.
-mkdir -p "$FAKE_DEV/claude-memory/dev/memory"
 printf 'planted\n' > "$FAKE_DEV/codex-memory/AGENTS.local.md"
 printf 'planted\n' > "$FAKE_DEV/agy-memory/GEMINI.local.md"
 # The checkers stop early on an uninitialised tool, so give the throwaway home
@@ -419,23 +418,17 @@ run_checker() {
   env -i PATH="$CLEAN_PATH" HOME="$ISO/test-home" TERM=dumb LC_ALL=C "$@" \
     "$FAKE_DEV/dotfiles/$script" 2>&1 || true
 }
-for c in check-codex.sh:AGENTS.local.md check-antigravity.sh:GEMINI.local.md check-claude.sh:claude-memory; do
+for c in check-codex.sh:AGENTS.local.md check-antigravity.sh:GEMINI.local.md; do
   script="${c%%:*}"; planted="${c##*:}"
   ctrl_out="$(run_checker "$script")"
   over_out="$(run_checker "$script" DOTFILES_DEV_DIR="$ISO/empty")"
-  case "$script" in
-    check-claude.sh)
-      check "#701 $script control: without the override the planted sibling is in play" \
-        'grep -Fq "MISSING  memory" <<< "$ctrl_out"'
-      check "#701 $script never reports the planted sibling under DOTFILES_DEV_DIR" \
-        '! grep -Fq "MISSING  memory" <<< "$over_out"' ;;
-    *)
-      check "#701 $script control: without the override the planted sibling is in play" \
-        'grep -Fq "$planted" <<< "$ctrl_out"'
-      check "#701 $script never reports the planted sibling under DOTFILES_DEV_DIR" \
-        '! grep -Fq "$planted" <<< "$over_out" && ! grep -Fq "$FAKE_DEV" <<< "$over_out"' ;;
-  esac
+  check "#701 $script control: without the override the planted sibling is in play" \
+    'grep -Fq "$planted" <<< "$ctrl_out"'
+  check "#701 $script never reports the planted sibling under DOTFILES_DEV_DIR" \
+    '! grep -Fq "$planted" <<< "$over_out" && ! grep -Fq "$FAKE_DEV" <<< "$over_out"'
 done
+check "#701 check-claude.sh refuses a relative DOTFILES_DEV_DIR" \
+  'grep -Fq "DOTFILES_DEV_DIR must be an absolute path" <<< "$(run_checker check-claude.sh DOTFILES_DEV_DIR=relative/dir)"'
 check "#701 check-codex.sh explicit CODEX_MEMORY_REPO wins over DOTFILES_DEV_DIR" \
   'grep -Fq "AGENTS.local.md" <<< "$(run_checker check-codex.sh DOTFILES_DEV_DIR="$ISO/empty" CODEX_MEMORY_REPO="$FAKE_DEV/codex-memory")"'
 check "#701 check-antigravity.sh explicit AGY_MEMORY_REPO wins over DOTFILES_DEV_DIR" \
