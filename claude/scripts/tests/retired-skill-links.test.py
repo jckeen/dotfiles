@@ -147,8 +147,8 @@ class DocumentRetirementTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(snapshot(home), before)
 
-    def test_document_replacements_and_other_orphans_are_preserved(self):
-        for kind in ("file", "directory", "custom-link", "near-match", "newline-target"):
+    def test_healthy_document_replacements_are_preserved_and_pass(self):
+        for kind in ("file", "directory", "custom-link"):
             with self.subTest(kind=kind), document_fixture() as (repo, home, run):
                 destination = home / ".claude/FABLE.md"
                 destination.unlink()
@@ -158,21 +158,52 @@ class DocumentRetirementTests(unittest.TestCase):
                     destination.mkdir()
                     (destination / "private.txt").write_text("operator-owned directory\n")
                 else:
-                    target = {
-                        "custom-link": "custom/FABLE.md",
-                        "near-match": "claude/FABLE.md.old",
-                        "newline-target": "claude/FABLE.md\n",
-                    }[kind]
-                    destination.symlink_to(repo / target)
-                link_to(home / ".claude/other-retired.md", repo / "claude/other-retired.md")
+                    (repo / "custom").mkdir()
+                    (repo / "custom/FABLE.md").write_text("operator-owned target\n")
+                    destination.symlink_to(repo / "custom/FABLE.md")
+                before_home, before_repo = snapshot(home), snapshot(repo)
+                result = run("--heal")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(snapshot(home), before_home)
+                self.assertEqual(snapshot(repo), before_repo)
+
+    def test_dangling_document_links_are_reported_and_preserved(self):
+        for kind, target in (
+            ("custom-link", "custom/FABLE.md"),
+            ("near-match", "claude/FABLE.md.old"),
+            ("newline-target", "claude/FABLE.md\n"),
+        ):
+            with self.subTest(kind=kind), document_fixture() as (repo, home, run):
+                destination = home / ".claude/FABLE.md"
+                destination.unlink()
+                destination.symlink_to(repo / target)
                 before = snapshot(home)
                 result = run("--heal")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("ORPHAN  other-retired.md", result.stdout)
+                self.assertIn("ORPHAN  FABLE.md", result.stdout)
                 self.assertEqual(snapshot(home), before)
 
+    def test_other_orphans_beside_a_document_replacement_are_preserved(self):
+        with document_fixture() as (repo, home, run):
+            destination = home / ".claude/FABLE.md"
+            destination.unlink()
+            destination.write_text("operator-owned document\n")
+            link_to(home / ".claude/other-retired.md", repo / "claude/other-retired.md")
+            before = snapshot(home)
+            result = run("--heal")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("ORPHAN  other-retired.md", result.stdout)
+            self.assertEqual(snapshot(home), before)
+
     def test_restored_document_sources_are_preserved(self):
-        for kind in ("file", "directory", "symlink", "dangling-symlink"):
+        # The symlink kinds keep their target inside repo, so snapshot(repo)
+        # covers the target's bytes as well as the link's pathname.
+        for kind, healthy in (
+            ("file", True),
+            ("directory", True),
+            ("symlink", True),
+            ("dangling-symlink", False),
+        ):
             with self.subTest(kind=kind), document_fixture() as (repo, home, run):
                 source = repo / "claude/FABLE.md"
                 if kind == "file":
@@ -184,9 +215,15 @@ class DocumentRetirementTests(unittest.TestCase):
                     if kind == "symlink":
                         target.write_text("restored document target\n")
                     source.symlink_to(target)
-                before = snapshot(home)
-                run("--heal")
-                self.assertEqual(snapshot(home), before)
+                before_home, before_repo = snapshot(home), snapshot(repo)
+                result = run("--heal")
+                if healthy:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("ORPHAN  FABLE.md", result.stdout)
+                self.assertEqual(snapshot(home), before_home)
+                self.assertEqual(snapshot(repo), before_repo)
 
     def test_symlinked_document_ancestors_are_not_traversed(self):
         for boundary in ("destination", "source"):
