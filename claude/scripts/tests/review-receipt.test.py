@@ -3258,6 +3258,8 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         written = Path(self.retain(snapshot, output))
         # Equal mtimes fall back to the name: the smallest peer is the oldest.
         self.assertEqual(set(store.glob("*.json")), {written, *peers[1:]})
+
+    def test_retain_is_evidence_only(self):
         """A retained review neither approves nor blocks anything."""
         output = Path(self.tmp.name) / "review.json"
         output.write_text('{"verdict":"approve","findings":[]}')
