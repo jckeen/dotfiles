@@ -679,16 +679,20 @@ fi
 bold "→ Codex review gate"
 echo "  Reviewing: $TARGET_DESC ($N_LINES lines)"
 printf '  Codex executable: %s\n' "$GATE_CLI"
-# The claim is untrusted text (#874): one with a control character (C0, DEL,
-# or a UTF-8 encoded C1 such as CSI) is shown %q-quoted under the C locale, so
-# it stays on one line and no byte of it can drive the terminal. The reviewer's
+# The claim is untrusted text (#874). It is shown as typed only when it is
+# well-formed UTF-8 made of printable ASCII and non-C1 code points; anything
+# else (C0, DEL, a C1 such as CSI, or a malformed byte like a lone 0x9b, which
+# an 8-bit terminal reads as CSI) is shown %q-quoted under the C locale, so it
+# stays on one line and no byte of it can drive the terminal. The allowlist is
+# byte-level: under the C locale each byte is one character. The reviewer's
 # prompt below keeps the claim as given.
 print_claim_banner() {
   local LC_ALL=C
-  if [[ "$1" == *[[:cntrl:]]* || "$1" == *$'\xc2'[$'\x80'-$'\x9f']* ]]; then
-    printf '  Adversarial claim: %q\n' "$1"
-  else
+  local printable_utf8=$'^([ -~]|\xc2[\xa0-\xbf]|[\xc3-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee\xef][\x80-\xbf][\x80-\xbf]|\xed[\x80-\x9f][\x80-\xbf]|\xf0[\x90-\xbf][\x80-\xbf][\x80-\xbf]|[\xf1-\xf3][\x80-\xbf][\x80-\xbf][\x80-\xbf]|\xf4[\x80-\x8f][\x80-\xbf][\x80-\xbf])*$'
+  if [[ "$1" =~ $printable_utf8 ]]; then
     printf '  Adversarial claim: %s\n' "$1"
+  else
+    printf '  Adversarial claim: %q\n' "$1"
   fi
 }
 [[ -z "$CLAIM" ]] || print_claim_banner "$CLAIM"
