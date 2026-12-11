@@ -296,7 +296,7 @@ for mode in clean prune audit; do
       "has_branch candidate && git -C '$C' cherry origin/main candidate | grep -qx '+ $unique'"
     assert "graft ($mode dry=$preview): all source metadata unchanged" "diff -qr '$FIX/before.git' '$C/.git' >/dev/null"
     assert "graft ($mode dry=$preview): no misleading eligibility" \
-      "! outgrep 'would delete' && ! outgrep 'safely deletable' && ! outgrep 'deleted candidate'"
+      "! outgrep 'would delete' && ! outgrep 'safely deletable' && ! outgrep 'eligible on cached refs' && ! outgrep 'deleted candidate'"
     rm -rf "$FIX"
   done
 done
@@ -351,7 +351,8 @@ for mode in prune clean audit; do
   out="$("$HYGIENE" "$mode" "$FIX/dev" --yes 2>&1)"
   assert "unique merge ($mode): empty cherry does not delete branch" "has_branch candidate"
   assert "unique merge ($mode): preserved tree has its resolution" "git -C '$C' cat-file -e candidate:unique-merge.txt"
-  assert "unique merge ($mode): no safe-deletion recommendation" "! outgrep 'candidate — safely deletable'"
+  assert "unique merge ($mode): kept with its reason, never eligible" \
+    "outgrep 'candidate — kept: unique merge commits not on origin/main — keep' && ! outgrep 'candidate — eligible' && ! outgrep 'safely deletable'"
   rm -rf "$FIX"
 done
 
@@ -366,7 +367,8 @@ for mode in clean audit; do
   g -C "$C" push -q origin main
   out="$("$HYGIENE" "$mode" "$FIX/dev" --yes 2>&1)"
   assert "duplicate subject ($mode): unique branch kept" "has_branch candidate"
-  assert "duplicate subject ($mode): no safe-deletion recommendation" "! outgrep 'candidate — safely deletable'"
+  assert "duplicate subject ($mode): kept with its reason, never eligible" \
+    "outgrep 'candidate — kept: 1 unique patch(es) not on origin/main — keep' && ! outgrep 'candidate — eligible' && ! outgrep 'safely deletable'"
   rm -rf "$FIX"
 done
 
@@ -381,15 +383,32 @@ for mode in clean audit; do
   g -C "$C" cherry-pick equivalent >/dev/null
   g -C "$C" push -q origin main
   git -C "$C" branch recent
-  out="$("$HYGIENE" "$mode" "$FIX/dev" --yes 2>&1)"
   if [[ "$mode" == clean ]]; then
+    out="$("$HYGIENE" "$mode" "$FIX/dev" --yes 2>&1)"
     assert "proven integration ($mode): ancestor deleted" "! has_branch candidate"
     assert "proven integration ($mode): equivalent patch deleted" "! has_branch equivalent"
   else
-    assert "proven integration ($mode): ancestor eligible without deleting" "has_branch candidate && outgrep 'candidate — safely deletable'"
-    assert "proven integration ($mode): equivalent patch eligible without deleting" "has_branch equivalent && outgrep 'equivalent — safely deletable'"
+    # Audit works from the refs already cached: point origin at a transport
+    # that records any contact and fails, so an attempted refresh is visible.
+    TRANSPORT_DIR="$(mktemp -d)"
+    # shellcheck disable=SC2016 # the helper expands these, not this shell
+    printf '#!/usr/bin/env bash\necho "$*" >> "$TRANSPORT_LOG"\nexit 1\n' > "$TRANSPORT_DIR/git-remote-hygienefail"
+    chmod +x "$TRANSPORT_DIR/git-remote-hygienefail"
+    git -C "$C" remote set-url origin hygienefail::unreachable
+    GH_FAKE_DIR="$TRANSPORT_DIR"
+    out="$(PATH="$TRANSPORT_DIR:$PATH" TRANSPORT_LOG="$TRANSPORT_DIR/contacts" "$HYGIENE" "$mode" "$FIX/dev" --yes 2>&1)"
+    GH_FAKE_DIR=""
+    assert "proven integration ($mode): no remote or GitHub contact" \
+      "[ ! -e '$TRANSPORT_DIR/contacts' ] && [ ! -e '$TRANSPORT_DIR/calls' ]"
+    assert "proven integration ($mode): ancestor eligible on cached refs without deleting" \
+      "has_branch candidate && outgrep 'candidate — eligible on cached refs (clean/prune re-verify after a fetch): merged into origin/main'"
+    assert "proven integration ($mode): equivalent patch eligible on cached refs without deleting" \
+      "has_branch equivalent && outgrep 'equivalent — eligible on cached refs (clean/prune re-verify after a fetch): cherry-equivalent to origin/main'"
+    assert "proven integration ($mode): never claims a branch is safely deletable" "! outgrep 'safely deletable'"
+    rm -rf "$TRANSPORT_DIR"
   fi
-  assert "proven integration ($mode): recent branch kept" "has_branch recent && ! outgrep 'recent — safely deletable'"
+  assert "proven integration ($mode): recent branch kept" \
+    "has_branch recent && outgrep 'recent — kept: touched ' && ! outgrep 'recent — eligible'"
   rm -rf "$FIX"
 done
 
