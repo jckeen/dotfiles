@@ -378,6 +378,8 @@ for mode in clean audit; do
   C="$FIX/dev/repo"
   g -C "$C" checkout -qb equivalent
   commit_file "$C" patch.txt patch
+  g -C "$C" checkout -qb unique main
+  commit_file "$C" unique.txt 'unique work'
   g -C "$C" checkout -q main
   commit_file "$C" advance.txt advance
   g -C "$C" cherry-pick equivalent >/dev/null
@@ -388,18 +390,24 @@ for mode in clean audit; do
     assert "proven integration ($mode): ancestor deleted" "! has_branch candidate"
     assert "proven integration ($mode): equivalent patch deleted" "! has_branch equivalent"
   else
-    # Audit works from the refs already cached: point origin at a transport
-    # that records any contact and fails, so an attempted refresh is visible.
+    # Audit works from the refs already cached: point origin at a transport,
+    # and gh at a shim, that record every contact and fail, so an attempted
+    # refresh, auth probe or PR lookup is visible.
     TRANSPORT_DIR="$(mktemp -d)"
-    # shellcheck disable=SC2016 # the helper expands these, not this shell
-    printf '#!/usr/bin/env bash\necho "$*" >> "$TRANSPORT_LOG"\nexit 1\n' > "$TRANSPORT_DIR/git-remote-hygienefail"
-    chmod +x "$TRANSPORT_DIR/git-remote-hygienefail"
+    cat > "$TRANSPORT_DIR/git-remote-hygienefail" <<'SHIM'
+#!/usr/bin/env bash
+echo "transport $*" >> "$TRANSPORT_LOG"
+exit 1
+SHIM
+    cat > "$TRANSPORT_DIR/gh" <<'SHIM'
+#!/usr/bin/env bash
+echo "gh $*" >> "$TRANSPORT_LOG"
+exit 1
+SHIM
+    chmod +x "$TRANSPORT_DIR/git-remote-hygienefail" "$TRANSPORT_DIR/gh"
     git -C "$C" remote set-url origin hygienefail::unreachable
-    GH_FAKE_DIR="$TRANSPORT_DIR"
     out="$(PATH="$TRANSPORT_DIR:$PATH" TRANSPORT_LOG="$TRANSPORT_DIR/contacts" "$HYGIENE" "$mode" "$FIX/dev" --yes 2>&1)"
-    GH_FAKE_DIR=""
-    assert "proven integration ($mode): no remote or GitHub contact" \
-      "[ ! -e '$TRANSPORT_DIR/contacts' ] && [ ! -e '$TRANSPORT_DIR/calls' ]"
+    assert "proven integration ($mode): no remote or GitHub contact" "[ ! -e '$TRANSPORT_DIR/contacts' ]"
     assert "proven integration ($mode): ancestor eligible on cached refs without deleting" \
       "has_branch candidate && outgrep 'candidate — eligible on cached refs (clean/prune re-verify after a fetch): merged into origin/main'"
     assert "proven integration ($mode): equivalent patch eligible on cached refs without deleting" \
@@ -407,6 +415,8 @@ for mode in clean audit; do
     assert "proven integration ($mode): never claims a branch is safely deletable" "! outgrep 'safely deletable'"
     rm -rf "$TRANSPORT_DIR"
   fi
+  assert "proven integration ($mode): old unique patch kept with its reason" \
+    "has_branch unique && outgrep 'unique — kept: 1 unique patch(es) not on origin/main — keep' && ! outgrep 'unique — eligible'"
   assert "proven integration ($mode): recent branch kept" \
     "has_branch recent && outgrep 'recent — kept: touched ' && ! outgrep 'recent — eligible'"
   rm -rf "$FIX"
