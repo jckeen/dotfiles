@@ -679,7 +679,19 @@ fi
 bold "→ Codex review gate"
 echo "  Reviewing: $TARGET_DESC ($N_LINES lines)"
 printf '  Codex executable: %s\n' "$GATE_CLI"
-[[ -n "$CLAIM" ]] && echo "  Adversarial claim: $CLAIM"
+# The claim is untrusted text (#874): one with a control character (C0, DEL,
+# or a UTF-8 encoded C1 such as CSI) is shown %q-quoted under the C locale, so
+# it stays on one line and no byte of it can drive the terminal. The reviewer's
+# prompt below keeps the claim as given.
+print_claim_banner() {
+  local LC_ALL=C
+  if [[ "$1" == *[[:cntrl:]]* || "$1" == *$'\xc2'[$'\x80'-$'\x9f']* ]]; then
+    printf '  Adversarial claim: %q\n' "$1"
+  else
+    printf '  Adversarial claim: %s\n' "$1"
+  fi
+}
+[[ -z "$CLAIM" ]] || print_claim_banner "$CLAIM"
 echo ""
 
 # ─── Build the fenced review prompt ────────────────────────────
