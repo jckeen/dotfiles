@@ -2611,14 +2611,21 @@ def retain(args):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-        # Bounded: the newest records stay, this one included.
-        kept = sorted(
-            (item for item in directory.glob("*.json") if item.is_file() and not item.is_symlink()),
+        # Bounded: this record always stays and takes one of the slots, so only
+        # the newest RETAINED_REVIEWS - 1 others stay with it. Ranking it among
+        # the others would let peers with later mtimes push it into the
+        # deletion slice, where it frees nothing (#792).
+        others = sorted(
+            (
+                item
+                for item in directory.glob("*.json")
+                if item != path and item.is_file() and not item.is_symlink()
+            ),
             key=lambda item: (item.stat().st_mtime_ns, item.name),
+            reverse=True,
         )
-        for item in kept[:-RETAINED_REVIEWS]:
-            if item != path:
-                item.unlink()
+        for item in others[RETAINED_REVIEWS - 1 :]:
+            item.unlink()
     print(path)
 
 
