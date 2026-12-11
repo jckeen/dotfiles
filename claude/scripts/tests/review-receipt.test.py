@@ -3239,7 +3239,25 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         self.assertIn(paths[-1], kept)
         self.assertNotIn(paths[0], kept)
 
-    def test_retain_is_evidence_only(self):
+    def test_retain_stays_bounded_when_older_records_carry_future_mtimes(self):
+        """The new record never takes a slot it then refuses to free (#792)."""
+        output = Path(self.tmp.name) / "review.json"
+        snapshot = self.capture(reviewer="codex")
+        output.write_text("seed")
+        store = Path(self.retain(snapshot, output)).parent
+        for item in store.iterdir():
+            item.unlink()
+        future = 4102444800 * 10**9  # 2100-01-01
+        peers = []
+        for number in range(30):
+            peer = store / f"peer-{number:02d}.json"
+            peer.write_text(f"peer {number}")
+            os.utime(peer, ns=(future, future))
+            peers.append(peer)
+        output.write_text("the new review")
+        written = Path(self.retain(snapshot, output))
+        # Equal mtimes fall back to the name: the smallest peer is the oldest.
+        self.assertEqual(set(store.glob("*.json")), {written, *peers[1:]})
         """A retained review neither approves nor blocks anything."""
         output = Path(self.tmp.name) / "review.json"
         output.write_text('{"verdict":"approve","findings":[]}')
