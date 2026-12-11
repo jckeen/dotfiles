@@ -449,7 +449,8 @@ audit_repo() (
         fi ;;
       *)
         if is_branch_safely_dead "$d" "$br" "$default" "$evidence"; then
-          ok "$br — safely deletable: $REASON"
+          # Cached refs may be stale; only clean/prune decide, after a fetch.
+          ok "$br — eligible on cached refs (clean/prune re-verify after a fetch): $REASON"
         else
           warn "$br — kept: $REASON"
         fi ;;
