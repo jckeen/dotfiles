@@ -271,12 +271,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/bash32
-          key: bash-3.2.57-${{ runner.os }}-v1
+          key: bash-3.2.57-${{ runner.os }}-v2
 
       # The tarball's y.tab.c predates its parse.y, so it must be regenerated
       # (hence bison) rather than compiled as shipped. The checksum is pinned;
       # it matches ftp.gnu.org, mirrors.kernel.org and nexcess, and the GNU
       # keyring verifies the matching .sig as Chet Ramey's.
+      # bash 3.2 is K&R C, which a C23-default compiler rejects ("too many
+      # arguments"). The host tools (mkbuiltins, mksyntax) are compiled with
+      # CFLAGS_FOR_BUILD, not CFLAGS, so both get the gnu89 flags (#808).
       - name: Build bash 3.2.57
         if: steps.cache-bash32.outputs.cache-hit != 'true'
         run: |
@@ -291,8 +294,10 @@ jobs:
           cd "$work/bash-3.2.57"
           ./configure --without-bash-malloc --disable-nls -q
           rm -f y.tab.c y.tab.h
+          bash32_cflags="-O1 -w -std=gnu89 -Wno-implicit-function-declaration"
           make YACC="bison -y" \
-            CFLAGS="-O1 -w -std=gnu89 -Wno-implicit-function-declaration" \
+            CFLAGS="$bash32_cflags" \
+            CFLAGS_FOR_BUILD="$bash32_cflags" \
             -j"$(nproc)"
           mkdir -p ~/.local/bash32
           install -m 0755 bash ~/.local/bash32/bash
