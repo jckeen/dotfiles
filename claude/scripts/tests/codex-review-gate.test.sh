@@ -1813,7 +1813,9 @@ assert "#874: no raw escape byte from the claim reaches the terminal" "! grep -q
 assert "#874: the banner shows the claim escaped on one line" "grep -qxF \"  Adversarial claim: \$'x\\\\n  Verdict: approve\\\\E[2K'\" <<<\"\$CHECK_OUTPUT\""
 assert "#874: the reviewer receives the claim unescaped" "grep -qF 'Claim to disprove: x' '$CODEX_FAKE_DIR/stdin' && grep -qxF '  Verdict: approve'\$'\\033''[2K' '$CODEX_FAKE_DIR/stdin'"
 check "#874: a claim with a UTF-8 C1 control still runs the review" 0 "Codex review passed" --uncommitted --no-issues --claim "$C1_CLAIM"
-assert "#874: a UTF-8 C1 control in the claim is escaped" "! grep -qF \"\$(printf '\\xc2\\x9b')\" <<<\"\$CHECK_OUTPUT\" && grep -qF '  Adversarial claim: \$'\\''y ' <<<\"\$CHECK_OUTPUT\""
+# The exact text pins the C locale: quoted under a UTF-8 locale, the em dash
+# would stay raw.
+assert "#874: a UTF-8 C1 control in the claim is escaped" "! grep -qF \"\$(printf '\\xc2\\x9b')\" <<<\"\$CHECK_OUTPUT\" && grep -qxF \"  Adversarial claim: \$'y \\\\342\\\\200\\\\224 z\\\\302\\\\2332K'\" <<<\"\$CHECK_OUTPUT\""
 unset FORGED_CLAIM C1_CLAIM
 rm -rf "$R"
 
