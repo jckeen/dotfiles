@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # review-and-push.test.sh — fixture tests for review-and-push.sh.
-# Builds throwaway git repos under mktemp and drives only the pre-push
-# checkpoints, so nothing here runs tests, spends review quota, or pushes:
-# every case is expected to be refused before the remote is ever contacted.
+# Uses throwaway repositories, local bare origins and recording gates.
+# Some cases run fixture commands and push to those local origins.
 # Covers #401 (inherited Git routing must fail closed), #402 (executable-bit
 # drift must be detected when core.fileMode=false hides it from git status), and
 # ADR-0008 lane routing (which gate a classified diff dispatches, and what the
@@ -28,8 +27,27 @@ R=""
 OUT=""
 RC=0
 
+# Fixture setup runs Git before the wrapper can reject inherited routing.
+# Keep the suite runner's discovery boundary. Cases inject overrides via env.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_ATTR_SOURCE GIT_GRAFT_FILE
+unset GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_PREFIX GIT_IMPLICIT_WORK_TREE GIT_CONFIG
+for var in "${!GIT_CONFIG_@}"; do unset "$var"; done
+unset GATE_TIER1_MAX_LINES GATE_FORCE_FULL REVIEW_LANE REVIEW_LANE_FALLBACK
+unset REVIEW_LANE_NOTE FAKE_AGY_RC FAKE_CODEX_RC LOG_DIR
+unset ANTIGRAVITY_GATE_MAX_LINES ANTIGRAVITY_GATE_MAX_BYTES ANTIGRAVITY_GATE_TIMEOUT
+
+# An empty -C argument leaves Git in the caller's checkout. Stop at the
+# allocation, before deriving any file names or starting a fixture command.
+fixture_dir() {
+  local dir
+  dir="$(mktemp -d)" || return 1
+  [[ -d "$dir" ]] || return 1
+  printf '%s\n' "$dir"
+}
+
 # A throwaway HOME keeps log_file and any Git config lookups off the real one.
-FAKE_HOME="$(mktemp -d)"
+FAKE_HOME="$(fixture_dir)" || exit 1
 export HOME="$FAKE_HOME"
 # Pinned so the runner's own agent-service selection (#425) never routes a case.
 export XDG_CONFIG_HOME="$FAKE_HOME/.config"
@@ -45,8 +63,8 @@ export GIT_CONFIG_SYSTEM=/dev/null
 # case is about.
 new_repo() {
   local filemode="${1:-false}"
-  R="$(mktemp -d)"
-  git -C "$R" init -q -b main
+  R="$(fixture_dir)" || exit 1
+  git -C "$R" init -q -b main || exit 1
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
   git -C "$R" config core.fileMode "$filemode"
@@ -141,8 +159,8 @@ rm -rf "$R"
 # REPO_DIR. Without the guard the cleanliness checkpoint inspects the clean
 # alternate and approves pushing REPO_DIR's unreviewed HEAD.
 new_repo
-CLEAN_ALT="$(mktemp -d)"
-git -C "$CLEAN_ALT" init -q -b main
+CLEAN_ALT="$(fixture_dir)" || exit 1
+git -C "$CLEAN_ALT" init -q -b main || exit 1
 git -C "$CLEAN_ALT" config user.email t@t.test
 git -C "$CLEAN_ALT" config user.name test
 echo alt > "$CLEAN_ALT/alt.txt"
@@ -228,9 +246,9 @@ rm -rf "$R"
 # A work tree whose directory name ends in a newline must fail closed rather
 # than resolve to its shorter sibling: the sibling here is clean, so a run that
 # trimmed the name's own newline would report no drift and sail through.
-NEWLINE_BASE="$(mktemp -d)"
-mkdir "$NEWLINE_BASE/repo"
-git -C "$NEWLINE_BASE/repo" init -q -b main
+NEWLINE_BASE="$(fixture_dir)" || exit 1
+mkdir "$NEWLINE_BASE/repo" || exit 1
+git -C "$NEWLINE_BASE/repo" init -q -b main || exit 1
 git -C "$NEWLINE_BASE/repo" config user.email t@t.test
 git -C "$NEWLINE_BASE/repo" config user.name test
 git -C "$NEWLINE_BASE/repo" config core.fileMode false
@@ -238,8 +256,8 @@ echo sibling > "$NEWLINE_BASE/repo/code.txt"
 git -C "$NEWLINE_BASE/repo" add code.txt
 git -C "$NEWLINE_BASE/repo" commit -qm sibling
 R="$NEWLINE_BASE/repo"$'\n'
-mkdir "$R"
-git -C "$R" init -q -b main
+mkdir "$R" || exit 1
+git -C "$R" init -q -b main || exit 1
 git -C "$R" config user.email t@t.test
 git -C "$R" config user.name test
 git -C "$R" config core.fileMode false
@@ -286,7 +304,7 @@ ORIGIN=""
 GATE_LOG=""
 
 make_lane_scripts() {
-  LANE_DIR="$(mktemp -d)"
+  LANE_DIR="$(fixture_dir)" || exit 1
   GATE_LOG="$LANE_DIR/gates.log"
   : > "$GATE_LOG"
   ln -s "$SCRIPT" "$LANE_DIR/review-and-push.sh"
@@ -314,10 +332,10 @@ EOF
 new_lane_repo() {
   local path="$1"
   make_lane_scripts
-  R="$(mktemp -d)"
-  ORIGIN="$(mktemp -d)"
-  git -C "$ORIGIN" init -q --bare -b main
-  git -C "$R" init -q -b main
+  R="$(fixture_dir)" || exit 1
+  ORIGIN="$(fixture_dir)" || exit 1
+  git -C "$ORIGIN" init -q --bare -b main || exit 1
+  git -C "$R" init -q -b main || exit 1
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
   git -C "$R" config core.fileMode true
@@ -420,7 +438,7 @@ clean_lane_repo
 # ── #425: an unselected lane is unavailable, and so is its fallback ─────
 # The lane scripts are symlinks, as in ~/.claude/scripts: gate-lib.sh must find
 # lib-services.sh from its real path to see this selection at all.
-SERVICES_HOME="$(mktemp -d)"
+SERVICES_HOME="$(fixture_dir)" || exit 1
 mkdir -p "$SERVICES_HOME/dotfiles"
 printf 'services=claude,antigravity\n' > "$SERVICES_HOME/dotfiles/services"
 new_lane_repo widget.ts
@@ -761,7 +779,7 @@ want_absent "the old quiet skip line is gone" "no test framework detected"
 clean_lane_repo
 
 # ── Inherited GATE_CLEAN_WT_ROOT must never be deleted by tier-1 gate_cleanup ──
-SENTINEL_WT="$(mktemp -d)"
+SENTINEL_WT="$(fixture_dir)" || exit 1
 printf 'keep me\n' > "$SENTINEL_WT/keep.txt"
 new_lane_repo notes.md
 OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
