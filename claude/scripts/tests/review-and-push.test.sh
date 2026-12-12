@@ -50,7 +50,7 @@ new_repo() {
   local filemode="${1:-false}"
   R="$(mktemp -d)" || exit 1
   [[ -n "$R" && -d "$R" ]] || exit 1
-  git -C "$R" init -q -b main
+  git -C "$R" init -q -b main || builtin exit 1
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
   git -C "$R" config core.fileMode "$filemode"
@@ -147,7 +147,7 @@ rm -rf "$R"
 new_repo
 CLEAN_ALT="$(mktemp -d)" || exit 1
 [[ -n "$CLEAN_ALT" && -d "$CLEAN_ALT" ]] || exit 1
-git -C "$CLEAN_ALT" init -q -b main
+git -C "$CLEAN_ALT" init -q -b main || builtin exit 1
 git -C "$CLEAN_ALT" config user.email t@t.test
 git -C "$CLEAN_ALT" config user.name test
 echo alt > "$CLEAN_ALT/alt.txt"
@@ -235,8 +235,8 @@ rm -rf "$R"
 # trimmed the name's own newline would report no drift and sail through.
 NEWLINE_BASE="$(mktemp -d)" || exit 1
 [[ -n "$NEWLINE_BASE" && -d "$NEWLINE_BASE" ]] || exit 1
-mkdir "$NEWLINE_BASE/repo"
-git -C "$NEWLINE_BASE/repo" init -q -b main
+mkdir "$NEWLINE_BASE/repo" || builtin exit 1
+git -C "$NEWLINE_BASE/repo" init -q -b main || builtin exit 1
 git -C "$NEWLINE_BASE/repo" config user.email t@t.test
 git -C "$NEWLINE_BASE/repo" config user.name test
 git -C "$NEWLINE_BASE/repo" config core.fileMode false
@@ -244,8 +244,8 @@ echo sibling > "$NEWLINE_BASE/repo/code.txt"
 git -C "$NEWLINE_BASE/repo" add code.txt
 git -C "$NEWLINE_BASE/repo" commit -qm sibling
 R="$NEWLINE_BASE/repo"$'\n'
-mkdir "$R"
-git -C "$R" init -q -b main
+mkdir "$R" || builtin exit 1
+git -C "$R" init -q -b main || builtin exit 1
 git -C "$R" config user.email t@t.test
 git -C "$R" config user.name test
 git -C "$R" config core.fileMode false
@@ -325,15 +325,15 @@ new_lane_repo() {
   [[ -n "$R" && -d "$R" ]] || exit 1
   ORIGIN="$(mktemp -d)" || exit 1
   [[ -n "$ORIGIN" && -d "$ORIGIN" ]] || exit 1
-  git -C "$ORIGIN" init -q --bare -b main
-  git -C "$R" init -q -b main
+  git -C "$ORIGIN" init -q --bare -b main || builtin exit 1
+  git -C "$R" init -q -b main || builtin exit 1
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
   git -C "$R" config core.fileMode true
   echo "base line" > "$R/code.txt"
   git -C "$R" add code.txt
   git -C "$R" commit -qm init
-  git -C "$R" remote add origin "$ORIGIN"
+  git -C "$R" remote add origin "$ORIGIN" || builtin exit 1
   git -C "$R" push -q origin main
   git -C "$R" checkout -qb feature
   mkdir -p "$R/$(dirname "$path")"
