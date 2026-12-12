@@ -32,6 +32,7 @@ R=""
 # flag is present — so a gate that regresses to the pre-1.1.1 `--print ""`
 # form fails these tests the same way it fails against the real binary.
 SHIM_DIR="$(mktemp -d)" || exit 1
+[[ -n "$SHIM_DIR" && -d "$SHIM_DIR" ]] || exit 1
 cat > "$SHIM_DIR/agy" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$AGY_FAKE_DIR/argv"
@@ -86,6 +87,7 @@ unset REVIEW_LANE_NOTE
 
 new_repo() {
   R="$(mktemp -d)" || exit 1
+  [[ -n "$R" && -d "$R" ]] || exit 1
   git -C "$R" init -q -b main
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
@@ -93,6 +95,7 @@ new_repo() {
   git -C "$R" add code.txt
   git -C "$R" commit -qm "init"
   AGY_FAKE_DIR="$(mktemp -d)" || exit 1
+  [[ -n "$AGY_FAKE_DIR" && -d "$AGY_FAKE_DIR" ]] || exit 1
   : > "$AGY_FAKE_DIR/output"
   export AGY_FAKE_REPO="$R"
 }
@@ -292,6 +295,7 @@ rm -rf "$R"
 # ceiling the gate computed and then runs the command unbounded, which is all
 # these fixtures need.
 TMO_SHIM_DIR="$(mktemp -d)" || exit 1
+[[ -n "$TMO_SHIM_DIR" && -d "$TMO_SHIM_DIR" ]] || exit 1
 cat > "$TMO_SHIM_DIR/timeout" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$1" >> "$AGY_FAKE_DIR/ceilings"
@@ -488,6 +492,7 @@ echo "change" >> "$R/code.txt"
 printf 'LGTB\n' > "$AGY_FAKE_DIR/output"
 printf '%s\n' "$PROP_OK" > "$AGY_FAKE_DIR/log"
 AGY_DB_DIR="$(mktemp -d)" || exit 1
+[[ -n "$AGY_DB_DIR" && -d "$AGY_DB_DIR" ]] || exit 1
 printf 'gen_metadata: Gemini 4 Neon (High) gemini-pro-agent\n' > "$AGY_DB_DIR/conv.db"
 export AGY_CONVERSATIONS_DIR="$AGY_DB_DIR"
 check "propagated label matches the default pin" 0 "model pin verified" --uncommitted
@@ -593,6 +598,7 @@ echo "change" >> "$R/code.txt"
 printf 'LGTB\n' > "$AGY_FAKE_DIR/output"
 printf '%s\n' "$PROP_OK" > "$AGY_FAKE_DIR/log"
 AGY_DB_DIR="$(mktemp -d)" || exit 1
+[[ -n "$AGY_DB_DIR" && -d "$AGY_DB_DIR" ]] || exit 1
 printf 'gen_metadata: gemini-default flash only\n' > "$AGY_DB_DIR/conv.db"
 export AGY_CONVERSATIONS_DIR="$AGY_DB_DIR"
 check "DB spot-check miss is a warning, never a block" 0 "DB spot-check is best-effort" --uncommitted
@@ -635,6 +641,7 @@ printf 'LGTB\n' > "$AGY_FAKE_DIR/output"
 # A PATH built from every executable the current one offers EXCEPT agy, so the
 # case cannot pass by accident on a machine that simply lacks some other tool.
 NO_AGY_PATH="$(mktemp -d)" || exit 1
+[[ -n "$NO_AGY_PATH" && -d "$NO_AGY_PATH" ]] || exit 1
 while IFS= read -r candidate; do
   agy_free_name="${candidate##*/}"
   [ "$agy_free_name" = agy ] && continue
@@ -660,6 +667,7 @@ rm -rf "$NO_AGY_PATH" "$R"
 # gate_select_lane, so the gate itself refuses to launch an unselected agy.
 # A tier-1 exemption needs no runtime and still ships.
 DIRECT_SERVICES_HOME="$(mktemp -d)" || exit 1
+[[ -n "$DIRECT_SERVICES_HOME" && -d "$DIRECT_SERVICES_HOME" ]] || exit 1
 mkdir -p "$DIRECT_SERVICES_HOME/dotfiles"
 printf 'services=claude,codex\n' > "$DIRECT_SERVICES_HOME/dotfiles/services"
 SAVED_XDG="${XDG_CONFIG_HOME-__unset__}"
@@ -838,6 +846,7 @@ for ancestor in claude claude/scripts .claude .claude/scripts; do
   for route in direct installed; do
     new_repo
     versions="$(mktemp -d "$SHIM_DIR/gate-ancestors.XXXXXX")" || exit 1
+    [[ -n "$versions" && -d "$versions" ]] || exit 1
     gate_files=(codex-review-gate.sh antigravity-review-gate.sh gate-lib.sh review-receipt.py review-multipart.py codex-review-schema.json)
     for version in before after; do
       source_scripts="$versions/$version"
@@ -886,6 +895,7 @@ GATE="$original_gate"
 for ancestor in antigravity .antigravity .gemini agents agents/skills; do
   new_repo
   versions="$(mktemp -d "$SHIM_DIR/runtime-ancestors.XXXXXX")" || exit 1
+  [[ -n "$versions" && -d "$versions" ]] || exit 1
   case "$ancestor" in
     agents|.agents) runtime_input=skills/review/SKILL.md ;;
     agents/skills|.agents/skills) runtime_input=review/SKILL.md ;;
@@ -1692,6 +1702,7 @@ rm -rf "$R"
 # records that environment and then attempts the writes a steered review
 # would: into its working directory and into "~/dev".
 JAIL_HOME="$(mktemp -d)" || exit 1
+[[ -n "$JAIL_HOME" && -d "$JAIL_HOME" ]] || exit 1
 mkdir -p "$JAIL_HOME/.gemini/antigravity-cli" "$JAIL_HOME/dev"
 printf 'fixture-token\n' > "$JAIL_HOME/.gemini/antigravity-cli/antigravity-oauth-token"
 printf 'fixture-installation\n' > "$JAIL_HOME/.gemini/antigravity-cli/installation_id"
@@ -1744,6 +1755,7 @@ rm -rf "$R" "$JAIL_HOME"
 # stay inside the workspace are kept; one that would climb out of it is not
 # materialised, so agy cannot be pointed at a file outside the jail.
 JAIL_HOME="$(mktemp -d)" || exit 1
+[[ -n "$JAIL_HOME" && -d "$JAIL_HOME" ]] || exit 1
 mkdir -p "$JAIL_HOME/.gemini/antigravity-cli" "$JAIL_HOME/.config/git"
 printf 'fixture-token\n' > "$JAIL_HOME/.gemini/antigravity-cli/antigravity-oauth-token"
 printf 'fixture-installation\n' > "$JAIL_HOME/.gemini/antigravity-cli/installation_id"
@@ -1798,6 +1810,7 @@ rm -rf "$R" "$JAIL_HOME"
 # this tree, because a checkout of it leaves the working tree dirty.
 new_repo
 OUTSIDE="$(mktemp -d)" || exit 1
+[[ -n "$OUTSIDE" && -d "$OUTSIDE" ]] || exit 1
 tgt="$(printf '%s' "$OUTSIDE" | git -C "$R" hash-object -w --stdin)"
 lnk="$(printf 'x' | git -C "$R" hash-object -w --stdin)"
 inner="$(printf '120000 blob %s\tc\n' "$lnk" | git -C "$R" mktree)"
@@ -1806,6 +1819,7 @@ code="$(git -C "$R" rev-parse HEAD:code.txt)"
 top="$(printf '120000 blob %s\ta\n040000 tree %s\ta\n100644 blob %s\tcode.txt\n' "$tgt" "$mid" "$code" | git -C "$R" mktree)"
 crafted="$(git -C "$R" commit-tree "$top" -p HEAD -m "test: crafted tree")"
 DEST="$(mktemp -d)" || exit 1
+[[ -n "$DEST" && -d "$DEST" ]] || exit 1
 jail_fns="$(sed -n '/^agy_jail_materialize() {/,/^}/p; /^agy_jail_path_names_dotgit() {/,/^}/p; /^agy_jail_mkdir_real() {/,/^}/p; /^agy_jail_prune_escaping_links() {/,/^}/p' "$GATE")"
 if bash -c "$jail_fns"'
 agy_jail_materialize "$1" "$2" "$3"' jail-fns "$R" "$crafted" "$DEST" >/dev/null 2>&1; then
@@ -1820,10 +1834,12 @@ assert "crafted tree: no link or directory escaped the workspace" "[ ! -e '$DEST
 nl_top="$(printf '100644 blob %s\tnl\nname\0' "$code" | git -C "$R" mktree -z)"
 nl_commit="$(git -C "$R" commit-tree "$nl_top" -p HEAD -m "test: newline name")"
 rm -rf "$DEST"; DEST="$(mktemp -d)" || exit 1
+[[ -n "$DEST" && -d "$DEST" ]] || exit 1
 assert "crafted tree: a path holding a control character is refused" "! bash -c \"\$jail_fns\"'
 agy_jail_materialize \"\$1\" \"\$2\" \"\$3\"' jail-fns '$R' '$nl_commit' '$DEST' >/dev/null 2>&1 && [ -z \"\$(ls -A '$DEST')\" ]"
 # A failed listing fails the setup instead of passing an empty workspace.
 rm -rf "$DEST"; DEST="$(mktemp -d)" || exit 1
+[[ -n "$DEST" && -d "$DEST" ]] || exit 1
 assert "crafted tree: an unresolvable head fails the setup, leaving nothing" "! bash -c \"\$jail_fns\"'
 agy_jail_materialize \"\$1\" \"\$2\" \"\$3\"' jail-fns '$R' 'no-such-object' '$DEST' >/dev/null 2>&1 && [ -z \"\$(ls -A '$DEST')\" ]"
 # A symlink target is the blob's exact bytes, trailing newline included
@@ -1834,11 +1850,13 @@ nul_tgt="$(printf 'code\0txt' | git -C "$R" hash-object -w --stdin)"
 bytes_top="$(printf '100644 blob %s\tcode.txt\n120000 blob %s\tnl-link\n' "$code" "$nl_tgt" | git -C "$R" mktree)"
 bytes_commit="$(git -C "$R" commit-tree "$bytes_top" -p HEAD -m "test: newline target")"
 rm -rf "$DEST"; DEST="$(mktemp -d)" || exit 1
+[[ -n "$DEST" && -d "$DEST" ]] || exit 1
 assert "crafted tree: a symlink target keeps its trailing newline" "bash -c \"\$jail_fns\"'
 agy_jail_materialize \"\$1\" \"\$2\" \"\$3\"' jail-fns '$R' '$bytes_commit' '$DEST' >/dev/null 2>&1 && [ \"\$(readlink '$DEST/nl-link'; printf x)\" = \"\$(printf 'code.txt\n\nx')\" ]"
 nul_top="$(printf '100644 blob %s\tcode.txt\n120000 blob %s\tnul-link\n' "$code" "$nul_tgt" | git -C "$R" mktree)"
 nul_commit="$(git -C "$R" commit-tree "$nul_top" -p HEAD -m "test: nul target")"
 rm -rf "$DEST"; DEST="$(mktemp -d)" || exit 1
+[[ -n "$DEST" && -d "$DEST" ]] || exit 1
 assert "crafted tree: a symlink target holding a NUL byte is refused" "! bash -c \"\$jail_fns\"'
 agy_jail_materialize \"\$1\" \"\$2\" \"\$3\"' jail-fns '$R' '$nul_commit' '$DEST' >/dev/null 2>&1 && [ ! -L '$DEST/nul-link' ]"
 # A replacement object for a blob or the head is ignored: agy sees what the
@@ -1846,6 +1864,7 @@ agy_jail_materialize \"\$1\" \"\$2\" \"\$3\"' jail-fns '$R' '$nul_commit' '$DEST
 repl="$(printf 'replaced instructions\n' | git -C "$R" hash-object -w --stdin)"
 git -C "$R" replace "$code" "$repl"
 rm -rf "$DEST"; DEST="$(mktemp -d)" || exit 1
+[[ -n "$DEST" && -d "$DEST" ]] || exit 1
 assert "crafted tree: a git replace for a blob does not reach the workspace" "bash -c \"\$jail_fns\"'
 agy_jail_materialize \"\$1\" \"\$2\" \"\$3\"' jail-fns '$R' '$(git -C "$R" rev-parse HEAD)' '$DEST' >/dev/null 2>&1 && grep -qx 'base line' '$DEST/code.txt'"
 git -C "$R" replace -d "$code"
@@ -1853,6 +1872,7 @@ git -C "$R" replace -d "$code"
 # workspace: as a regular file it would be a gitfile pointer that `git init`
 # follows out of the jail.
 OTHER="$(mktemp -d)" || exit 1
+[[ -n "$OTHER" && -d "$OTHER" ]] || exit 1
 git -C "$OTHER" init -q
 gitfile="$(printf 'gitdir: %s/.git\n' "$OTHER" | git -C "$R" hash-object -w --stdin)"
 for dotgit in .git .GIT .git. 'git~1' 'sub/.Git /x'; do
@@ -1862,6 +1882,7 @@ for dotgit in .git .GIT .git. 'git~1' 'sub/.Git /x'; do
   dg_top="$({ printf '100644 blob %s\tcode.txt\0' "$code"; printf '100644 blob %s\t%s\0' "$gitfile" "$dotgit"; } | git -C "$R" mktree -z)"
   dg_commit="$(git -C "$R" commit-tree "$dg_top" -p HEAD -m "test: dotgit entry")"
   rm -rf "$DEST"; DEST="$(mktemp -d)" || exit 1
+  [[ -n "$DEST" && -d "$DEST" ]] || exit 1
   assert "crafted tree: a tracked '$dotgit' entry is refused" "! bash -c \"\$jail_fns\"'
 agy_jail_materialize \"\$1\" \"\$2\" \"\$3\"' jail-fns '$R' '$dg_commit' '$DEST' >/dev/null 2>&1 && [ ! -e '$DEST/$dotgit' ] && [ ! -e '$DEST/.git' ]"
 done
@@ -1870,6 +1891,7 @@ rm -rf "$OTHER"
 # The same functions, on a valid tree, still produce the files.
 plain="$(git -C "$R" rev-parse HEAD)"
 rm -rf "$DEST"; DEST="$(mktemp -d)" || exit 1
+[[ -n "$DEST" && -d "$DEST" ]] || exit 1
 assert "crafted tree: the extracted functions materialise a valid tree" "bash -c \"\$jail_fns\"'
 agy_jail_materialize \"\$1\" \"\$2\" \"\$3\"' jail-fns '$R' '$plain' '$DEST' && [ -f '$DEST/code.txt' ]"
 rm -rf "$R" "$OUTSIDE" "$DEST"
@@ -1892,6 +1914,7 @@ printf '%s\n' "$PROP_OK" > "$AGY_FAKE_DIR/log"
 check "untracked .claude/settings.json blocks committed agy review without --clean-worktree" 2 "dirty instruction surface" --committed --require
 
 CLEAN_TEST_TMP="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_TEST_TMP" && -d "$CLEAN_TEST_TMP" ]] || exit 1
 out_agy_clean="$(cd "$R" && env -u GIT_CEILING_DIRECTORIES TMPDIR="$CLEAN_TEST_TMP" AGY_FAKE_REPO="$R" "$GATE" --committed --clean-worktree --require 2>&1)"
 rc_agy_clean=$?
 has_agy_clean_text=0
@@ -1928,6 +1951,7 @@ assert "--clean-worktree agy cancellation re-raises SIGTERM and removes detached
 git -C "$R" add package.json
 git -C "$R" commit -qm "commit failing lint"
 FAKE_BIN_LINT="$(mktemp -d)" || exit 1
+[[ -n "$FAKE_BIN_LINT" && -d "$FAKE_BIN_LINT" ]] || exit 1
 printf '#!/bin/sh\necho "lint failed in committed HEAD" >&2\nexit 1\n' > "$FAKE_BIN_LINT/npm"
 chmod +x "$FAKE_BIN_LINT/npm"
 printf 'LGTB\n' > "$AGY_FAKE_DIR/output"
@@ -1948,6 +1972,7 @@ rm -rf "$CLEAN_TEST_TMP" "$R"
 # without emitting a false blocking verdict or retiring a prior Codex receipt.
 new_repo
 CLEAN_DEPS_TMP="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_DEPS_TMP" && -d "$CLEAN_DEPS_TMP" ]] || exit 1
 git -C "$R" checkout -qb feature
 printf '{"compilerOptions":{"noEmit":true}}\n' > "$R/tsconfig.json"
 printf '{"name":"demo","devDependencies":{"typescript":"^5.0.0","eslint":"^9.0.0"},"scripts":{"lint":"eslint ."}}\n' > "$R/package.json"
@@ -1978,6 +2003,7 @@ rm -rf "$CLEAN_DEPS_TMP" "$R"
 # passes --clean-worktree Step 3 in an isolated checkout without contaminating the captured tree.
 new_repo
 CLEAN_TS_TMP="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_TS_TMP" && -d "$CLEAN_TS_TMP" ]] || exit 1
 git -C "$R" checkout -qb feature
 mkdir -p "$R/node_modules/.bin"
 printf '{"compilerOptions":{"noEmit":true,"incremental":true}}\n' > "$R/tsconfig.json"
@@ -1993,6 +2019,7 @@ git -C "$R" commit -qm "vendored ts project"
 mkdir -p "$R/.claude"
 printf '{"permissions":{}}\n' > "$R/.claude/settings.json"
 FAKE_BIN_TS="$(mktemp -d)" || exit 1
+[[ -n "$FAKE_BIN_TS" && -d "$FAKE_BIN_TS" ]] || exit 1
 cat > "$FAKE_BIN_TS/npx" <<'EOF'
 #!/bin/sh
 exec "$@"
@@ -2013,6 +2040,7 @@ rm -rf "$FAKE_BIN_TS" "$CLEAN_TS_TMP" "$R"
 # Committed Cargo.toml project whose cargo check writes Cargo.lock passes without contaminating captured tree.
 new_repo
 CLEAN_CARGO_TMP="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_CARGO_TMP" && -d "$CLEAN_CARGO_TMP" ]] || exit 1
 git -C "$R" checkout -qb feature
 printf '[package]\nname = "demo"\nversion = "0.1.0"\n' > "$R/Cargo.toml"
 git -C "$R" add Cargo.toml
@@ -2020,6 +2048,7 @@ git -C "$R" commit -qm "add cargo manifest"
 mkdir -p "$R/.claude"
 printf '{"permissions":{}}\n' > "$R/.claude/settings.json"
 FAKE_BIN_CARGO="$(mktemp -d)" || exit 1
+[[ -n "$FAKE_BIN_CARGO" && -d "$FAKE_BIN_CARGO" ]] || exit 1
 cat > "$FAKE_BIN_CARGO/cargo" <<EOF
 #!/bin/sh
 printf '%s\n' "\${CARGO_TARGET_DIR:-}" > "$FAKE_BIN_CARGO/saw-target"
@@ -2037,6 +2066,7 @@ rm -rf "$FAKE_BIN_CARGO" "$CLEAN_CARGO_TMP" "$R"
 # Isolated Step 3 worktree has real Git index and pinned HEAD metadata for `git ls-files` and `git rev-parse HEAD`.
 new_repo
 CLEAN_GITCTX_TMP="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_GITCTX_TMP" && -d "$CLEAN_GITCTX_TMP" ]] || exit 1
 git -C "$R" checkout -qb feature
 printf '{"name":"git-ctx","scripts":{"lint":"git-lint"}}\n' > "$R/package.json"
 printf 'BAD_TOKEN\n' > "$R/checked.txt"
@@ -2045,6 +2075,7 @@ git -C "$R" commit -qm "add git-ctx bad token"
 mkdir -p "$R/.claude"
 printf '{"permissions":{}}\n' > "$R/.claude/settings.json"
 FAKE_BIN_GIT="$(mktemp -d)" || exit 1
+[[ -n "$FAKE_BIN_GIT" && -d "$FAKE_BIN_GIT" ]] || exit 1
 cat > "$FAKE_BIN_GIT/npm" <<'EOF'
 #!/bin/sh
 set -eu
@@ -2080,6 +2111,7 @@ rm -rf "$FAKE_BIN_GIT" "$CLEAN_GITCTX_TMP" "$R"
 # Tracked escaping symlink fails closed before Step 3 preflight reads or agy dispatch.
 new_repo
 CLEAN_ESC_TMP="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_ESC_TMP" && -d "$CLEAN_ESC_TMP" ]] || exit 1
 git -C "$R" checkout -qb feature
 printf '{"scripts":{"lint":"exit 1"}}\n' > "$CLEAN_ESC_TMP/outside-pkg.json"
 ln -s ../outside-secret "$R/runtime-config"
@@ -2088,6 +2120,7 @@ git -C "$R" add runtime-config package.json
 git -C "$R" commit -qm "escaping links"
 rm -f "$AGY_FAKE_DIR/invoked"
 FAKE_BIN_ESC="$(mktemp -d)" || exit 1
+[[ -n "$FAKE_BIN_ESC" && -d "$FAKE_BIN_ESC" ]] || exit 1
 cat > "$FAKE_BIN_ESC/npm" <<EOF
 #!/bin/sh
 touch "$FAKE_BIN_ESC/npm-ran"
@@ -2107,6 +2140,7 @@ rm -rf "$FAKE_BIN_ESC" "$CLEAN_ESC_TMP" "$R"
 # Dependency-free package.json with a committed package-lock.json still runs Step 3 lint and blocks (exit 2).
 new_repo
 CLEAN_LOCK_TMP="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_LOCK_TMP" && -d "$CLEAN_LOCK_TMP" ]] || exit 1
 git -C "$R" checkout -qb feature
 printf '{"name":"dep-free","scripts":{"lint":"exit 1"}}\n' > "$R/package.json"
 printf '{"name":"dep-free","lockfileVersion":3,"packages":{"":{"name":"dep-free"}}}\n' > "$R/package-lock.json"
@@ -2115,6 +2149,7 @@ git -C "$R" commit -qm "dependency-free lockfile"
 mkdir -p "$R/.claude"
 printf '{"permissions":{}}\n' > "$R/.claude/settings.json"
 FAKE_BIN_LOCK="$(mktemp -d)" || exit 1
+[[ -n "$FAKE_BIN_LOCK" && -d "$FAKE_BIN_LOCK" ]] || exit 1
 printf '#!/bin/sh\necho "lint failed with dep-free lockfile" >&2\nexit 1\n' > "$FAKE_BIN_LOCK/npm"
 chmod +x "$FAKE_BIN_LOCK/npm"
 printf 'LGTB\n' > "$AGY_FAKE_DIR/output"
@@ -2127,6 +2162,7 @@ rm -rf "$FAKE_BIN_LOCK" "$CLEAN_LOCK_TMP" "$R"
 # or emitting a false block marker, and preserves any seeded Codex receipt.
 new_repo
 CLEAN_PNP_TS_TMP="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_PNP_TS_TMP" && -d "$CLEAN_PNP_TS_TMP" ]] || exit 1
 git -C "$R" checkout -qb feature
 mkdir -p "$R/.yarn/cache"
 printf '# yarn lockfile v1\n' > "$R/yarn.lock"
@@ -2148,6 +2184,7 @@ git -C "$R" worktree remove --force -- "$WT_PNP_SEED"
 mkdir -p "$R/.claude"
 printf '{"permissions":{}}\n' > "$R/.claude/settings.json"
 FAKE_BIN_PNP_TS="$(mktemp -d)" || exit 1
+[[ -n "$FAKE_BIN_PNP_TS" && -d "$FAKE_BIN_PNP_TS" ]] || exit 1
 cat > "$FAKE_BIN_PNP_TS/npx" <<EOF
 #!/bin/sh
 touch "$FAKE_BIN_PNP_TS/npx-ran"
@@ -2167,6 +2204,7 @@ rm -rf "$FAKE_BIN_PNP_TS" "$CLEAN_PNP_TS_TMP" "$R"
 # Zero-install Yarn PnP lint-only repo (no TypeScript) runs Step 3 `yarn run lint`: blocks exit 2 on failure and passes exit 0 when clean.
 new_repo
 CLEAN_PNP_LINT_TMP="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_PNP_LINT_TMP" && -d "$CLEAN_PNP_LINT_TMP" ]] || exit 1
 git -C "$R" checkout -qb feature
 mkdir -p "$R/.yarn/cache"
 printf '# yarn lockfile v1\n' > "$R/yarn.lock"
@@ -2178,6 +2216,7 @@ git -C "$R" commit -qm "yarn pnp lint-only repo"
 mkdir -p "$R/.claude"
 printf '{"permissions":{}}\n' > "$R/.claude/settings.json"
 FAKE_BIN_PNP_LINT="$(mktemp -d)" || exit 1
+[[ -n "$FAKE_BIN_PNP_LINT" && -d "$FAKE_BIN_PNP_LINT" ]] || exit 1
 cat > "$FAKE_BIN_PNP_LINT/yarn" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" > "$FAKE_BIN_PNP_LINT/yarn-args"
@@ -2205,6 +2244,7 @@ rm -rf "$FAKE_BIN_PNP_LINT" "$CLEAN_PNP_LINT_TMP" "$R"
 # PnP metadata alongside pnpm-lock.yaml degrades exit 3 without invoking pnpm when node_modules is absent.
 new_repo
 CLEAN_PNP_PNPM_TMP="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_PNP_PNPM_TMP" && -d "$CLEAN_PNP_PNPM_TMP" ]] || exit 1
 git -C "$R" checkout -qb feature
 mkdir -p "$R/.yarn/cache"
 printf '# yarn lockfile v1\n' > "$R/yarn.lock"
@@ -2215,6 +2255,7 @@ printf '{"name":"pnp-pnpm","devDependencies":{"eslint":"^9.0.0"},"scripts":{"lin
 git -C "$R" add yarn.lock pnpm-lock.yaml .pnp.cjs .yarn/cache/lint.zip package.json
 git -C "$R" commit -qm "pnp metadata with pnpm-lock.yaml"
 FAKE_BIN_PNP_PNPM="$(mktemp -d)" || exit 1
+[[ -n "$FAKE_BIN_PNP_PNPM" && -d "$FAKE_BIN_PNP_PNPM" ]] || exit 1
 cat > "$FAKE_BIN_PNP_PNPM/pnpm" <<EOF
 #!/bin/sh
 touch "$FAKE_BIN_PNP_PNPM/pnpm-ran"
@@ -2228,6 +2269,7 @@ assert "--clean-worktree degrades exit 3 without running pnpm when pnpm-lock.yam
 rm -rf "$FAKE_BIN_PNP_PNPM" "$CLEAN_PNP_PNPM_TMP" "$R"
 
 R="$(mktemp -d)" || exit 1
+[[ -n "$R" && -d "$R" ]] || exit 1
 check "outside Git keeps advisory warning" 0 "not inside a git work tree"
 check "outside Git blocks required review" 3 "treating as a hard failure" --require
 rm -rf "$R"
