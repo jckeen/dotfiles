@@ -31,9 +31,9 @@ R=""
 # `-o`, exits with $CODEX_FAKE_DIR/rc (default 0), and records how it was
 # called, so tests can assert both the gate's verdict handling and the
 # prompt-delivery channel.
-SHIM_DIR="$(mktemp -d)"
+SHIM_DIR="$(mktemp -d)" || exit 1
 # The gate records canonical executable paths, including TMPDIR ancestors.
-SHIM_DIR="$(cd -P "$SHIM_DIR" && pwd)"
+SHIM_DIR="$(cd -P "$SHIM_DIR" && pwd)" || exit 1
 cat > "$SHIM_DIR/codex" <<'EOF'
 #!/usr/bin/env bash
 # The native multipart transport (#572): the model catalog, and every
@@ -244,14 +244,14 @@ unset REVIEW_LANE
 unset REVIEW_LANE_NOTE
 
 new_repo() {
-  R="$(mktemp -d)"
+  R="$(mktemp -d)" || exit 1
   git -C "$R" init -q -b main
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
   echo "base line" > "$R/code.txt"
   git -C "$R" add code.txt
   git -C "$R" commit -qm "init"
-  CODEX_FAKE_DIR="$(mktemp -d)"
+  CODEX_FAKE_DIR="$(mktemp -d)" || exit 1
   : > "$CODEX_FAKE_DIR/output"
   # The dedup prefetch reads this; an empty list means "nothing tracked yet".
   printf '[]' > "$CODEX_FAKE_DIR/issues.json"
@@ -1264,7 +1264,7 @@ assert "#788: a dry run writes nothing" "[ ! -e '$CODEX_FAKE_DIR/write-count' ]"
 rm -rf "$R"
 
 # The splitter adds and drops nothing: the parts, in order, are the text.
-split_dir="$(mktemp -d)"
+split_dir="$(mktemp -d)" || exit 1
 printf 'short\r\n\n%s\nünïcödé line\n\n\nlast without newline' "$(printf 'L%.0s' $(seq 1 130))" > "$split_dir/text"
 split_count="$(. "$SCRIPT_DIR/../gate-lib.sh" && gate_split_text "$split_dir/text" 50 "$split_dir/part")"
 assert "#788: a line over the limit is cut into several parts" "[ \"$split_count\" -ge 4 ]"
@@ -1600,7 +1600,7 @@ original_gate="$GATE"
 for ancestor in claude claude/scripts .claude .claude/scripts; do
   for route in direct installed; do
     new_repo
-    versions="$(mktemp -d "$SHIM_DIR/gate-ancestors.XXXXXX")"
+    versions="$(mktemp -d "$SHIM_DIR/gate-ancestors.XXXXXX")" || exit 1
     gate_files=(codex-review-gate.sh antigravity-review-gate.sh gate-lib.sh review-receipt.py review-multipart.py codex-review-schema.json)
     for version in before after; do
       source_scripts="$versions/$version"
@@ -1647,7 +1647,7 @@ GATE="$original_gate"
 # Every protected runtime root must also reject a tracked ancestor retarget.
 for ancestor in codex .codex agents agents/skills .agents .agents/skills; do
   new_repo
-  versions="$(mktemp -d "$SHIM_DIR/runtime-ancestors.XXXXXX")"
+  versions="$(mktemp -d "$SHIM_DIR/runtime-ancestors.XXXXXX")" || exit 1
   case "$ancestor" in
     agents|.agents) runtime_input=skills/review/SKILL.md ;;
     agents/skills|.agents/skills) runtime_input=review/SKILL.md ;;
@@ -2382,7 +2382,7 @@ assert "no quote characters in comments inside a multi-line \$( (bash 3.2)" \
 # commit-push-pr workflow calls this gate directly, so the gate must refuse to
 # launch a runtime the operator deselected. A tier-1 exemption needs no runtime
 # and still ships.
-DIRECT_SERVICES_HOME="$(mktemp -d)"
+DIRECT_SERVICES_HOME="$(mktemp -d)" || exit 1
 mkdir -p "$DIRECT_SERVICES_HOME/dotfiles"
 printf 'services=claude,antigravity\n' > "$DIRECT_SERVICES_HOME/dotfiles/services"
 SAVED_XDG="${XDG_CONFIG_HOME-__unset__}"
@@ -2486,7 +2486,7 @@ unset CLASSIFY_OUTPUT CLASSIFY_RC
 # ─── gate_select_lane (ADR-0008) ───────────────────────────────
 # lane_of <REVIEW_LANE value, empty for unset> <required lane> — print
 # gate_select_lane's answer (or its refusal text) and return its exit status.
-SERVICES_HOME="$(mktemp -d)"
+SERVICES_HOME="$(mktemp -d)" || exit 1
 lane_of() {
   local value="$1" required="$2"
   (
@@ -2900,8 +2900,8 @@ assert "every post-review exit claims blocking output first" "[ -z \"\$(post_rev
 # fails its digest check instead of passing on identical bytes, and both
 # approve, so that check is the only thing that could fail them (a blocking
 # verdict exits 2 whether or not its request was intact).
-CONCURRENT_BARRIER="$(mktemp -d)"
-CONCURRENT_ROOT="$(mktemp -d)"
+CONCURRENT_BARRIER="$(mktemp -d)" || exit 1
+CONCURRENT_ROOT="$(mktemp -d)" || exit 1
 concurrent_runs=(mp-one mp-two primary wt-approve wt-block)
 concurrent_repo() {
   git -C "$1" init -q -b main
@@ -3196,7 +3196,7 @@ printf 'SECRET_ENV_MARKER=topsecret\n' > "$R/.env.local"
 approve_clean
 check "untracked .claude/settings.json blocks committed review without --clean-worktree" 2 "dirty instruction surface" --committed --require --no-issues
 
-CLEAN_TEST_TMP="$(mktemp -d)"
+CLEAN_TEST_TMP="$(mktemp -d)" || exit 1
 cat > "$CODEX_FAKE_DIR/mutate" <<'EOF'
 pwd -P > "$CODEX_FAKE_DIR/cwd"
 [ ! -e ".claude/settings.json" ] || touch "$CODEX_FAKE_DIR/saw-settings"
@@ -3243,9 +3243,9 @@ rm -f "$CODEX_FAKE_DIR/mutate" "$CODEX_FAKE_DIR/gate-pid"
 assert "--clean-worktree cancellation exits 3, invalidates receipt, and removes detached worktree" "[ '$rc_cancel' -eq 3 ] && [ ! -e '$R/.git/review-receipts/codex.json' ] && [ -z \"\$(ls -A '$CLEAN_TEST_TMP')\" ] && [ \"\$(git -C '$R' worktree list --porcelain | grep -c '^worktree ')\" -eq 1 ]"
 
 # Inherited GATE_CLEAN_WT_ROOT / GATE_RECEIPT_REPO / GATE_WORK_REPO cannot delete caller dirs or retarget.
-SENTINEL_WT="$(mktemp -d)"
+SENTINEL_WT="$(mktemp -d)" || exit 1
 printf 'keep\n' > "$SENTINEL_WT/keep.txt"
-FOREIGN_REPO="$(mktemp -d)"
+FOREIGN_REPO="$(mktemp -d)" || exit 1
 git -C "$FOREIGN_REPO" init -q -b main
 (cd "$R" && env HOME="$TEST_HOME" GATE_CLEAN_WT_ROOT="$SENTINEL_WT" GATE_RECEIPT_REPO="$FOREIGN_REPO" GATE_WORK_REPO="$FOREIGN_REPO" "$GATE" --uncommitted --no-issues >/dev/null 2>&1)
 rc_env=$?
@@ -3254,8 +3254,8 @@ rm -rf "$SENTINEL_WT" "$FOREIGN_REPO" "$CLEAN_TEST_TMP" "$R"
 
 # Smudge filters never run during --clean-worktree setup, and worktree-relative --base '@{upstream}' works.
 new_repo
-CLEAN_TEST_TMP="$(mktemp -d)"
-SMUDGE_ORIGIN="$(mktemp -d)"
+CLEAN_TEST_TMP="$(mktemp -d)" || exit 1
+SMUDGE_ORIGIN="$(mktemp -d)" || exit 1
 SMUDGE_MARKER="$SMUDGE_ORIGIN/smudge-ran"
 git -C "$SMUDGE_ORIGIN" init -q --bare --initial-branch=main
 git -C "$R" remote add origin "$SMUDGE_ORIGIN"
@@ -3335,10 +3335,10 @@ assert "--clean-worktree rejects PATH-selected repo/bin/codex symlink escaping r
 rm -rf "$SMUDGE_ORIGIN" "$CLEAN_TEST_TMP" "$R"
 
 # Primary checkout created with `git init --separate-git-dir` supports --clean-worktree end-to-end.
-SEP_META="$(mktemp -d)"
+SEP_META="$(mktemp -d)" || exit 1
 rmdir "$SEP_META"
-SEP_R="$(mktemp -d)"
-CLEAN_SEP_TMP="$(mktemp -d)"
+SEP_R="$(mktemp -d)" || exit 1
+CLEAN_SEP_TMP="$(mktemp -d)" || exit 1
 git init -q -b main --separate-git-dir "$SEP_META" "$SEP_R"
 git -C "$SEP_R" config user.email test@example.com
 git -C "$SEP_R" config user.name Test
@@ -3356,7 +3356,7 @@ rc_sep=$?
 assert "--clean-worktree supports --separate-git-dir primary checkout" "[ '$rc_sep' -eq 0 ] && python3 '$SCRIPT_DIR/../review-receipt.py' check --repo '$SEP_R' --head \"\$(git -C '$SEP_R' rev-parse HEAD)\" >/dev/null 2>&1 && [ -z \"\$(ls -A '$CLEAN_SEP_TMP')\" ] && [ \"\$(git -C '$SEP_R' worktree list --porcelain | grep -c '^worktree ')\" -eq 1 ]"
 rm -rf "$SEP_META" "$SEP_R" "$CLEAN_SEP_TMP"
 
-R="$(mktemp -d)"
+R="$(mktemp -d)" || exit 1
 check "outside Git keeps advisory warning" 0 "not inside a git work tree"
 check "outside Git blocks required review" 3 "treating as a hard failure" --require
 rm -rf "$R"
