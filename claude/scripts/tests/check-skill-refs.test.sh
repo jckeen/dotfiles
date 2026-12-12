@@ -39,6 +39,22 @@ printf '# x\n\n7. **Changelog** — `/changelog` where enabled\n' >"$ORCH"
 if run; then ok "ref hedged with 'where enabled' passes"
 else fail "ref hedged with 'where enabled' passes"; cat "$T/out"; fi
 
+for condition in 'if available_count is zero' 'if enabledByDefault is false' 'where it is enabled2' 'if availablex'; do
+  printf '/changelog %s.\n' "$condition" >"$ORCH" || exit 1
+  rc=0
+  run || rc=$?
+  if [ "$rc" -eq 1 ] && grep -Fq 'changelog — off in skillOverrides' "$T/out"; then
+    ok "identifier in '$condition' leaves the disabled skill flagged"
+  else
+    fail "identifier in '$condition' leaves the disabled skill flagged (exit $rc)"
+    cat "$T/out"
+  fi
+done
+
+printf 'Where they are ENABLED, `/changelog` records changes.\n' >"$ORCH" || exit 1
+if run && grep -Fq 'skill refs OK' "$T/out"; then ok "a complete mixed-case hedge still covers the following ref"
+else fail "a complete mixed-case hedge still covers the following ref"; cat "$T/out"; fi
+
 printf '# x\n\nSee `/home/you/x`, https://code.claude.com/docs/en/hooks, changelog.d/, 3/5 and ~/.claude/skills.\n' >"$ORCH"
 if run; then ok "paths, URLs and fractions are not refs"
 else fail "paths, URLs and fractions are not refs"; cat "$T/out"; fi
