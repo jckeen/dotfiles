@@ -102,6 +102,28 @@ else
   fail "checker rejected a valid local MCP object"
 fi
 
+# A bracket expression in HOME is part of the path, even in prefix removal.
+BRACKET_HOME="${H:?}/home[abc]"
+mkdir -p "$BRACKET_HOME" && cp -RP "$H/.gemini" "$BRACKET_HOME/" || exit 1
+ORPHAN="$BRACKET_HOME/.gemini/config/skills/retired"
+TARGET="$R/agents/skills/retired"
+mkdir -p "${ORPHAN%/*}" && ln -s "$TARGET" "$ORPHAN" || exit 1
+status=0
+HOME="$BRACKET_HOME" "$R/check-antigravity.sh" --strict > "$OUT" 2>&1 || status=$?
+if [ "$status" -eq 1 ] && [ "$(readlink "$ORPHAN")" = "$TARGET" ] \
+  && grep -Fqx "[ERR] ORPHAN  skills/retired -> $TARGET (source removed from dotfiles)" "$OUT"; then
+  ok "orphan label is relative under a bracketed HOME"
+else
+  fail "checker misreported or changed the orphan under a bracketed HOME"
+fi
+if HOME="$BRACKET_HOME" "$R/check-antigravity.sh" --fix --strict > "$OUT" 2>&1 \
+  && [ ! -L "$ORPHAN" ] && [ ! -e "$ORPHAN" ] \
+  && grep -Fqx "[OK] CLEANED  skills/retired (removed orphaned link -> $TARGET)" "$OUT"; then
+  ok "cleanup label is relative under a bracketed HOME"
+else
+  fail "checker misreported or failed to remove the orphan under a bracketed HOME"
+fi
+
 rm "$H/.gemini/config/hooks.json"
 if HOME="$H" "$R/check-antigravity.sh" --strict > "$OUT" 2>&1; then
   fail "strict checker accepted missing managed Antigravity config"
