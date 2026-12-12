@@ -330,7 +330,7 @@ else
   while IFS= read -r link; do
     target="$(readlink "$link")"
     if [[ "$target" == "$DOTFILES_DIR"* ]] && [ ! -e "$link" ]; then
-      label="${link#$AGY_DST/}"
+      label="${link#"$AGY_DST"/}"
       if [ "$FIX" -eq 1 ]; then
         rm "$link"
         green "CLEANED  $label (removed orphaned link -> $target)"
