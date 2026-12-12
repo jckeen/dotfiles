@@ -28,8 +28,11 @@ R=""
 OUT=""
 RC=0
 
+# A command substitution can yield an empty path even with a zero status
+# if Bash cannot create its pipe. Check the directory in the parent shell.
 # A throwaway HOME keeps log_file and any Git config lookups off the real one.
-FAKE_HOME="$(mktemp -d)"
+FAKE_HOME="$(mktemp -d)" || exit 1
+[[ -n "$FAKE_HOME" && -d "$FAKE_HOME" ]] || exit 1
 export HOME="$FAKE_HOME"
 # Pinned so the runner's own agent-service selection (#425) never routes a case.
 export XDG_CONFIG_HOME="$FAKE_HOME/.config"
@@ -45,7 +48,8 @@ export GIT_CONFIG_SYSTEM=/dev/null
 # case is about.
 new_repo() {
   local filemode="${1:-false}"
-  R="$(mktemp -d)"
+  R="$(mktemp -d)" || exit 1
+  [[ -n "$R" && -d "$R" ]] || exit 1
   git -C "$R" init -q -b main
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
@@ -141,7 +145,8 @@ rm -rf "$R"
 # REPO_DIR. Without the guard the cleanliness checkpoint inspects the clean
 # alternate and approves pushing REPO_DIR's unreviewed HEAD.
 new_repo
-CLEAN_ALT="$(mktemp -d)"
+CLEAN_ALT="$(mktemp -d)" || exit 1
+[[ -n "$CLEAN_ALT" && -d "$CLEAN_ALT" ]] || exit 1
 git -C "$CLEAN_ALT" init -q -b main
 git -C "$CLEAN_ALT" config user.email t@t.test
 git -C "$CLEAN_ALT" config user.name test
@@ -228,7 +233,8 @@ rm -rf "$R"
 # A work tree whose directory name ends in a newline must fail closed rather
 # than resolve to its shorter sibling: the sibling here is clean, so a run that
 # trimmed the name's own newline would report no drift and sail through.
-NEWLINE_BASE="$(mktemp -d)"
+NEWLINE_BASE="$(mktemp -d)" || exit 1
+[[ -n "$NEWLINE_BASE" && -d "$NEWLINE_BASE" ]] || exit 1
 mkdir "$NEWLINE_BASE/repo"
 git -C "$NEWLINE_BASE/repo" init -q -b main
 git -C "$NEWLINE_BASE/repo" config user.email t@t.test
@@ -286,7 +292,8 @@ ORIGIN=""
 GATE_LOG=""
 
 make_lane_scripts() {
-  LANE_DIR="$(mktemp -d)"
+  LANE_DIR="$(mktemp -d)" || exit 1
+  [[ -n "$LANE_DIR" && -d "$LANE_DIR" ]] || exit 1
   GATE_LOG="$LANE_DIR/gates.log"
   : > "$GATE_LOG"
   ln -s "$SCRIPT" "$LANE_DIR/review-and-push.sh"
@@ -314,8 +321,10 @@ EOF
 new_lane_repo() {
   local path="$1"
   make_lane_scripts
-  R="$(mktemp -d)"
-  ORIGIN="$(mktemp -d)"
+  R="$(mktemp -d)" || exit 1
+  [[ -n "$R" && -d "$R" ]] || exit 1
+  ORIGIN="$(mktemp -d)" || exit 1
+  [[ -n "$ORIGIN" && -d "$ORIGIN" ]] || exit 1
   git -C "$ORIGIN" init -q --bare -b main
   git -C "$R" init -q -b main
   git -C "$R" config user.email t@t.test
@@ -420,7 +429,8 @@ clean_lane_repo
 # ── #425: an unselected lane is unavailable, and so is its fallback ─────
 # The lane scripts are symlinks, as in ~/.claude/scripts: gate-lib.sh must find
 # lib-services.sh from its real path to see this selection at all.
-SERVICES_HOME="$(mktemp -d)"
+SERVICES_HOME="$(mktemp -d)" || exit 1
+[[ -n "$SERVICES_HOME" && -d "$SERVICES_HOME" ]] || exit 1
 mkdir -p "$SERVICES_HOME/dotfiles"
 printf 'services=claude,antigravity\n' > "$SERVICES_HOME/dotfiles/services"
 new_lane_repo widget.ts
@@ -761,7 +771,8 @@ want_absent "the old quiet skip line is gone" "no test framework detected"
 clean_lane_repo
 
 # ── Inherited GATE_CLEAN_WT_ROOT must never be deleted by tier-1 gate_cleanup ──
-SENTINEL_WT="$(mktemp -d)"
+SENTINEL_WT="$(mktemp -d)" || exit 1
+[[ -n "$SENTINEL_WT" && -d "$SENTINEL_WT" ]] || exit 1
 printf 'keep me\n' > "$SENTINEL_WT/keep.txt"
 new_lane_repo notes.md
 OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
