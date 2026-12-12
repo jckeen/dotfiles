@@ -7,7 +7,7 @@
 # ADR-0008 lane routing (which gate a classified diff dispatches, and what the
 # degraded-Antigravity fallback does).
 # Run directly; exit 1 on any failure. Mirrors antigravity-review-gate.test.sh.
-set -uo pipefail
+set -euo pipefail
 
 resolve_script_path() {
   local target="$1" dir
@@ -29,42 +29,45 @@ RC=0
 
 # Fixture setup runs Git before the wrapper can reject inherited routing.
 # Keep the suite runner's discovery boundary. Cases inject overrides via env.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
-unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_ATTR_SOURCE GIT_GRAFT_FILE
-unset GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_PREFIX GIT_IMPLICIT_WORK_TREE GIT_CONFIG
-for var in "${!GIT_CONFIG_@}"; do unset "$var"; done
-unset GATE_TIER1_MAX_LINES GATE_FORCE_FULL REVIEW_LANE REVIEW_LANE_FALLBACK
-unset REVIEW_LANE_NOTE FAKE_AGY_RC FAKE_CODEX_RC LOG_DIR
-unset ANTIGRAVITY_GATE_MAX_LINES ANTIGRAVITY_GATE_MAX_BYTES ANTIGRAVITY_GATE_TIMEOUT
+for var in "${!GIT_@}"; do
+  [[ "$var" == GIT_CEILING_DIRECTORIES ]] || unset "$var"
+done
+export GIT_ALLOW_PROTOCOL=file
 
 # An empty -C argument leaves Git in the caller's checkout. Stop at the
 # allocation, before deriving any file names or starting a fixture command.
 fixture_dir() {
   local dir
   dir="$(mktemp -d)" || return 1
+  [[ -n "$dir" ]] || return 1
+  [[ "$dir" == /* ]] || dir="$PWD/$dir"
   [[ -d "$dir" ]] || return 1
   printf '%s\n' "$dir"
 }
 
 # A throwaway HOME keeps log_file and any Git config lookups off the real one.
-FAKE_HOME="$(fixture_dir)" || exit 1
+FAKE_HOME="$(fixture_dir)"
 export HOME="$FAKE_HOME"
 # Pinned so the runner's own agent-service selection (#425) never routes a case.
 export XDG_CONFIG_HOME="$FAKE_HOME/.config"
-export GIT_CONFIG_GLOBAL="$FAKE_HOME/gitconfig"
-export GIT_CONFIG_SYSTEM=/dev/null
-: > "$GIT_CONFIG_GLOBAL"
-# The guard under test rejects GIT_CONFIG_*, so the fixture config has to reach
-# Git through a path the guard ignores: unset the overrides for the script's own
-# environment and let each repo carry its identity in its local config instead.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+
+# Only the command under test may fail. Keep the fixture setup under
+# errexit, and supply gate state only through the individual case.
+run_wrapper() {
+  RC=0
+  OUT="$(env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
+    GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES:-}" GIT_ALLOW_PROTOCOL=file \
+    "$@" </dev/null 2>&1)" || RC=$?
+}
 
 # new_repo [<core.fileMode value>] — a one-commit repo on a non-default branch
 # name so the branch checkpoints pass and the refusal under test is the one the
 # case is about.
 new_repo() {
   local filemode="${1:-false}"
-  R="$(fixture_dir)" || exit 1
-  git -C "$R" init -q -b main || exit 1
+  R="$(fixture_dir)"
+  git -C "$R" init -q --template= -b main
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
   git -C "$R" config core.fileMode "$filemode"
@@ -80,14 +83,8 @@ new_repo() {
   git -C "$R" checkout -qb feature
 }
 
-# run [env assignments...] — invoke the script on $R with the caller's extra
-# environment. GIT_CONFIG_* is stripped so the guard sees only what a case sets,
-# and REVIEW_TEST_CMD so an operator who exported it to run THIS repo's suites
-# cannot have it inherited by ~40 nested wrapper runs on fixture repos.
 run() {
-  OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD "$@" \
-    "$SCRIPT" "$R" --auto-push </dev/null 2>&1)"
-  RC=$?
+  run_wrapper "$@" "$SCRIPT" "$R" --auto-push
 }
 
 # want_refusal <name> <fragment> — the run must fail and say <fragment>.
@@ -159,8 +156,8 @@ rm -rf "$R"
 # REPO_DIR. Without the guard the cleanliness checkpoint inspects the clean
 # alternate and approves pushing REPO_DIR's unreviewed HEAD.
 new_repo
-CLEAN_ALT="$(fixture_dir)" || exit 1
-git -C "$CLEAN_ALT" init -q -b main || exit 1
+CLEAN_ALT="$(fixture_dir)"
+git -C "$CLEAN_ALT" init -q --template= -b main
 git -C "$CLEAN_ALT" config user.email t@t.test
 git -C "$CLEAN_ALT" config user.name test
 echo alt > "$CLEAN_ALT/alt.txt"
@@ -186,9 +183,9 @@ rm -rf "$R"
 new_repo
 chmod 0755 "$R/code.txt"
 assert "core.fileMode=false hides the added bit from git status" \
-  "[ -z \"\$(git -C '$R' status --porcelain)\" ]"
+  "[ -z \"\$(git -C \"\$R\" status --porcelain)\" ]"
 assert "core.fileMode=false hides the added bit from ls-files -v" \
-  "[ \"\$(git -C '$R' ls-files -v -- code.txt)\" = 'H code.txt' ]"
+  "[ \"\$(git -C \"\$R\" ls-files -v -- code.txt)\" = 'H code.txt' ]"
 run
 want_refusal "added executable bit is refused" "$MODE_MSG"
 assert "added-bit refusal names the file" "grep -qF -- 'code.txt' <<<\"\$OUT\""
@@ -197,7 +194,7 @@ rm -rf "$R"
 new_repo
 chmod 0644 "$R/tool.sh"
 assert "core.fileMode=false hides the removed bit from git status" \
-  "[ -z \"\$(git -C '$R' status --porcelain)\" ]"
+  "[ -z \"\$(git -C \"\$R\" status --porcelain)\" ]"
 run
 want_refusal "removed executable bit is refused" "$MODE_MSG"
 assert "removed-bit refusal names the file" "grep -qF -- 'tool.sh' <<<\"\$OUT\""
@@ -238,7 +235,7 @@ ln -s tool.sh "$R/link.sh"
 git -C "$R" add link.sh
 git -C "$R" commit -qm link
 assert "link is tracked as a symlink" \
-  "[ \"\$(git -C '$R' ls-files -s -- link.sh | cut -d' ' -f1)\" = '120000' ]"
+  "[ \"\$(git -C \"\$R\" ls-files -s -- link.sh | cut -d' ' -f1)\" = '120000' ]"
 run
 want_absent "a tracked symlink is not reported as drift" "$MODE_MSG"
 rm -rf "$R"
@@ -246,9 +243,9 @@ rm -rf "$R"
 # A work tree whose directory name ends in a newline must fail closed rather
 # than resolve to its shorter sibling: the sibling here is clean, so a run that
 # trimmed the name's own newline would report no drift and sail through.
-NEWLINE_BASE="$(fixture_dir)" || exit 1
-mkdir "$NEWLINE_BASE/repo" || exit 1
-git -C "$NEWLINE_BASE/repo" init -q -b main || exit 1
+NEWLINE_BASE="$(fixture_dir)"
+mkdir "$NEWLINE_BASE/repo"
+git -C "$NEWLINE_BASE/repo" init -q --template= -b main
 git -C "$NEWLINE_BASE/repo" config user.email t@t.test
 git -C "$NEWLINE_BASE/repo" config user.name test
 git -C "$NEWLINE_BASE/repo" config core.fileMode false
@@ -256,8 +253,8 @@ echo sibling > "$NEWLINE_BASE/repo/code.txt"
 git -C "$NEWLINE_BASE/repo" add code.txt
 git -C "$NEWLINE_BASE/repo" commit -qm sibling
 R="$NEWLINE_BASE/repo"$'\n'
-mkdir "$R" || exit 1
-git -C "$R" init -q -b main || exit 1
+mkdir "$R"
+git -C "$R" init -q --template= -b main
 git -C "$R" config user.email t@t.test
 git -C "$R" config user.name test
 git -C "$R" config core.fileMode false
@@ -304,7 +301,7 @@ ORIGIN=""
 GATE_LOG=""
 
 make_lane_scripts() {
-  LANE_DIR="$(fixture_dir)" || exit 1
+  LANE_DIR="$(fixture_dir)"
   GATE_LOG="$LANE_DIR/gates.log"
   : > "$GATE_LOG"
   ln -s "$SCRIPT" "$LANE_DIR/review-and-push.sh"
@@ -313,15 +310,15 @@ make_lane_scripts() {
   ln -s "$SCRIPT_DIR/../review-receipt.py" "$LANE_DIR/review-receipt.py"
   # Written without ${var^^} or other bash-4 forms: the suite has to run on the
   # macOS bash 3.2 floor too.
-  cat > "$LANE_DIR/antigravity-review-gate.sh" <<EOF
+  cat > "$LANE_DIR/antigravity-review-gate.sh" <<'EOF'
 #!/usr/bin/env bash
-printf 'antigravity %s\n' "\$*" >> "$GATE_LOG"
-exit "\${FAKE_AGY_RC:-0}"
+printf 'antigravity %s\n' "$*" >> "${0%/*}/gates.log"
+exit "${FAKE_AGY_RC:-0}"
 EOF
-  cat > "$LANE_DIR/codex-review-gate.sh" <<EOF
+  cat > "$LANE_DIR/codex-review-gate.sh" <<'EOF'
 #!/usr/bin/env bash
-printf 'codex %s\n' "\$*" >> "$GATE_LOG"
-exit "\${FAKE_CODEX_RC:-0}"
+printf 'codex %s\n' "$*" >> "${0%/*}/gates.log"
+exit "${FAKE_CODEX_RC:-0}"
 EOF
   chmod +x "$LANE_DIR/antigravity-review-gate.sh" "$LANE_DIR/codex-review-gate.sh"
 }
@@ -332,10 +329,10 @@ EOF
 new_lane_repo() {
   local path="$1"
   make_lane_scripts
-  R="$(fixture_dir)" || exit 1
-  ORIGIN="$(fixture_dir)" || exit 1
-  git -C "$ORIGIN" init -q --bare -b main || exit 1
-  git -C "$R" init -q -b main || exit 1
+  R="$(fixture_dir)"
+  ORIGIN="$(fixture_dir)"
+  git -C "$ORIGIN" init -q --template= --bare -b main
+  git -C "$R" init -q --template= -b main
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
   git -C "$R" config core.fileMode true
@@ -345,7 +342,7 @@ new_lane_repo() {
   git -C "$R" remote add origin "$ORIGIN"
   git -C "$R" push -q origin main
   git -C "$R" checkout -qb feature
-  mkdir -p "$R/$(dirname "$path")"
+  if [[ "$path" == */* ]]; then mkdir -p "$R/${path%/*}"; fi
   printf 'lane fixture change\n' > "$R/$path"
   git -C "$R" add -- "$path"
   git -C "$R" commit -qm "lane fixture"
@@ -357,9 +354,7 @@ clean_lane_repo() {
 
 # run_lane [env assignments...] — invoke the symlinked script on $R.
 run_lane() {
-  OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD "$@" \
-    "$LANE_DIR/review-and-push.sh" "$R" --auto-push </dev/null 2>&1)"
-  RC=$?
+  run_wrapper "$@" "$LANE_DIR/review-and-push.sh" "$R" --auto-push
 }
 
 # want_gates <name> <expected gate log> — the dispatched gates, in order.
@@ -408,7 +403,7 @@ want_gates "a tier-1 diff dispatches no gate at all" ""
 assert "the tier-1 run says no reviewer dispatch is required" \
   "grep -qF -- 'Review lane: none required (tier-1 diff)' <<<\"\$OUT\""
 assert "the tier-1 run records its own exemption receipt" \
-  "jq -e '.completion.outcome == \"tier-1\"' '$R/.git/review-receipts/antigravity.json' >/dev/null"
+  "jq -e '.completion.outcome == \"tier-1\"' \"\$R/.git/review-receipts/antigravity.json\" >/dev/null"
 assert "the tier-1 run pushes" "[ \"\$RC\" -eq 0 ] && grep -qF -- 'Pushed.' <<<\"\$OUT\""
 clean_lane_repo
 
@@ -438,7 +433,7 @@ clean_lane_repo
 # ── #425: an unselected lane is unavailable, and so is its fallback ─────
 # The lane scripts are symlinks, as in ~/.claude/scripts: gate-lib.sh must find
 # lib-services.sh from its real path to see this selection at all.
-SERVICES_HOME="$(fixture_dir)" || exit 1
+SERVICES_HOME="$(fixture_dir)"
 mkdir -p "$SERVICES_HOME/dotfiles"
 printf 'services=claude,antigravity\n' > "$SERVICES_HOME/dotfiles/services"
 new_lane_repo widget.ts
@@ -494,11 +489,11 @@ for fallback in codex block; do
   want_absent "no reviewer size limit is consulted (fallback=$fallback)" "$SIZE_MSG"
   want_absent "no degradation is recorded (fallback=$fallback)" "falling back"
   assert "the oversized tier-1 receipt is an exemption (fallback=$fallback)" \
-    "jq -e '.completion.outcome == \"tier-1\"' '$R/.git/review-receipts/antigravity.json' >/dev/null"
+    "jq -e '.completion.outcome == \"tier-1\"' \"\$R/.git/review-receipts/antigravity.json\" >/dev/null"
   assert "the exemption receipt validates for the pushed head (fallback=$fallback)" \
-    "python3 '$SCRIPT_DIR/../review-receipt.py' check --repo '$R' --head \"\$(git -C '$R' rev-parse HEAD)\" >/dev/null 2>&1"
+    "python3 \"\$SCRIPT_DIR/../review-receipt.py\" check --repo \"\$R\" --head \"\$(git -C \"\$R\" rev-parse HEAD)\" >/dev/null 2>&1"
   assert "the oversized tier-1 diff reached the remote (fallback=$fallback)" \
-    "[ \"\$(git -C '$ORIGIN' rev-parse feature)\" = \"\$(git -C '$R' rev-parse HEAD)\" ]"
+    "[ \"\$(git -C \"\$ORIGIN\" rev-parse feature)\" = \"\$(git -C \"\$R\" rev-parse HEAD)\" ]"
   clean_lane_repo
 done
 
@@ -521,7 +516,7 @@ run_lane REVIEW_LANE_FALLBACK=block ANTIGRAVITY_GATE_MAX_LINES=1
 want_gates "an oversized ordinary diff dispatches no Codex gate under block" ""
 want_refusal "the oversized ordinary diff is refused under block" "REVIEW_LANE_FALLBACK=block"
 assert "no receipt is minted for the refused ordinary diff" \
-  "[ ! -e '$R/.git/review-receipts/antigravity.json' ]"
+  "[ ! -e \"\$R/.git/review-receipts/antigravity.json\" ]"
 clean_lane_repo
 
 # ── REVIEW_LANE overrides: escalation allowed, downgrade refused ──────
@@ -580,7 +575,7 @@ assert "the small-cap docs run names the antigravity lane" \
 # The wrapper records an exemption ONLY for a tier-1 diff (#482): a docs diff the
 # cap demoted has to be reviewed, and the recording fake mints nothing.
 assert "a demoted docs diff gets no exemption receipt" \
-  "[ ! -e '$R/.git/review-receipts/antigravity.json' ]"
+  "[ ! -e \"\$R/.git/review-receipts/antigravity.json\" ]"
 clean_lane_repo
 
 # A Markdown file that is an instruction surface is a risk path, so it is never
@@ -589,7 +584,7 @@ new_lane_repo AGENTS.md
 run_lane
 want_gates "an instruction Markdown diff dispatches the Codex gate" "$CODEX_GATE"
 assert "an instruction Markdown diff gets no exemption receipt" \
-  "[ ! -e '$R/.git/review-receipts/antigravity.json' ]"
+  "[ ! -e \"\$R/.git/review-receipts/antigravity.json\" ]"
 clean_lane_repo
 
 # Regression: the wrapper's own bookkeeping variables must not be re-exported
@@ -598,10 +593,10 @@ clean_lane_repo
 # a gate that was told to fail exited 0 and the guard passed for the wrong
 # reason. This fake reads GATE_RC the way the shipping fixtures' gate does.
 new_lane_repo widget.ts
-cat > "$LANE_DIR/antigravity-review-gate.sh" <<EOF
+cat > "$LANE_DIR/antigravity-review-gate.sh" <<'EOF'
 #!/usr/bin/env bash
-printf 'antigravity %s\n' "\$*" >> "$GATE_LOG"
-exit "\${GATE_RC:-0}"
+printf 'antigravity %s\n' "$*" >> "${0%/*}/gates.log"
+exit "${GATE_RC:-0}"
 EOF
 chmod +x "$LANE_DIR/antigravity-review-gate.sh"
 run_lane GATE_RC=2
@@ -779,14 +774,11 @@ want_absent "the old quiet skip line is gone" "no test framework detected"
 clean_lane_repo
 
 # ── Inherited GATE_CLEAN_WT_ROOT must never be deleted by tier-1 gate_cleanup ──
-SENTINEL_WT="$(fixture_dir)" || exit 1
+SENTINEL_WT="$(fixture_dir)"
 printf 'keep me\n' > "$SENTINEL_WT/keep.txt"
 new_lane_repo notes.md
-OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
-  GATE_CLEAN_WT_ROOT="$SENTINEL_WT" \
-  "$LANE_DIR/review-and-push.sh" "$R" --auto-push </dev/null 2>&1)"
-RC=$?
-assert "tier-1 review-and-push ignores inherited GATE_CLEAN_WT_ROOT" "[ \"\$RC\" -eq 0 ] && [ -f '$SENTINEL_WT/keep.txt' ]"
+run_lane GATE_CLEAN_WT_ROOT="$SENTINEL_WT"
+assert "tier-1 review-and-push ignores inherited GATE_CLEAN_WT_ROOT" "[ \"\$RC\" -eq 0 ] && [ -f \"\$SENTINEL_WT/keep.txt\" ]"
 rm -rf "$SENTINEL_WT"
 clean_lane_repo
 
@@ -796,9 +788,7 @@ clean_lane_repo
 # The tier-1 diff gets an approved receipt with no reviewer, so this reaches the
 # confirmation step.
 new_lane_repo notes.md
-OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
-  "$LANE_DIR/review-and-push.sh" "$R" </dev/null 2>&1)"
-RC=$?
+run_wrapper "$LANE_DIR/review-and-push.sh" "$R"
 assert "an approved run with no terminal exits 4" "[ \"\$RC\" -eq 4 ]"
 assert "it says why it did not push and how to" \
   "grep -qF -- \"approved but not pushed: no terminal to confirm on; re-run with --auto-push, or push \$(git -C \"\$R\" rev-parse HEAD) yourself\" <<<\"\$OUT\""
