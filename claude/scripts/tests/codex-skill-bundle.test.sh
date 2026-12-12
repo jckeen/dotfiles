@@ -24,7 +24,9 @@ mkdir -p "$R/claude/scripts"
 cp "$REPO_ROOT/claude/scripts/retired-skill-links.sh" "$R/claude/scripts/"
 printf '# Agent rules\n' > "$R/codex/AGENTS.md"
 printf '%s\n' '---' 'name: demo' 'description: Demo skill.' '---' > "$R/agents/skills/demo/SKILL.md"
-printf '# Nested reference\n' > "$R/agents/skills/demo/references/runtime.md"
+# Literal \t and \c must survive in reports without changing the line ending.
+nested_ref='skills/demo/references/run\time\copy.md'
+printf '# Nested reference\n' > "$R/agents/$nested_ref"
 ln -s "$R/codex/AGENTS.md" "$H/.codex/AGENTS.md"
 ln -s "$R/agents/skills/demo/SKILL.md" "$H/.codex/skills/demo/SKILL.md"
 ln -s "$R/agents/skills/demo" "$H/.agents/skills/demo"
@@ -40,7 +42,8 @@ fi
 rm -rf "$MISSING_HOME"
 
 if HOME="$H" "$R/check-codex.sh" > "$OUT" 2>&1 \
-  && grep -q 'MISSING.*skills/demo/references/runtime.md' "$OUT" \
+  && [ ! -L "$H/.codex/$nested_ref" ] && [ ! -e "$H/.codex/$nested_ref" ] \
+  && grep -Fqx "[WARN] MISSING  $nested_ref (not present in ~/.codex/)" "$OUT" \
   && ! grep -q 'All good' "$OUT"; then
   ok "missing nested skill link warns with its relative path"
 else
@@ -54,9 +57,8 @@ else
 fi
 
 if HOME="$H" "$R/check-codex.sh" --heal --strict > "$OUT" 2>&1 \
-  && [ "$(readlink "$H/.codex/skills/demo/references/runtime.md")" \
-    = "$R/agents/skills/demo/references/runtime.md" ] \
-  && grep -q 'HEALED.*skills/demo/references/runtime.md' "$OUT"; then
+  && [ "$(readlink "$H/.codex/$nested_ref")" = "$R/agents/$nested_ref" ] \
+  && grep -Fqx "[OK] HEALED  $nested_ref (created missing symlink)" "$OUT"; then
   ok "strict checker safely heals a missing nested skill link"
 else
   fail "strict checker did not heal a missing nested skill link"
@@ -184,11 +186,13 @@ else
 fi
 
 rm "$H/.codex/AGENTS.md"
-ln -s "$R/removed-custom-agents.md" "$H/.codex/AGENTS.md"
-if HOME="$H" "$R/check-codex.sh" --fix > "$OUT" 2>&1; then
-  fail "wrong top-level link was accepted"
-elif [ -L "$H/.codex/AGENTS.md" ] && grep -q 'WRONG.*AGENTS.md' "$OUT"; then
-  ok "wrong top-level link remains report-only under fix"
+wrong_target="$R/removed\\test\\copy.md"
+ln -s "$wrong_target" "$H/.codex/AGENTS.md"
+status=0
+HOME="$H" "$R/check-codex.sh" --fix > "$OUT" 2>&1 || status=$?
+if [ "$status" -eq 1 ] && [ "$(readlink "$H/.codex/AGENTS.md")" = "$wrong_target" ] \
+  && grep -Fqx "[ERR] WRONG  AGENTS.md -> $wrong_target (expected $R/codex/AGENTS.md)" "$OUT"; then
+  ok "wrong top-level link is reported literally and preserved under --fix"
 else
   fail "wrong top-level link was removed or not reported"
 fi
