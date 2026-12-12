@@ -75,6 +75,14 @@ base="$(git -C "$R" rev-parse HEAD)"
 commit "added stuff"
 n="$(git -C "$R" rev-list --count "$base..HEAD")"
 [ "$n" -eq 1 ] || { echo "FAIL - setup: expected 1 commit in range, got $n"; failed=$((failed + 1)); }
+# A two-dot range is not a rebase upstream.
+status=0
+advice="$(cd "$R" && "$REAL_CHECKER" "$base..HEAD" 2>&1)" || status=$?
+if [[ "$status" -ne 1 || "$advice" != *"added stuff"* ||
+      "$advice" != *"Reword the listed commits"* || "$advice" == *"git rebase -i"* ]]; then
+  printf 'FAIL - expected rewording advice for the listed commit, got:\n%s\n' "$advice"
+  failed=$((failed + 1))
+fi
 check "bad: non-conventional subject fails" 1 "Non-conventional" -- "$base" HEAD
 
 # --- Case 3: revert auto-message is skipped ---------------------------------
