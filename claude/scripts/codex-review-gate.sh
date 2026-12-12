@@ -679,7 +679,23 @@ fi
 bold "→ Codex review gate"
 echo "  Reviewing: $TARGET_DESC ($N_LINES lines)"
 printf '  Codex executable: %s\n' "$GATE_CLI"
-[[ -n "$CLAIM" ]] && echo "  Adversarial claim: $CLAIM"
+# The claim is untrusted text (#874). It is shown as typed only when every
+# byte is printable ASCII; any other claim is shown %q-quoted under the C
+# locale, so it stays on one line and no byte of it can drive the terminal.
+# Non-ASCII is quoted too, even when valid UTF-8: the terminal's encoding is
+# unknown (on an 8-bit terminal the 0x9b inside "ě" is CSI), and U+2028 or
+# U+2029 would split the line in a Unicode-aware viewer. The reviewer's
+# prompt below keeps the claim as given.
+print_claim_banner() {
+  local LC_ALL=C
+  local printable_ascii='^[ -~]*$'
+  if [[ "$1" =~ $printable_ascii ]]; then
+    printf '  Adversarial claim: %s\n' "$1"
+  else
+    printf '  Adversarial claim: %q\n' "$1"
+  fi
+}
+[[ -z "$CLAIM" ]] || print_claim_banner "$CLAIM"
 echo ""
 
 # ─── Build the fenced review prompt ────────────────────────────

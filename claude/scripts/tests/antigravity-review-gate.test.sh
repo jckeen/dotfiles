@@ -397,7 +397,7 @@ rm -rf "$R"
 # The propagation line format matches agy 1.1.1's model_config_manager log
 # (#205, exercised in full below); fixtures from here on hand it to the shim
 # so a dispatching run also verifies its model pin.
-PROP_OK='I0710 model_config_manager.go:157] Propagating selected model override to backend: label="Gemini 4 Argon (High)"'
+PROP_OK='I0710 model_config_manager.go:157] Propagating selected model override to backend: label="Gemini 4 Neon (High)"'
 PROP_BAD='I0710 model_config_manager.go:157] Propagating selected model override to backend: label="Gemini 3.5 Flash (Low)"'
 
 # ── #409: the measured agy input window is a hard size cap ────────────
@@ -488,18 +488,21 @@ echo "change" >> "$R/code.txt"
 printf 'LGTB\n' > "$AGY_FAKE_DIR/output"
 printf '%s\n' "$PROP_OK" > "$AGY_FAKE_DIR/log"
 AGY_DB_DIR="$(mktemp -d)"
-printf 'gen_metadata: Gemini 4 Argon (High) gemini-pro-agent\n' > "$AGY_DB_DIR/conv.db"
+printf 'gen_metadata: Gemini 4 Neon (High) gemini-pro-agent\n' > "$AGY_DB_DIR/conv.db"
 export AGY_CONVERSATIONS_DIR="$AGY_DB_DIR"
 check "propagated label matches the default pin" 0 "model pin verified" --uncommitted
-assert "pinned label forwarded on agy argv" "grep -q 'Gemini 4 Argon (High)' '$AGY_FAKE_DIR/argv'"
+# Exactly one --model, followed by the default label as one argument (#810):
+# the shim writes one argv element per line.
+assert "default label forwarded on agy argv as the one --model value" \
+  "[ \"\$(awk 'p { print; p=0 } \$0 == \"--model\" { n++; p=1 } END { if (n != 1) print \"count=\" n }' '$AGY_FAKE_DIR/argv')\" = 'Gemini 4 Neon (High)' ]"
 assert "log capture requested on agy argv" "grep -q -- '--log-file' '$AGY_FAKE_DIR/argv'"
 check "DB spot-check finds the label in the records" 0 "records the requested label" --uncommitted
 # agy 1.4.x records the model's slug, not its display label (#696).
-printf 'model_enum gemini-4-argon-high MODEL_TIER_PRO\n' > "$AGY_DB_DIR/conv.db"
+printf 'model_enum gemini-4-neon-high MODEL_TIER_PRO\n' > "$AGY_DB_DIR/conv.db"
 check "DB spot-check accepts the label's slug form" 0 "records the requested label" --uncommitted
 # A real record is large: grep -q stops at the early match and strings dies of
 # SIGPIPE, which pipefail used to turn into a miss (#696).
-{ printf 'model_enum gemini-4-argon-high\n'; head -c 2000000 /dev/zero | tr '\0' 'x'; printf '\n'; } > "$AGY_DB_DIR/conv.db"
+{ printf 'model_enum gemini-4-neon-high\n'; head -c 2000000 /dev/zero | tr '\0' 'x'; printf '\n'; } > "$AGY_DB_DIR/conv.db"
 check "DB spot-check finds an early match in a large record" 0 "records the requested label" --uncommitted
 printf 'model_enum gemini-3.8-flash-high\n' > "$AGY_DB_DIR/conv.db"
 check "DB spot-check still flags a record naming another model" 0 "none of the newest conversation records" --uncommitted
@@ -533,7 +536,7 @@ new_repo
 echo "change" >> "$R/code.txt"
 : > "$AGY_FAKE_DIR/output"
 printf '%s\n' 'error: invalid model selection (--model "Gemini 3.1 Pro (High)" --effort ""): model Gemini 3.1 Pro (High) is not recognized as a known model or custom model in settings' \
-  'Available models:' '  Gemini 4 Argon (High)' > "$AGY_FAKE_DIR/stderr"
+  'Available models:' '  Gemini 4 Neon (High)' > "$AGY_FAKE_DIR/stderr"
 echo 1 > "$AGY_FAKE_DIR/exit"
 ANTIGRAVITY_GATE_MODEL="Gemini 3.1 Pro (High)" \
   check "#696: a rejected pin names the pin and the override" 0 'agy rejected the pinned model "Gemini 3.1 Pro (High)"; set ANTIGRAVITY_GATE_MODEL' --uncommitted
@@ -549,7 +552,9 @@ echo "change" >> "$R/code.txt"
 printf 'LGTB\n' > "$AGY_FAKE_DIR/output"
 printf '%s\n' "$PROP_BAD" > "$AGY_FAKE_DIR/log"
 check "propagated-label mismatch fails hard WITHOUT --require" 2 "MODEL PIN FAILED" --uncommitted
-check "propagated-label mismatch fails hard with an explicit --model" 2 "MODEL PIN FAILED" --uncommitted --model "Gemini 4 Argon (High)"
+check "propagated-label mismatch fails hard with an explicit --model" 2 "MODEL PIN FAILED" --uncommitted --model "Gemini 4 Carbon (High)"
+assert "an explicit --model overrides the default on agy argv" \
+  "[ \"\$(awk 'p { print; p=0 } \$0 == \"--model\" { n++; p=1 } END { if (n != 1) print \"count=\" n }' '$AGY_FAKE_DIR/argv')\" = 'Gemini 4 Carbon (High)' ]"
 rm -rf "$R"
 
 new_repo

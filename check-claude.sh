@@ -102,14 +102,8 @@ for root in "$CLAUDE_DST" "$CLAUDE_DST/skills"; do
   fi
 done
 
-# Memory repo check (shared with setup.sh run_health_audit in lib-checks.sh)
-echo "Checking memory repo..."
-# Companion memory repo follows DOTFILES_DEV_DIR like setup.sh does (#701),
-# while the Claude project key stays anchored to the checkout's parent dev dir.
-CHECKOUT_DEV_DIR="$(dirname "$DOTFILES_DIR")"
-COMPANION_DEV_DIR="$(dotfiles_dev_dir "$DOTFILES_DIR")" || exit 1
-check_claude_memory_links "$CHECKOUT_DEV_DIR" "$COMPANION_DEV_DIR" "$CLAUDE_DST" || true
-echo ""
+# Reject an invalid DOTFILES_DEV_DIR override the way setup.sh does (#701).
+dotfiles_dev_dir "$DOTFILES_DIR" >/dev/null || exit 1
 
 # Walk the whole claude/ tree from the shared enumerator (lib-symlinks.sh):
 # top-level (nolink-filtered) → hooks → skills → agents → scripts → chrome.
@@ -246,8 +240,8 @@ done
 # advisory_link <link> <message> — true when the two sweeps below must count
 # nothing for this dangling link (#818), matched by exact path shape: Claude
 # Code owns debug/latest (skipped silently), and projects/<one dir>/memory is a
-# memory link, advisory like the memory audit (one [WARN], unless that audit
-# already reported it). Never deleted, even under --fix.
+# memory link left by an older setup, advisory (one [WARN]). Never deleted,
+# even under --fix.
 advisory_link() {
   [ "$1" = "$CLAUDE_DST/debug/latest" ] && return 0
   case "${1#"$CLAUDE_DST/projects/"}" in
@@ -255,10 +249,7 @@ advisory_link() {
     */memory) ;;
     *) return 1 ;;
   esac
-  case $'\n'"${MEMORY_LINKS_REPORTED:-}" in
-    *$'\n'"$1"$'\n'*) ;;
-    *) yellow "$2" || true ;;
-  esac
+  yellow "$2" || true
   return 0  # exempt by path shape, whether or not the warning could print
 }
 

@@ -527,7 +527,7 @@ gate_select_lane() {
 
 # ─── #205: post-dispatch model verification (agy lane) ─────────
 # agy's --model takes the exact DISPLAY LABEL from `agy models` (e.g.
-# "Gemini 4 Argon (High)"). Slug forms (gemini-3.1-pro*, …) are silently
+# "Gemini 4 Neon (High)"). Slug forms (gemini-3.1-pro*, …) are silently
 # ignored — exit 0, flash-tier fallback — which quietly collapses the
 # "independent lineage" premise of the Antigravity lane (MULTI-AGENT.md).
 # Two checks, layered:
@@ -600,7 +600,7 @@ gate_verify_agy_model() {
     return 0
   fi
   # agy 1.4.x records the model's slug (`agy models` prints it beside the
-  # label: "gemini-4-argon-high	Gemini 4 Argon (High)"), not the label
+  # label: "gemini-4-neon-high	Gemini 4 Neon (High)"), not the label
   # (#696). Accept either. The slug is the label lowercased, with parentheses
   # dropped and spaces as dashes; Claude slugs also turn dots into dashes.
   # The derived slug must never widen the match: a label with no letters or
