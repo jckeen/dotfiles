@@ -47,7 +47,10 @@ fixture_dir() {
 
 # A throwaway HOME keeps log_file and any Git config lookups off the real one.
 FAKE_HOME="$(fixture_dir)"
-export HOME="$FAKE_HOME"
+# All subsequent fixture allocations belong to this run, even if setup
+# stops part-way through a case.
+trap 'rm -rf -- "$FAKE_HOME"' EXIT
+export HOME="$FAKE_HOME" TMPDIR="$FAKE_HOME"
 # Pinned so the runner's own agent-service selection (#425) never routes a case.
 export XDG_CONFIG_HOME="$FAKE_HOME/.config"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
@@ -56,7 +59,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 # errexit, and supply gate state only through the individual case.
 run_wrapper() {
   RC=0
-  OUT="$(env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
+  OUT="$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
     GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES:-}" GIT_ALLOW_PROTOCOL=file \
     "$@" </dev/null 2>&1)" || RC=$?
 }
@@ -124,6 +127,16 @@ assert() {
   fi
 }
 
+assert_equal() {
+  if [[ "$2" == "$3" ]]; then
+    pass=$((pass + 1))
+    echo "ok   - $1"
+  else
+    failed=$((failed + 1))
+    echo "FAIL - $1 (expected '$3', got '$2')"
+  fi
+}
+
 ROUTING_MSG="Git environment overrides"
 MODE_MSG="Tracked executable bits differ from the index"
 
@@ -182,10 +195,12 @@ rm -rf "$R"
 # below cannot be coming from the existing cleanliness checkpoint.
 new_repo
 chmod 0755 "$R/code.txt"
-assert "core.fileMode=false hides the added bit from git status" \
-  "[ -z \"\$(git -C \"\$R\" status --porcelain)\" ]"
-assert "core.fileMode=false hides the added bit from ls-files -v" \
-  "[ \"\$(git -C \"\$R\" ls-files -v -- code.txt)\" = 'H code.txt' ]"
+status=$(git -C "$R" status --porcelain)
+assert_equal "core.fileMode=false hides the added bit from git status" \
+  "$status" ""
+listing=$(git -C "$R" ls-files -v -- code.txt)
+assert_equal "core.fileMode=false hides the added bit from ls-files -v" \
+  "$listing" "H code.txt"
 run
 want_refusal "added executable bit is refused" "$MODE_MSG"
 assert "added-bit refusal names the file" "grep -qF -- 'code.txt' <<<\"\$OUT\""
@@ -193,8 +208,9 @@ rm -rf "$R"
 
 new_repo
 chmod 0644 "$R/tool.sh"
-assert "core.fileMode=false hides the removed bit from git status" \
-  "[ -z \"\$(git -C \"\$R\" status --porcelain)\" ]"
+status=$(git -C "$R" status --porcelain)
+assert_equal "core.fileMode=false hides the removed bit from git status" \
+  "$status" ""
 run
 want_refusal "removed executable bit is refused" "$MODE_MSG"
 assert "removed-bit refusal names the file" "grep -qF -- 'tool.sh' <<<\"\$OUT\""
@@ -234,8 +250,9 @@ new_repo
 ln -s tool.sh "$R/link.sh"
 git -C "$R" add link.sh
 git -C "$R" commit -qm link
-assert "link is tracked as a symlink" \
-  "[ \"\$(git -C \"\$R\" ls-files -s -- link.sh | cut -d' ' -f1)\" = '120000' ]"
+mode=$(git -C "$R" ls-files -s -- link.sh | cut -d' ' -f1)
+assert_equal "link is tracked as a symlink" \
+  "$mode" 120000
 run
 want_absent "a tracked symlink is not reported as drift" "$MODE_MSG"
 rm -rf "$R"
@@ -490,10 +507,12 @@ for fallback in codex block; do
   want_absent "no degradation is recorded (fallback=$fallback)" "falling back"
   assert "the oversized tier-1 receipt is an exemption (fallback=$fallback)" \
     "jq -e '.completion.outcome == \"tier-1\"' \"\$R/.git/review-receipts/antigravity.json\" >/dev/null"
+  local_head=$(git -C "$R" rev-parse --verify 'HEAD^{commit}')
+  remote_head=$(git -C "$ORIGIN" rev-parse --verify 'refs/heads/feature^{commit}')
   assert "the exemption receipt validates for the pushed head (fallback=$fallback)" \
-    "python3 \"\$SCRIPT_DIR/../review-receipt.py\" check --repo \"\$R\" --head \"\$(git -C \"\$R\" rev-parse HEAD)\" >/dev/null 2>&1"
-  assert "the oversized tier-1 diff reached the remote (fallback=$fallback)" \
-    "[ \"\$(git -C \"\$ORIGIN\" rev-parse feature)\" = \"\$(git -C \"\$R\" rev-parse HEAD)\" ]"
+    'python3 "$SCRIPT_DIR/../review-receipt.py" check --repo "$R" --head "$local_head" >/dev/null 2>&1'
+  assert_equal "the oversized tier-1 diff reached the remote (fallback=$fallback)" \
+    "$remote_head" "$local_head"
   clean_lane_repo
 done
 
@@ -790,13 +809,14 @@ clean_lane_repo
 new_lane_repo notes.md
 run_wrapper "$LANE_DIR/review-and-push.sh" "$R"
 assert "an approved run with no terminal exits 4" "[ \"\$RC\" -eq 4 ]"
+local_head=$(git -C "$R" rev-parse --verify 'HEAD^{commit}')
 assert "it says why it did not push and how to" \
-  "grep -qF -- \"approved but not pushed: no terminal to confirm on; re-run with --auto-push, or push \$(git -C \"\$R\" rev-parse HEAD) yourself\" <<<\"\$OUT\""
+  "grep -qF -- \"approved but not pushed: no terminal to confirm on; re-run with --auto-push, or push \$local_head yourself\" <<<\"\$OUT\""
 want_absent "it does not push" "Pushed."
-assert "the branch did not reach the remote" \
-  "! git -C \"\$ORIGIN\" rev-parse --verify -q refs/heads/feature >/dev/null"
+remote_refs=$(git -C "$ORIGIN" for-each-ref --format='%(refname)' refs/heads/feature)
+assert_equal "the branch did not reach the remote" \
+  "$remote_refs" ""
 clean_lane_repo
 
-rm -rf "$FAKE_HOME"
 echo "$pass passed, $failed failed"
 [ "$failed" -eq 0 ]
