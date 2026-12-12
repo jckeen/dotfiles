@@ -76,7 +76,7 @@ done
 
 if [[ "$bad" -ne 0 ]]; then
   echo "" >&2
-  echo "Reword with: git rebase -i $RANGE   (or amend if it's a single commit)." >&2
+  echo "Reword the listed commits on your topic branch and check again." >&2
   exit 1
 fi
 
