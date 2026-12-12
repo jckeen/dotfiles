@@ -354,7 +354,8 @@ with tempfile.TemporaryDirectory() as tmp:
     git(first, "remote", "add", "origin", origin)
     result = subprocess.run([script, mode, root / "dev"], cwd=root, env=env, input=b"n\nn\n",
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    output = result.stdout.decode()
+    # The banner includes the temporary path, which can contain arbitrary bytes.
+    output = result.stdout.replace(os.fsencode(root), b"FIXTURE").decode(errors="surrogateescape")
     assert result.returncode == 1 and f"{reason} — stopping scan" in output, (result.returncode, output)
     assert "━━━ scanned" not in output and "┌── later" not in output, output
     assert not report.exists() and git(later, "rev-parse", "refs/heads/x", "refs/heads/y") == tips
