@@ -8,7 +8,7 @@ rather than by calling those helpers: an oracle built from the implementation
 agrees with whatever bug the implementation has.
 
 The tamper suite builds one real receipt from real Git objects, then perturbs a
-single JSON leaf and asserts `check` refuses it.
+single integrity-bearing JSON leaf and asserts `check` refuses it.
 """
 
 import fnmatch
@@ -372,12 +372,14 @@ class ReceiptTamperProperties(unittest.TestCase):
     # module docstring scopes out forgery by the filesystem owner, and none of
     # them changes WHICH content was reviewed -- the artifact hashes do that.
     # `check` only requires the reviewer fields to be a string or null, and the
-    # captured policy gates nothing for a 'passed' outcome. Every other leaf is
-    # integrity-bearing and must be refused.
+    # captured policy gates nothing for a 'passed' outcome. With a pinned base,
+    # the ref is a label. Exercise its validation separately from the commit
+    # and merge base, which remain in the tamper property.
     # Keyed by container path, not by a dotted string: a changed path is itself a
     # dict key and carries dots of its own (artifact.changed_modes['code.txt']).
     AUDIT_METADATA = frozenset(
         {
+            ("artifact", "base", "ref"),
             ("policy", "tier1_max_bytes"),
             ("policy", "tier1_max_lines"),
             ("reviewer", "executable"),
@@ -465,6 +467,32 @@ class ReceiptTamperProperties(unittest.TestCase):
         return cls._helper(
             "check", "--repo", str(cls.repo), "--head", cls.head, "--reviewer", "codex"
         )
+
+    def test_base_ref_label_cannot_replace_merge_base_evidence(self):
+        record = json.loads(self.original)
+        base = record["artifact"]["base"]
+        self.assertNotEqual(base["merge_base"], self.head)
+        try:
+            for label in ("", None, 1):
+                with self.subTest(label=label):
+                    base["ref"] = label
+                    self.receipt_path.write_text(json.dumps(record))
+                    run = self._check()
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("malformed receipt base ref", run.stdout + run.stderr)
+
+            base["ref"] = "main1"
+            self.receipt_path.write_text(json.dumps(record))
+            run = self._check()
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+            base["merge_base"] = self.head
+            self.receipt_path.write_text(json.dumps(record))
+            run = self._check()
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("does not cover the expected base", run.stdout + run.stderr)
+        finally:
+            self.receipt_path.write_bytes(self.original)
 
     @staticmethod
     def _perturb(value, replacement):
