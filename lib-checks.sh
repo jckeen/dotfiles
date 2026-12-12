@@ -33,9 +33,10 @@ if [ -t 1 ]; then
 else
   c_red=''; c_yellow=''; c_green=''; c_reset=''
 fi
-red()    { echo -e "${c_red}[ERR] $1${c_reset}"; }
-yellow() { echo -e "${c_yellow}[WARN] $1${c_reset}"; }
-green()  { echo -e "${c_green}[OK] $1${c_reset}"; }
+# Decode only the color escapes. Paths in the message can contain literal backslashes.
+red()    { printf '%b[ERR] %s%b\n' "$c_red" "$1" "$c_reset"; }
+yellow() { printf '%b[WARN] %s%b\n' "$c_yellow" "$1" "$c_reset"; }
+green()  { printf '%b[OK] %s%b\n' "$c_green" "$1" "$c_reset"; }
 
 # warn_if_present <path> <label> — informational note for private/generated
 # state that must stay local (never an error; shared by the Codex and
