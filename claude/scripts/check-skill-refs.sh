@@ -132,7 +132,10 @@ for rel in claude/skills/orchestrate/SKILL.md claude/CLAUDE.md CLAUDE-GUIDE.md c
                       if (t_end > 0 && $1 < t_end && $3 == t_name) { cov[n] = 1; t_end = 0 }
                       else if (h_end > 0 && between(h_end, $1) ~ forward) { cov[n] = 1 }
                       h_end = 0; last = n; next }
-          $2 == "H" { h_end = 0
+          # An identifier continuation rules out the whole hedge.
+          # Looking ahead here leaves punctuation in the forward gap.
+          $2 == "H" && substr(text, $4 + 1, 1) !~ /[A-Za-z0-9_]/ {
+                      h_end = 0
                       if (last > 0 && between(rend[last], $1) ~ adjacent) { if (!cov[last]) cov[last] = 1 }
                       else if (substr(text, 1, $1) ~ /(^|[,;:(])[ ]*$/) h_end = $4
                       next }
