@@ -299,6 +299,10 @@ delete_branch() {
   fi
   if confirm "delete $br ($REASON)?"; then
     if ! git -C "$d" branch -D "$br" >/dev/null 2>&1; then
+      if [[ "$ASSUME_YES" == false ]]; then
+        fail "$br — git branch -D failed — stopping scan" >&2
+        return 1
+      fi
       fail "$br — git branch -D failed; kept"
       return 0
     fi
