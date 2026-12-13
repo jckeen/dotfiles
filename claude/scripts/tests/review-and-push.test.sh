@@ -76,13 +76,13 @@ new_repo() {
   git -C "$R" checkout -qb feature
 }
 
-# run [env assignments...] — invoke the script on $R with the caller's extra
-# environment. GIT_CONFIG_* is stripped so the guard sees only what a case sets,
-# and REVIEW_TEST_CMD so an operator who exported it to run THIS repo's suites
-# cannot have it inherited by ~40 nested wrapper runs on fixture repos.
+# run <directory> [env assignments...] — pass the invocation directory
+# separately so a nested call leaves the fixture root in R for cleanup.
+# Strip the fixture's Git config overrides so the guard sees only what a
+# case sets, and REVIEW_TEST_CMD so the wrapper cannot rerun this suite.
 run() {
-  OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD "$@" \
-    "$SCRIPT" "$R" --auto-push </dev/null 2>&1)"
+  OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD "${@:2}" \
+    "$SCRIPT" "$1" --auto-push </dev/null 2>&1)"
   RC=$?
 }
 
@@ -134,7 +134,7 @@ for var in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
   GIT_ATTR_SOURCE GIT_GRAFT_FILE GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE \
   GIT_PREFIX GIT_IMPLICIT_WORK_TREE GIT_CONFIG; do
   new_repo
-  run "$var=/nonexistent/routed"
+  run "$R" "$var=/nonexistent/routed"
   want_refusal "$var is refused" "$ROUTING_MSG"
   want_absent "$var refusal names only the variable" "/nonexistent/routed"
   assert "$var refusal names $var" "grep -qF -- '$var' <<<\"\$OUT\""
@@ -142,12 +142,12 @@ for var in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
 done
 
 new_repo
-run GIT_CONFIG_COUNT=0
+run "$R" GIT_CONFIG_COUNT=0
 want_refusal "GIT_CONFIG_COUNT is refused" "$ROUTING_MSG"
 rm -rf "$R"
 
 new_repo
-run GIT_CONFIG_PARAMETERS="'core.fileMode=true'"
+run "$R" GIT_CONFIG_PARAMETERS="'core.fileMode=true'"
 want_refusal "GIT_CONFIG_PARAMETERS is refused" "$ROUTING_MSG"
 rm -rf "$R"
 
@@ -168,14 +168,14 @@ git -C "$CLEAN_ALT" add alt.txt
 git -C "$CLEAN_ALT" commit -qm alt
 git -C "$CLEAN_ALT" checkout -qb feature
 echo "uncommitted fix" >> "$R/code.txt"
-run GIT_DIR="$CLEAN_ALT/.git" GIT_WORK_TREE="$CLEAN_ALT"
+run "$R" GIT_DIR="$CLEAN_ALT/.git" GIT_WORK_TREE="$CLEAN_ALT"
 want_refusal "clean routed worktree cannot mask a dirty REPO_DIR" "$ROUTING_MSG"
 rm -rf "$R" "$CLEAN_ALT"
 
 # Transport, identity, and defensive variables stay usable — the guard is about
 # repository routing, not every GIT_ name.
 new_repo
-run GIT_AUTHOR_NAME=someone GIT_SSH_COMMAND=/bin/true GIT_TERMINAL_PROMPT=0 \
+run "$R" GIT_AUTHOR_NAME=someone GIT_SSH_COMMAND=/bin/true GIT_TERMINAL_PROMPT=0 \
   GIT_NO_REPLACE_OBJECTS=1
 want_absent "non-routing GIT_ variables are not refused" "$ROUTING_MSG"
 rm -rf "$R"
@@ -189,7 +189,7 @@ assert "core.fileMode=false hides the added bit from git status" \
   "[ -z \"\$(git -C '$R' status --porcelain)\" ]"
 assert "core.fileMode=false hides the added bit from ls-files -v" \
   "[ \"\$(git -C '$R' ls-files -v -- code.txt)\" = 'H code.txt' ]"
-run
+run "$R"
 want_refusal "added executable bit is refused" "$MODE_MSG"
 assert "added-bit refusal names the file" "grep -qF -- 'code.txt' <<<\"\$OUT\""
 rm -rf "$R"
@@ -198,7 +198,7 @@ new_repo
 chmod 0644 "$R/tool.sh"
 assert "core.fileMode=false hides the removed bit from git status" \
   "[ -z \"\$(git -C '$R' status --porcelain)\" ]"
-run
+run "$R"
 want_refusal "removed executable bit is refused" "$MODE_MSG"
 assert "removed-bit refusal names the file" "grep -qF -- 'tool.sh' <<<\"\$OUT\""
 rm -rf "$R"
@@ -206,7 +206,7 @@ rm -rf "$R"
 # A tracked path whose bit matches the index is not drift; the run gets past
 # the cleanliness checkpoints and stops at the push destination instead.
 new_repo
-run
+run "$R"
 want_absent "matching modes are not reported as drift" "$MODE_MSG"
 want_absent "matching modes reach past the cleanliness checkpoint" \
   "uncommitted changes"
@@ -222,13 +222,10 @@ printf '#!/bin/sh\n' > "$R/nested/deeper/inner.sh"
 git -C "$R" add nested/deeper/inner.sh
 git -C "$R" commit -qm nested
 chmod 0755 "$R/nested/deeper/inner.sh"
-run
+run "$R"
 want_refusal "drift in a subdirectory is refused" "$MODE_MSG"
-REPO_ROOT="$R"
-R="$REPO_ROOT/nested"
-run
+run "$R/nested"
 want_refusal "drift outside the invoked subdirectory is still refused" "$MODE_MSG"
-R="$REPO_ROOT"
 rm -rf "$R"
 
 # Symlinks and directories carry no meaningful exec bit of their own; a symlink
@@ -239,7 +236,7 @@ git -C "$R" add link.sh
 git -C "$R" commit -qm link
 assert "link is tracked as a symlink" \
   "[ \"\$(git -C '$R' ls-files -s -- link.sh | cut -d' ' -f1)\" = '120000' ]"
-run
+run "$R"
 want_absent "a tracked symlink is not reported as drift" "$MODE_MSG"
 rm -rf "$R"
 
@@ -279,7 +276,7 @@ git -C "$R" add code.txt
 git -C "$R" commit -qm init
 git -C "$R" checkout -qb feature
 chmod 0755 "$R/code.txt"
-run
+run "$R"
 want_refusal "a newline in the work tree path fails closed" \
   "Cannot verify tracked file modes"
 want_absent "a newline in the work tree path does not reach the push step" \
@@ -290,7 +287,7 @@ rm -rf "$NEWLINE_BASE"
 # refused, by the existing cleanliness checkpoint.
 new_repo true
 chmod 0755 "$R/code.txt"
-run
+run "$R"
 want_refusal "core.fileMode=true still refuses a mode change" "uncommitted changes"
 rm -rf "$R"
 
@@ -299,7 +296,7 @@ rm -rf "$R"
 # problem, proving the guard runs before any Git subprocess touches the tree.
 new_repo
 chmod 0755 "$R/code.txt"
-run GIT_WORK_TREE=/nonexistent/routed
+run "$R" GIT_WORK_TREE=/nonexistent/routed
 want_refusal "routing is reported first" "$ROUTING_MSG"
 want_absent "tree inspection is skipped when routing is refused" "$MODE_MSG"
 rm -rf "$R"
