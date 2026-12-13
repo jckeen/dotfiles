@@ -395,6 +395,10 @@ audit_repo() (
       remote_git=(git_with_fetch_config "$d" "$evidence" "$scratch/fetch-config")
     fi
     if ! fetched=$("${remote_git[@]}" -c remote.origin.followRemoteHEAD=never fetch --prune origin 2>&1); then
+      if [[ "$DRY_RUN" == false && "$ASSUME_YES" == false ]]; then
+        fail "fetch failed — stopping scan" >&2
+        return 1
+      fi
       warn "fetch failed — skipping repository; branches kept"
       return 0
     fi
@@ -407,6 +411,10 @@ audit_repo() (
       fi
     fi
     if ! "${remote_git[@]}" remote set-head origin -a >/dev/null 2>&1; then
+      if [[ "$DRY_RUN" == false && "$ASSUME_YES" == false ]]; then
+        fail "remote default unavailable — stopping scan" >&2
+        return 1
+      fi
       warn "remote default unavailable — skipping repository; branches kept"
       return 0
     fi

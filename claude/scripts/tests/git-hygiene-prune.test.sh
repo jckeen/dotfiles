@@ -320,7 +320,53 @@ result=$?
 assert "environment: help remains available" "[ '$result' -eq 0 ] && outgrep 'Usage:'"
 rm -rf "$FIX"
 
-# Failed remote evidence must retain this repo and still visit later repos.
+# With prompts enabled, a refresh failure must stop before the next repo.
+# A later x followed by y exposes a prompt that reads the branch list (#890).
+prompted_stop() {
+  python3 -IB - "$HYGIENE" "$1" "$2" <<'PY'
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+script, mode, reason = sys.argv[1:]
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    first, later = root / "dev/first", root / "dev/later"
+    origin, report = root / "origin.git", root / "report"
+    env = dict(PATH=os.environ["PATH"], HOME=tmp, TMPDIR=tmp, LC_ALL="C",
+               GIT_CEILING_DIRECTORIES=tmp, GIT_ALLOW_PROTOCOL="file",
+               HYGIENE_REPORT=str(report), HYGIENE_MIN_AGE_HOURS="0")
+
+    def git(repo, *args):
+        return subprocess.check_output(["git", "-C", repo, *args], cwd=root, env=env)
+
+    git(root, "init", "-q", "--template=", "-b", "main", first)
+    git(first, "-c", "user.email=t@t.test", "-c", "user.name=test",
+        "commit", "-qm", "seed", "--allow-empty")
+    git(root, "clone", "-q", "--template=", first, later)
+    git(later, "branch", "x")
+    git(later, "branch", "y")
+    tips = git(later, "rev-parse", "refs/heads/x", "refs/heads/y")
+    if reason == "remote default unavailable":
+        git(root, "init", "-q", "--template=", "--bare", "-b", "main", origin)
+    git(first, "remote", "add", "origin", origin)
+    result = subprocess.run([script, mode, root / "dev"], cwd=root, env=env, input=b"n\nn\n",
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # The banner includes the temporary path, which can contain arbitrary bytes.
+    output = result.stdout.replace(os.fsencode(root), b"FIXTURE").decode(errors="surrogateescape")
+    assert result.returncode == 1 and f"{reason} — stopping scan" in output, (result.returncode, output)
+    assert "━━━ scanned" not in output and "┌── later" not in output, output
+    assert not report.exists() and git(later, "rev-parse", "refs/heads/x", "refs/heads/y") == tips
+PY
+}
+for mode in clean prune; do
+  assert "prompted $mode stops on fetch failure" 'prompted_stop "$mode" "fetch failed"'
+  assert "prompted $mode stops on missing default" 'prompted_stop "$mode" "remote default unavailable"'
+done
+
+# Unattended scans must retain this repo and still visit later repos.
 for preview in false true; do
   build_small_fixture
   g clone -q "$FIX/origin.git" "$FIX/dev/z-later"
