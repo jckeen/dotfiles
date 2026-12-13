@@ -320,7 +320,7 @@ result=$?
 assert "environment: help remains available" "[ '$result' -eq 0 ] && outgrep 'Usage:'"
 rm -rf "$FIX"
 
-# With prompts enabled, a refresh failure must stop before the next repo.
+# With prompts enabled, refresh and deletion failures must stop the scan.
 # A later x followed by y exposes a prompt that reads the branch list (#890).
 prompted_stop() {
   python3 -IB - "$HYGIENE" "$1" "$2" <<'PY'
@@ -336,7 +336,7 @@ with tempfile.TemporaryDirectory() as tmp:
     first, later = root / "dev/first", root / "dev/later"
     origin, report = root / "origin.git", root / "report"
     env = dict(PATH=os.environ["PATH"], HOME=tmp, TMPDIR=tmp, LC_ALL="C",
-               GIT_CEILING_DIRECTORIES=tmp, GIT_ALLOW_PROTOCOL="file",
+               GIT_CEILING_DIRECTORIES=tmp, GIT_ALLOW_PROTOCOL="file", GIT_DEFAULT_REF_FORMAT="files",
                HYGIENE_REPORT=str(report), HYGIENE_MIN_AGE_HOURS="0")
 
     def git(repo, *args):
@@ -349,14 +349,26 @@ with tempfile.TemporaryDirectory() as tmp:
     git(later, "branch", "x")
     git(later, "branch", "y")
     tips = git(later, "rev-parse", "refs/heads/x", "refs/heads/y")
+    answers = b"n\nn\n"
     if reason == "remote default unavailable":
         git(root, "init", "-q", "--template=", "--bare", "-b", "main", origin)
+    elif reason == "x — git branch -D failed":
+        git(root, "clone", "-q", "--template=", "--bare", first, origin)
+        for branch in ("x", "y", "z"):
+            git(first, "branch", branch)
+        # Force a real Git failure. Supply approval for x even when the prompt
+        # reads caller input instead of consuming y from the branch list.
+        (first / ".git/refs/heads/x.lock").touch()
+        answers = b"y\nn\n"
     git(first, "remote", "add", "origin", origin)
-    result = subprocess.run([script, mode, root / "dev"], cwd=root, env=env, input=b"n\nn\n",
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run([script, mode, root / "dev"], cwd=root, env=env, input=answers,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     # The banner includes the temporary path, which can contain arbitrary bytes.
-    output = result.stdout.replace(os.fsencode(root), b"FIXTURE").decode(errors="surrogateescape")
-    assert result.returncode == 1 and f"{reason} — stopping scan" in output, (result.returncode, output)
+    raw = (result.stdout + result.stderr).replace(os.fsencode(root), b"FIXTURE")
+    output = raw.decode(errors="surrogateescape")
+    message = f"{reason} — stopping scan".encode()
+    assert result.returncode == 1 and message in result.stderr, (result.returncode, output)
+    assert "kept" not in output and "z —" not in output, output
     assert "━━━ scanned" not in output and "┌── later" not in output, output
     assert not report.exists() and git(later, "rev-parse", "refs/heads/x", "refs/heads/y") == tips
 PY
@@ -364,6 +376,7 @@ PY
 for mode in clean prune; do
   assert "prompted $mode stops on fetch failure" 'prompted_stop "$mode" "fetch failed"'
   assert "prompted $mode stops on missing default" 'prompted_stop "$mode" "remote default unavailable"'
+  assert "prompted $mode stops on deletion failure" 'prompted_stop "$mode" "x — git branch -D failed"'
 done
 
 # Unattended scans must retain this repo and still visit later repos.
