@@ -43,6 +43,13 @@ export GIT_CONFIG_SYSTEM=/dev/null
 # Git through a path the guard ignores: unset the overrides for the script's own
 # environment and let each repo carry its identity in its local config instead.
 
+# Pass only active roots. Earlier cases can leave their path variables set.
+# The caller exits even if reporting fails.
+report_fixture_paths() {
+  builtin printf 'Fixture setup failed. These temporary directories may remain.\n' >&2
+  builtin printf '  %q\n' "$FAKE_HOME" "$@" >&2
+}
+
 # new_repo [<core.fileMode value>] — a one-commit repo on a non-default branch
 # name so the branch checkpoints pass and the refusal under test is the one the
 # case is about.
@@ -50,7 +57,10 @@ new_repo() {
   local filemode="${1:-false}"
   R="$(mktemp -d)" || exit 1
   [[ -n "$R" && -d "$R" ]] || exit 1
-  git -C "$R" init -q -b main
+  git -C "$R" init -q -b main || {
+    report_fixture_paths "$R"
+    builtin exit 1
+  }
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
   git -C "$R" config core.fileMode "$filemode"
@@ -147,7 +157,10 @@ rm -rf "$R"
 new_repo
 CLEAN_ALT="$(mktemp -d)" || exit 1
 [[ -n "$CLEAN_ALT" && -d "$CLEAN_ALT" ]] || exit 1
-git -C "$CLEAN_ALT" init -q -b main
+git -C "$CLEAN_ALT" init -q -b main || {
+  report_fixture_paths "$R" "$CLEAN_ALT"
+  builtin exit 1
+}
 git -C "$CLEAN_ALT" config user.email t@t.test
 git -C "$CLEAN_ALT" config user.name test
 echo alt > "$CLEAN_ALT/alt.txt"
@@ -235,8 +248,14 @@ rm -rf "$R"
 # trimmed the name's own newline would report no drift and sail through.
 NEWLINE_BASE="$(mktemp -d)" || exit 1
 [[ -n "$NEWLINE_BASE" && -d "$NEWLINE_BASE" ]] || exit 1
-mkdir "$NEWLINE_BASE/repo"
-git -C "$NEWLINE_BASE/repo" init -q -b main
+mkdir "$NEWLINE_BASE/repo" || {
+  report_fixture_paths "$NEWLINE_BASE"
+  builtin exit 1
+}
+git -C "$NEWLINE_BASE/repo" init -q -b main || {
+  report_fixture_paths "$NEWLINE_BASE"
+  builtin exit 1
+}
 git -C "$NEWLINE_BASE/repo" config user.email t@t.test
 git -C "$NEWLINE_BASE/repo" config user.name test
 git -C "$NEWLINE_BASE/repo" config core.fileMode false
@@ -244,8 +263,14 @@ echo sibling > "$NEWLINE_BASE/repo/code.txt"
 git -C "$NEWLINE_BASE/repo" add code.txt
 git -C "$NEWLINE_BASE/repo" commit -qm sibling
 R="$NEWLINE_BASE/repo"$'\n'
-mkdir "$R"
-git -C "$R" init -q -b main
+mkdir "$R" || {
+  report_fixture_paths "$NEWLINE_BASE"
+  builtin exit 1
+}
+git -C "$R" init -q -b main || {
+  report_fixture_paths "$NEWLINE_BASE"
+  builtin exit 1
+}
 git -C "$R" config user.email t@t.test
 git -C "$R" config user.name test
 git -C "$R" config core.fileMode false
@@ -315,9 +340,9 @@ EOF
   chmod +x "$LANE_DIR/antigravity-review-gate.sh" "$LANE_DIR/codex-review-gate.sh"
 }
 
-# new_lane_repo <changed path> — a repo on `feature` with a pushable bare origin
-# and one committed change at <changed path>, which is what the lane classifier
-# reads.
+# new_lane_repo <changed path> [extra fixture root] — a repo on `feature` with
+# a pushable bare origin and one committed change for the lane classifier.
+# The optional directory is only for reporting setup failures.
 new_lane_repo() {
   local path="$1"
   make_lane_scripts
@@ -325,15 +350,24 @@ new_lane_repo() {
   [[ -n "$R" && -d "$R" ]] || exit 1
   ORIGIN="$(mktemp -d)" || exit 1
   [[ -n "$ORIGIN" && -d "$ORIGIN" ]] || exit 1
-  git -C "$ORIGIN" init -q --bare -b main
-  git -C "$R" init -q -b main
+  git -C "$ORIGIN" init -q --bare -b main || {
+    report_fixture_paths "$LANE_DIR" "$R" "$ORIGIN" "${@:2}"
+    builtin exit 1
+  }
+  git -C "$R" init -q -b main || {
+    report_fixture_paths "$LANE_DIR" "$R" "$ORIGIN" "${@:2}"
+    builtin exit 1
+  }
   git -C "$R" config user.email t@t.test
   git -C "$R" config user.name test
   git -C "$R" config core.fileMode true
   echo "base line" > "$R/code.txt"
   git -C "$R" add code.txt
   git -C "$R" commit -qm init
-  git -C "$R" remote add origin "$ORIGIN"
+  git -C "$R" remote add origin "$ORIGIN" || {
+    report_fixture_paths "$LANE_DIR" "$R" "$ORIGIN" "${@:2}"
+    builtin exit 1
+  }
   git -C "$R" push -q origin main
   git -C "$R" checkout -qb feature
   mkdir -p "$R/$(dirname "$path")"
@@ -433,23 +467,23 @@ SERVICES_HOME="$(mktemp -d)" || exit 1
 [[ -n "$SERVICES_HOME" && -d "$SERVICES_HOME" ]] || exit 1
 mkdir -p "$SERVICES_HOME/dotfiles"
 printf 'services=claude,antigravity\n' > "$SERVICES_HOME/dotfiles/services"
-new_lane_repo widget.ts
+new_lane_repo widget.ts "$SERVICES_HOME"
 run_lane XDG_CONFIG_HOME="$SERVICES_HOME" FAKE_AGY_RC=3
 want_gates "an unselected Codex makes REVIEW_LANE_FALLBACK=codex behave as block" "$AGY_GATE"
 want_refusal "that refusal says the Codex fallback is unavailable" "Codex fallback is unavailable"
 clean_lane_repo
-new_lane_repo claude/scripts/tool.sh
+new_lane_repo claude/scripts/tool.sh "$SERVICES_HOME"
 run_lane XDG_CONFIG_HOME="$SERVICES_HOME"
 want_gates "a codex-required diff with Codex unselected dispatches no gate" ""
 want_refusal "that refusal names the unselected service" "Codex is not a selected agent service"
 clean_lane_repo
 printf 'services=claude,codex\n' > "$SERVICES_HOME/dotfiles/services"
-new_lane_repo widget.ts
+new_lane_repo widget.ts "$SERVICES_HOME"
 run_lane XDG_CONFIG_HOME="$SERVICES_HOME"
 want_gates "an ordinary diff with Antigravity unselected dispatches no gate" ""
 want_refusal "that refusal names the unselected service" "Antigravity is not a selected agent service"
 clean_lane_repo
-new_lane_repo notes.md
+new_lane_repo notes.md "$SERVICES_HOME"
 run_lane XDG_CONFIG_HOME="$SERVICES_HOME"
 assert "a tier-1 diff still ships with Antigravity unselected" "[ \"\$RC\" -eq 0 ] && grep -qF -- 'Pushed.' <<<\"\$OUT\""
 clean_lane_repo
@@ -774,7 +808,7 @@ clean_lane_repo
 SENTINEL_WT="$(mktemp -d)" || exit 1
 [[ -n "$SENTINEL_WT" && -d "$SENTINEL_WT" ]] || exit 1
 printf 'keep me\n' > "$SENTINEL_WT/keep.txt"
-new_lane_repo notes.md
+new_lane_repo notes.md "$SENTINEL_WT"
 OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
   GATE_CLEAN_WT_ROOT="$SENTINEL_WT" \
   "$LANE_DIR/review-and-push.sh" "$R" --auto-push </dev/null 2>&1)"
