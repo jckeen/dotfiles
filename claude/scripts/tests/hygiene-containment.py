@@ -4,7 +4,6 @@ from itertools import product
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import sys
@@ -26,7 +25,18 @@ def snapshot(root):
 
 class Containment(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="branch pause ")
+        # Exercise literal shell metacharacters and, where supported, raw path bytes.
+        prefix = "branch pause ' [x] $(x) "
+        if sys.platform.startswith("linux"):
+            prefix += os.fsdecode(b"\xff")
+        # HOME is a single PATH entry for fake tools. A separator in
+        # TMPDIR (or its symlink target) would change command lookup.
+        base = Path(tempfile.gettempdir()).resolve()
+        if os.pathsep in str(base):
+            base = Path("/tmp").resolve()
+        self.assertNotIn(os.pathsep, str(base))
+        self.assertNotIn(os.pathsep, str(Path(SHELL).parent))
+        temp = tempfile.TemporaryDirectory(prefix=prefix, dir=base)
         self.addCleanup(temp.cleanup)
         self.home = home = Path(temp.name).resolve()
         self.scan = home / "dev"
@@ -74,12 +84,12 @@ class Containment(unittest.TestCase):
 
     def tool(self, name, body):
         file = self.home / name
-        file.write_text("#!/bin/sh\n" + body + "\n")
+        file.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
         file.chmod(0o700)
 
     def git(self, *args, cwd=None):
         return subprocess.check_output(
-            ["git", *args], cwd=cwd or self.repo, env=self.env, text=True
+            ["git", *args], cwd=cwd or self.repo, env=self.env, text=True, errors="surrogateescape"
         )
 
     def invoke(self, *args, cron=False, **env):
@@ -93,6 +103,7 @@ class Containment(unittest.TestCase):
             env={**self.env, **env},
             capture_output=True,
             text=True,
+            errors="surrogateescape",
             timeout=15,
         )
         self.assertEqual(before, snapshot(self.scan))
@@ -123,6 +134,49 @@ class Containment(unittest.TestCase):
                         self.assertEqual(p.stdout.splitlines().count(record), 2, p.stdout)
                     self.assertNotRegex(p.stdout, "would delete|eligible|deleted |safely dead")
 
+    def test_local_includes_without_global_config(self):
+        self.git("config", "--local", "include.path", "~/optional")
+        for path in (self.home / ".gitconfig", self.home / ".config/git/config"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"invalid global config\n")
+        optional = self.home / "optional"
+        for contents in (None, b"[test]\nvalue = local\n", b"invalid local config\n"):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    optional.write_bytes(contents)
+                result = self.invoke("audit")
+                if contents == b"invalid local config\n":
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("inventory unavailable", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(self.tip, result.stdout)
+
+    def test_log_initialization_stops_timer(self):
+        self.tool("gh-bootstrap.sh", 'touch "$HOME/contact"')
+        self.tool("git-hygiene.sh", 'touch "$HOME/contact"; echo leaked')
+        log = self.log / "cron.log"
+        for failure in ("open", "write", "mkdir"):
+            with self.subTest(failure=failure):
+                if failure == "open":
+                    log.mkdir()
+                elif failure == "write":
+                    if not Path("/dev/full").exists():
+                        continue
+                    log.symlink_to("/dev/full")
+                else:
+                    self.tool("mkdir", "exit 9")
+                try:
+                    result = self.invoke(cron=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertFalse((self.log / "status.json").exists())
+                finally:
+                    if log.is_dir():
+                        log.rmdir()
+                    else:
+                        log.unlink(missing_ok=True)
+
     def test_retired_settings(self):
         for mode in ("audit", "clean", "prune"):
             for flags in ([], ["--dry-run"]):
@@ -137,7 +191,7 @@ class Containment(unittest.TestCase):
         # Redirect only after the shell banner. The first observation fits
         # in Python's usual buffer, so waiting for interpreter exit is too late.
         visits = self.home / "visits"
-        self.tool("git", f'pwd >> {shlex.quote(str(visits))}; echo "{self.tip}\trefs/heads/a"')
+        self.tool("git", f'pwd >> "${{HOME:?}}/visits"; echo "{self.tip}\trefs/heads/a"')
         for sink in ("pipe", "full"):
             if sink == "full" and not Path("/dev/full").exists():
                 continue
@@ -162,7 +216,7 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
                 self.assertNotIn("inventory unavailable", p.stderr)
                 self.assertNotIn("Traceback", p.stderr)
                 self.assertIn("output", p.stderr)
-                self.assertEqual(visits.read_text(), f"{self.scan / 'linked'}\n")
+                self.assertEqual(visits.read_bytes(), os.fsencode(self.scan / "linked") + b"\n")
 
     def test_incomplete_history_and_redirects(self):
         (self.repo / ".git/shallow").write_text(self.tip + "\n")
@@ -272,17 +326,18 @@ if args[0] == os.environ["FAIL_REPORT"]:
                         FAIL_REPORT=failure,
                     )
                     self.assertEqual(p.returncode, int(branch_error), p.stderr)
-                    self.assertIn("deletion paused", log.read_text())
+                    messages = log.read_bytes()
+                    self.assertIn(b"deletion paused", messages)
                     self.assertIn(
-                        "branch inventory failed" if branch_error else self.tip, log.read_text()
+                        b"branch inventory failed" if branch_error else self.tip.encode(), messages
                     )
                     self.assertEqual(recovery.read_text(), "previous recovery")
-                    self.assertIn("sample", (self.log / "status.json").read_text())
+                    self.assertIn(b"sample", (self.log / "status.json").read_bytes())
                     for action, (path, entries) in reports.items():
                         if action == failure:
                             self.assertEqual((self.home / "failed-report").read_text(), run)
                             self.assertEqual(path.read_text(), "previous")
-                            self.assertIn("previous snapshot retained", log.read_text())
+                            self.assertIn(b"previous snapshot retained", messages)
                         else:
                             self.assertEqual(
                                 json.loads(path.read_text()), {"entries": entries, "run": run}

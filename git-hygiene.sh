@@ -94,6 +94,12 @@ env = dict(PATH=os.environ["PATH"], LC_ALL="C", GIT_ALLOW_PROTOCOL="",
            GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
 
 
+# Repository-local includes can use ~/ paths. Keep automatic global and
+# system config disabled, including when HOME is available.
+if "HOME" in os.environ:
+    env["HOME"] = os.environ["HOME"]
+
+
 def observe(repo):
     if not stat.S_ISDIR(repo.lstat().st_mode):
         return

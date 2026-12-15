@@ -33,19 +33,19 @@ LOG_DIR="$HOME/.local/state/hygiene"
 LOG_FILE="$LOG_DIR/cron.log"
 SCRIPT_DIR="${HYGIENE_SCRIPT_DIR:-$DEV_DIR/dotfiles}"
 
-mkdir -p "$LOG_DIR"
+mkdir -p "$LOG_DIR" || exit 1
 
 now_iso() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
 
-# Append all output to the log file
-exec >>"$LOG_FILE" 2>&1
-echo
-echo "═══ hygiene-cron $(now_iso) ═══"
+# Do not start a scan on inherited descriptors or after a failed log write.
+exec >>"$LOG_FILE" 2>&1 || exit 1
+log() { printf '%s\n' "$@" || exit 1; }
+log "" "═══ hygiene-cron $(now_iso) ═══"
 
 # Layer A — daily drift check
-echo "── gh-bootstrap --check --all $DEV_DIR ──"
+log "── gh-bootstrap --check --all $DEV_DIR ──"
 check_output=$("$SCRIPT_DIR/gh-bootstrap.sh" --check --all "$DEV_DIR" 2>&1 || true)
-echo "$check_output"
+log "$check_output"
 
 # Parse output for drifted repos (lines containing "drift:")
 mapfile -t drifted < <(echo "$check_output" | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' | grep -E ' — [0-9]+ drift:' | awk -F' — ' '{print $1}' | sed 's/^[^A-Za-z0-9]*//')
@@ -65,7 +65,7 @@ drift_count=${#drifted[@]}
   echo "  ]"
   echo "}"
 } > "$STATE_FILE"
-echo "wrote $STATE_FILE (drift_count=$drift_count)"
+log "wrote $STATE_FILE (drift_count=$drift_count)"
 
 # Worktree disposition is separate from GitHub settings drift. Inventory is
 # read-only: the timer never releases or removes another session's worktree.
@@ -73,35 +73,35 @@ worktree_helper="$SCRIPT_DIR/claude/scripts/worktree-lifecycle.py"
 if [[ -f "$worktree_helper" ]] && command -v python3 >/dev/null 2>&1; then
   if python3 "$worktree_helper" inventory --root "$DEV_DIR" > "$LOG_DIR/worktrees.json.tmp"; then
     mv "$LOG_DIR/worktrees.json.tmp" "$LOG_DIR/worktrees.json"
-    echo "wrote $LOG_DIR/worktrees.json (worktree disposition inventory)"
+    log "wrote $LOG_DIR/worktrees.json (worktree disposition inventory)"
   else
     rm -f "$LOG_DIR/worktrees.json.tmp"
-    echo "worktree inventory unavailable; previous snapshot retained"
+    log "worktree inventory unavailable; previous snapshot retained"
   fi
 fi
 
 # Layer B — continue independent reporting even if one repository fails.
 inventory_status=0
-echo "── git-hygiene audit (deletion paused) ──"
+log "── git-hygiene audit (deletion paused) ──"
 "$SCRIPT_DIR/git-hygiene.sh" audit "$DEV_DIR" || {
   inventory_status=$?
-  echo "branch inventory failed (exit $inventory_status)"
+  log "branch inventory failed (exit $inventory_status)"
 }
 
 # Layer C — retired-worktree expiry REPORT (never --apply; see header)
 if [[ -f "$worktree_helper" ]] && command -v python3 >/dev/null 2>&1; then
   archive_dir="$LOG_DIR/worktree-archive"
   window="${HYGIENE_EXPIRE_WINDOW:-30d}"
-  echo "── worktree-lifecycle expire --older-than $window (report only) ──"
+  log "── worktree-lifecycle expire --older-than $window (report only) ──"
   if python3 "$worktree_helper" expire --root "$DEV_DIR" --archive-dir "$archive_dir" \
       --older-than "$window" --trust-process-manager > "$LOG_DIR/retired-worktrees.json.tmp"; then
     mv "$LOG_DIR/retired-worktrees.json.tmp" "$LOG_DIR/retired-worktrees.json"
-    echo "wrote $LOG_DIR/retired-worktrees.json (report only; nothing deleted)"
+    log "wrote $LOG_DIR/retired-worktrees.json (report only; nothing deleted)"
   else
     rm -f "$LOG_DIR/retired-worktrees.json.tmp"
-    echo "retired-worktree report unavailable; previous snapshot retained"
+    log "retired-worktree report unavailable; previous snapshot retained"
   fi
 fi
 
-echo "═══ hygiene-cron done ═══"
+log "═══ hygiene-cron done ═══"
 exit "$inventory_status"
