@@ -63,7 +63,7 @@ EOF
 chmod +x "$SHIM_DIR/gh" "$SHIM_DIR/curl"
 export PATH="$SHIM_DIR:$PATH"
 export GH_FAKE_DIR="" CURL_FAKE_DIR="" GH_FAKE_AUTH_EXIT=0
-unset HYGIENE_MIN_AGE_HOURS HYGIENE_REPORT HYGIENE_DELETE HYGIENE_GH_CHECK NTFY_TOPIC NTFY_SERVER
+unset HYGIENE_MIN_AGE_HOURS HYGIENE_REPORT HYGIENE_DELETE HYGIENE_GH_CHECK HYGIENE_EXPIRE_WINDOW NTFY_TOPIC NTFY_SERVER
 
 # outgrep / outgrepE — fixed-string / regex match against the last captured $out.
 outgrep()  { grep -qF -- "$1" <<<"$out"; }
@@ -348,14 +348,17 @@ with tempfile.TemporaryDirectory() as tmp:
     git(root, "clone", "-q", "--template=", first, later)
     git(later, "branch", "x")
     git(later, "branch", "y")
-    tips = git(later, "rev-parse", "refs/heads/x", "refs/heads/y")
+    later_tips = git(later, "rev-parse", "refs/heads/x", "refs/heads/y")
     answers = b"n\nn\n"
     if reason == "remote default unavailable":
         git(root, "init", "-q", "--template=", "--bare", "-b", "main", origin)
     elif reason == "x — git branch -D failed":
         git(root, "clone", "-q", "--template=", "--bare", first, origin)
-        for branch in ("x", "y", "z"):
+        branches = ("x", "y", "z")
+        for branch in branches:
             git(first, "branch", branch)
+        first_refs = tuple(f"refs/heads/{branch}" for branch in branches)
+        first_tips = git(first, "show-ref", "--verify", *first_refs)
         # Force a real Git failure. Supply approval for x even when the prompt
         # reads caller input instead of consuming y from the branch list.
         (first / ".git/refs/heads/x.lock").touch()
@@ -370,7 +373,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result.returncode == 1 and message in result.stderr, (result.returncode, output)
     assert "kept" not in output and "z —" not in output, output
     assert "━━━ scanned" not in output and "┌── later" not in output, output
-    assert not report.exists() and git(later, "rev-parse", "refs/heads/x", "refs/heads/y") == tips
+    assert not report.exists()
+    assert git(later, "rev-parse", "refs/heads/x", "refs/heads/y") == later_tips
+    if reason == "x — git branch -D failed":
+        remaining_tips = git(first, "show-ref", "--verify", *first_refs)
+        assert remaining_tips == first_tips, (first_tips, remaining_tips)
 PY
 }
 for mode in clean prune; do
@@ -379,19 +386,44 @@ for mode in clean prune; do
   assert "prompted $mode stops on deletion failure" 'prompted_stop "$mode" "x — git branch -D failed"'
 done
 
-# Unattended scans must retain this repo and still visit later repos.
-for preview in false true; do
-  build_small_fixture
-  g clone -q "$FIX/origin.git" "$FIX/dev/z-later"
-  g -C "$FIX/dev/z-later" branch later-candidate
-  g -C "$FIX/dev/repo" remote set-url origin "$FIX/unavailable.git"
-  flags=()
-  $preview && flags=(--dry-run)
-  out="$("$HYGIENE" prune "$FIX/dev" --yes "${flags[@]}" 2>&1)"
-  assert "fetch failure (dry=$preview): candidate survives" "has_branch candidate"
-  assert "fetch failure (dry=$preview): warning names failure" "outgrep 'fetch failed'"
-  assert "fetch failure (dry=$preview): later repo inspected" "outgrep z-later && outgrep 'scanned 2 repos'"
-  rm -rf "$FIX"
+# Preview and unattended scans independently skip refresh failures.
+for mode in preview unattended combined; do
+  flags=(--yes)
+  reasons=('fetch failed' 'remote default unavailable')
+  later_action='deleted later-candidate'
+  case "$mode" in
+    preview) flags=(--dry-run); later_action='would delete later-candidate' ;;
+    combined)
+      flags=(--yes --dry-run)
+      later_action='would delete later-candidate'
+      reasons=('fetch failed')
+      ;;
+  esac
+  for reason in "${reasons[@]}"; do
+    build_small_fixture
+    C="$FIX/dev/repo"
+    candidate_tip="$(g -C "$C" rev-parse refs/heads/candidate)"
+    g clone -q "$FIX/origin.git" "$FIX/dev/z-later"
+    g -C "$FIX/dev/z-later" branch later-candidate
+    # A missing origin fails fetch. An empty bare origin allows fetch but has
+    # no advertised default for remote set-head.
+    if [ "$reason" = 'remote default unavailable' ]; then
+      g init -q --bare -b main "$FIX/unavailable.git"
+    fi
+    g -C "$C" remote set-url origin "$FIX/unavailable.git"
+    out="$(env GIT_ALLOW_PROTOCOL=file HYGIENE_MIN_AGE_HOURS=0 \
+      "$HYGIENE" prune "$FIX/dev" "${flags[@]}" </dev/null 2>&1)"
+    result=$?
+    candidate_after="$(g -C "$C" rev-parse --verify -q refs/heads/candidate)"
+    candidate_preserved=false
+    [[ -n "$candidate_tip" && "$candidate_after" == "$candidate_tip" ]] && candidate_preserved=true
+    assert "${flags[*]} ($reason): candidate tip preserved" "$candidate_preserved"
+    assert "${flags[*]} ($reason): warning names skip reason" "outgrep '$reason — skipping repository; branches kept'"
+    assert "${flags[*]} ($reason): no cleanup proposed or performed" "! outgrep 'would delete candidate ' && ! outgrep 'deleted candidate '"
+    assert "${flags[*]} ($reason): later repo inspected" "outgrep '┌── z-later' && outgrep '$later_action'"
+    assert "${flags[*]} ($reason): scan completes successfully" "[ '$result' -eq 0 ] && outgrep 'scanned 2 repos'"
+    rm -rf "$FIX"
+  done
 done
 
 # An empty git cherry output says nothing about unique merge resolutions.
@@ -805,7 +837,19 @@ HOME="$H" HYGIENE_DEV_DIR="$FIX/dev" HYGIENE_SCRIPT_DIR="$H/stub" "$CRON"
 log="$H/.local/state/hygiene/cron.log"
 assert "cron: log written" "[ -s '$log' ]"
 assert "cron: status.json written" "grep -q '\"drift_count\": 0' '$H/.local/state/hygiene/status.json'"
-assert "cron: prune ran with --gh" "grep -q 'git-hygiene prune .* --yes --gh' '$log'"
+cron_prune_logged() {
+  python3 -IB - "$log" "$FIX/dev" <<'PY'
+import os
+from pathlib import Path
+import sys
+
+log, root = sys.argv[1:]
+record = "\n── git-hygiene prune ".encode() + os.fsencode(root) + " --yes --gh ──\n".encode()
+if record not in Path(log).read_bytes():
+    sys.exit(f"prune record absent: {record!r}")
+PY
+}
+assert "cron: prune ran with --gh against the fixture" 'cron_prune_logged'
 assert "cron: merged-ff deleted" "! has_branch merged-ff"
 assert "cron: squash-pr deleted via merged PR" "! has_branch squash-pr"
 assert "cron: unique-work kept" "has_branch unique-work"
@@ -865,17 +909,33 @@ chmod +x "$H/stub/gh-bootstrap.sh"
 ln -s "$(cd -P "$(dirname "$HYGIENE")" && pwd)/git-hygiene.sh" "$H/stub/git-hygiene.sh"
 cat > "$H/stub/claude/scripts/worktree-lifecycle.py" <<'PY'
 import json, os, sys
-with open(os.path.join(os.environ["HOME"], "helper-argv"), "a") as log:
-    log.write(" ".join(sys.argv[1:]) + "\n")
+# Keep each invocation and each argument separately, as filesystem bytes.
+with open(os.path.join(os.environ["HOME"], "helper-argv"), "a", encoding="ascii") as log:
+    log.write(json.dumps([os.fsencode(arg).hex() for arg in sys.argv[1:]]) + "\n")
 print(json.dumps({"retired": 2, "expirable": 1, "oldest_days": 40, "entries": []}))
 PY
 CURL_FAKE_DIR="$(mktemp -d)"
 HOME="$H" HYGIENE_DELETE=0 HYGIENE_DEV_DIR="$FIX/dev" HYGIENE_SCRIPT_DIR="$H/stub" "$CRON"
-argv_log="$H/helper-argv"
-assert "expire: timer runs the expire report" "grep -q '^expire ' '$argv_log'"
-assert "expire: timer never passes --apply" "! grep -q -- '--apply' '$argv_log'"
-assert "expire: report names the archive and window" \
-  "grep -q -- \"--archive-dir $H/.local/state/hygiene/worktree-archive --older-than 30d\" '$argv_log'"
+expiry_calls_match() {
+  python3 -IB - "$H/helper-argv" "$FIX/dev" "$H/.local/state/hygiene/worktree-archive" <<'PY'
+import json
+import os
+import sys
+
+log, root, archive = sys.argv[1:]
+with open(log, encoding="ascii") as records:
+    calls = [[bytes.fromhex(arg) for arg in json.loads(line)] for line in records]
+expected_argv = [
+    ["inventory", "--root", root],
+    ["expire", "--root", root, "--archive-dir", archive, "--older-than", "30d",
+     "--trust-process-manager"],
+]
+expected = [[os.fsencode(arg) for arg in call] for call in expected_argv]
+if calls != expected:
+    sys.exit(f"expected helper argv {expected!r}, got {calls!r}")
+PY
+}
+assert "expire: timer reports the fixture root, archive and window without --apply" 'expiry_calls_match'
 assert "expire: report saved for hygiene-status" \
   "grep -q '\"expirable\": 1' '$H/.local/state/hygiene/retired-worktrees.json'"
 rm -rf "$FIX" "$GH_FAKE_DIR" "$H" "$CURL_FAKE_DIR"
