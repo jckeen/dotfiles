@@ -114,40 +114,83 @@ def grep(flags, regex, data):
     return io.BytesIO(result.stdout)
 
 
+# Read complete byte records, then let the same Bash that matches globs
+# apply its native character classes. Return all parts for reconstruction.
+# Slice matched whitespace once: removing a long suffix by glob is quadratic.
+CONTRACT_FIELDS = r"""
+[[ "$BASH_VERSION" == "$1" ]] || exit 2
+while IFS= LC_ALL=C read -r -d "" line; do
+    keyword="${line%%[[:space:]]*}"
+    rest="${line#"$keyword"}"
+    leading=${rest%%[![:space:]]*}
+    rest=${rest:${#leading}}
+    trailing=
+    if [[ "$rest" == *[[:space:]] ]]; then
+        if [[ "$rest" =~ ^.*[^[:space:]]([[:space:]]+)$ ]]; then
+            trailing=${BASH_REMATCH[1]}
+        else
+            # Malformed multibyte input can force glob matching into byte mode.
+            trailing=${rest##*[![:space:]]}
+        fi
+        rest=${rest:0:${#rest}-${#trailing}}
+    fi
+    printf "%s\0%s\0%s\0%s\n" "$keyword" "$leading" "$rest" "$trailing" || exit 1
+done
+"""
+
+
+def contract_fields(data):
+    if data and not data.endswith(b"\n"):
+        data += b"\n"
+    result = subprocess.run(
+        [SHELL, "-p", "-c", CONTRACT_FIELDS, "contract", VERSION],
+        input=data.replace(b"\n", b"\0"), stdout=subprocess.PIPE,
+    )
+    if result.returncode:
+        raise ValueError(f"Bash {VERSION} contract parsing failed")
+    records = io.BytesIO(result.stdout)
+    for number, raw in enumerate(io.BytesIO(data), 1):
+        fields = records.readline().split(b"\0")
+        if len(fields) != 4 or b"".join(fields) != raw:
+            raise ValueError(f"incomplete contract output at line {number}")
+        keyword, _, rest, _ = fields
+        if keyword.startswith(b"#") or (not keyword and (not rest or rest.startswith(b"#"))):
+            continue
+        yield number, keyword, rest
+    if records.read(1):
+        raise ValueError("unexpected extra contract output")
+
+
 def parse_contract(data):
     tiers, guards = [], []
     failures = 0
-    for number, raw in enumerate(io.BytesIO(data), 1):
-        line = raw.strip()
-        if not line or line.startswith(b"#"):
-            continue
-        keyword, *args = line.split(None, 1)
+    for number, keyword, value in contract_fields(data):
         where = f"{os.fsdecode(CONTRACT)}:{number} — contract — "
         if keyword in TIERS:
-            if args:
-                tiers.append((keyword, args[0]))
+            if value:
+                tiers.append((keyword, value))
             else:
                 failures += error(where + "tier has no path")
             continue
         if keyword != b"BANNED" and not keyword.startswith(b"BANNED:"):
             failures += error(where + "unknown keyword " + os.fsdecode(keyword))
             continue
-        if not args:
+        if not value:
             failures += error(where + "BANNED line has no regex")
             continue
         scope = keyword.partition(b":")[2].split(b",") if b":" in keyword else TIERS[:3]
         if any(name not in TIERS for name in scope):
             failures += error(where + "unknown BANNED scope " + os.fsdecode(keyword))
             continue
-        if len(args[0]) > MAX_GUARD:
+        if len(value) > MAX_GUARD:
             failures += error(where + f"BANNED expression exceeds {MAX_GUARD} bytes")
             continue
         try:
-            grep("-iE", args[0], b"")
+            grep("-iE", value, b"")
         except (OSError, ValueError) as exc:
             failures += error(where + f"invalid BANNED regex or scan-error ({exc})")
             continue
-        guards.append((scope, args[0]))
+        guards.append((scope, value))
     return tiers, guards, failures
 
 
@@ -158,7 +201,7 @@ TIER_MATCH = r"""
 shopt -u nocasematch || exit 1
 count=0
 match=
-while IFS= read -r -d "" pattern; do
+while IFS= LC_ALL=C read -r -d "" pattern; do
     if [[ -z "$match" && "$2" == $pattern ]]; then match=$count; fi
     count=$((count + 1))
 done
