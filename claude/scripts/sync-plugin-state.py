@@ -10,6 +10,10 @@ MAX_BYTES = 1024 * 1024
 DIRECTORY = os.O_DIRECTORY | getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
 
 
+class EvidenceChanged(Exception):
+    """Discard both decisions, including when opening a context failed."""
+
+
 class NotRegular(ValueError):
     pass
 
@@ -18,33 +22,64 @@ def identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def require_same(parent, name, before, follow=False):
+    try:
+        current = os.stat(name, dir_fd=parent, follow_symlinks=follow)
+    except OSError as exc:
+        raise EvidenceChanged from exc
+    if identity(before) != identity(current):
+        raise EvidenceChanged
+
+
 @contextmanager
 def opened(parent, name, directory=False):
-    # Test for the entry itself relative to the same open parent. A broken
-    # symlink is present. Never infer absence from a failed target lookup.
+    # Test the entry relative to its pinned parent. A stable dangling
+    # link is unreadable. Losing an entry we already saw invalidates both.
     try:
-        os.stat(name, dir_fd=parent, follow_symlinks=False)
+        entry = os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError:
         yield None
         try:
             os.stat(name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             return
-        raise ValueError("missing entry appeared") from None
-    before = os.stat(name, dir_fd=parent)
+        raise EvidenceChanged from None
+
+    before = entry
+    if stat.S_ISLNK(entry.st_mode):
+        try:
+            before = os.stat(name, dir_fd=parent)
+        except OSError:
+            require_same(parent, name, entry)
+            raise
+
+    def verify_name():
+        require_same(parent, name, entry)
+        if before is not entry:
+            require_same(parent, name, before, follow=True)
+
     if not directory and not stat.S_ISREG(before.st_mode):
         raise NotRegular
     flags = DIRECTORY if directory else os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY
-    fd = os.open(name, flags, dir_fd=parent)
+    try:
+        fd = os.open(name, flags, dir_fd=parent)
+    except OSError:
+        verify_name()
+        raise
     try:
         if identity(before) != identity(os.fstat(fd)):
-            raise ValueError("entry changed before open")
+            raise EvidenceChanged
         yield fd
-        after = os.stat(name, dir_fd=parent)
-        if identity(before) != identity(os.fstat(fd)) or identity(before) != identity(after):
-            raise ValueError("entry changed during read")
+        verify_name()
+        if identity(before) != identity(os.fstat(fd)):
+            raise EvidenceChanged
+    except OSError as exc:
+        raise EvidenceChanged from exc
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError as exc:
+            raise EvidenceChanged from exc
 
 
 def invalid_constant(value):
@@ -63,7 +98,7 @@ def read_map(evidence, parent, name, key):
     with open(fd, "rb", buffering=0, closefd=False) as source:
         data = source.read(size + 1)
         if data is None or len(data) != size or source.read(1) != b"":
-            raise ValueError("incomplete read")
+            raise EvidenceChanged
     doc = json.loads(data.decode("utf-8"), parse_constant=invalid_constant)
     if not isinstance(doc, dict):
         raise ValueError("invalid document")
@@ -119,10 +154,10 @@ def main():
                 registry = flags(evidence, profile, names[:count], True)
                 settings = flags(evidence, profile, names[count:], False)
             if not os.path.samestat(os.fstat(home), os.stat(os.environ["HOME"])):
-                raise ValueError("home changed during read")
+                raise EvidenceChanged
         finally:
             os.close(home)
-    except (OSError, ValueError):
+    except (EvidenceChanged, OSError, ValueError):
         registry = "U" if count else "K"
         settings = "U" if selected else "K"
     print(f"{registry}:{settings}:end")

@@ -99,15 +99,28 @@ esac
 
 # An active entry always wins over a removal, even if deselected.
 pending=()
-if (( ${#removed[@]} )); then
-  # Repeat declarations request one uninstall, in first-seen order.
-  unique="$(printf '%s\n' "${removed[@]}" | LC_ALL=C awk '!seen["id:" $0]++')"
-  while IFS= read -r p; do
-    [[ $'\n'"$active_all" == *$'\n'"$p"$'\n'* ]] || pending+=("$p")
-  done <<<"$unique"
-fi
-if ! selected="$(printf '%s' "$active_all" | services_filter_plugins "$selected_services")" ||
-   ! per_project="$(printf '%s' "$manifest_text" | manifest_per_project_plugins | services_filter_plugins "$selected_services")"; then
+seen=$'\n'"$active_all"
+for p in "${removed[@]}"; do
+  [[ "$seen" == *$'\n'"$p"$'\n'* ]] && continue
+  pending+=("$p")
+  seen+="$p"$'\n'
+done
+
+# Both filters must consume the last record. Pick a marker outside the
+# manifest and strip it before accepting any IDs for the CLI.
+marker=__scope_end__
+while [[ "$active_all" == *"$marker"* ]]; do marker+="$marker"; done
+checked_selection() {
+  local output
+  output="$(services_filter_plugins "$selected_services" && printf .)" || return 1
+  [[ $'\n'"$output" == *$'\n'"$marker"$'\n.' ]] || return 1
+  output=${output%"$marker"$'\n.'}
+  [[ "$output" != *"$marker"* ]] || return 1
+  printf '%s' "$output"
+}
+if ! selected="$(printf '%s%s\n' "$active_all" "$marker" | checked_selection)" ||
+   ! per_project="$(printf '%s# [per-project]\n%s\n' "$manifest_text" "$marker" |
+       manifest_per_project_plugins | checked_selection)"; then
   echo "✘ Cannot determine plugin scopes" >&2
   for p in "${pending[@]}"; do
     echo "✘ $p is marked removed but was not checked" >&2
@@ -129,12 +142,12 @@ done <<<"$per_project"
 # An empty request has exactly one answer. Repeated IDs must get the
 # same decision without changing their order or count in the manifest.
 valid_flags() {
-  local flags="$1"
+  local flags="$1" confirmed
   shift
   if (( $# == 0 )); then [ "$flags" = K ]; return; fi
   case "$flags" in F|U) return 0 ;; esac
   (( ${#flags} == $# + 1 )) || return 1
-  printf '%s\n' "$flags" "$@" | LC_ALL=C awk '
+  confirmed="$(printf '%s\n' "$flags" "$@" | LC_ALL=C awk '
     NR == 1 { bits = $0; next }
     {
       id = "id:" $0
@@ -142,8 +155,8 @@ valid_flags() {
       if (id in seen && seen[id] != bit) exit 1
       seen[id] = bit
     }
-    END { if (NR != length(bits)) exit 1 }
-  '
+    END { if (NR != length(bits)) exit 1; print "complete" }
+  ')" && [ "$confirmed" = complete ]
 }
 
 # Bash drops NULs and strips trailing newlines in command substitution.

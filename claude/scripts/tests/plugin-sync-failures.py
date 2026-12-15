@@ -229,6 +229,70 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         self.python.write_text(f'#!/bin/sh\nshift\nexec "{sys.executable}" -IBS launch.py "$@"\n')
         self.python.chmod(0o700)
 
+    def test_change_before_open_invalidates_both_inputs(self):
+        for path in (self.registry, self.settings):
+            for action in ("write_bytes(b'')", "unlink()"):
+                with self.subTest(file=path.name, action=action):
+                    target = self.root / ("linked-" + path.name)
+                    path.unlink()
+                    path.symlink_to(target)
+                    target.write_text('{"plugins":{"first@m":[{}]}}')
+                    self.on_open(path.name, f"Path({target.name!r}).{action}")
+                    self.check("old@m", "other@m", "settings.json")
+                    self.assertFalse(target.exists() and target.stat().st_size > 0)
+            path.unlink()
+            path.write_text('{"plugins":{}}')
+
+    def test_scope_marker_never_reaches_cli(self):
+        self.manifest.write_text("# [per-project]\n__scope_end__@market")
+        self.check(
+            calls=[
+                "plugin install __scope_end__@market",
+                "plugin disable --scope user __scope_end__@market",
+            ],
+            success=True,
+        )
+
+    @unittest.skipIf(os.geteuid() == 0, "root can bypass file permissions")
+    def test_stable_registry_denial_preserves_settings_check(self):
+        self.settings.write_text('{"enabledPlugins":{"first@m":true}}')
+        self.registry.chmod(0)
+        self.check(
+            "old@m",
+            "other@m",
+            calls=[
+                "plugin disable --scope user first@m",
+                "plugin install first@m",
+                "plugin disable --scope user first@m",
+                "plugin install second@m",
+                "plugin disable --scope user second@m",
+            ],
+        )
+
+    def test_scope_failure_reports_every_pending_removal(self):
+        self.manifest.write_text(REMOVALS + REMOVALS + PROJECT)
+        awk = self.tools / "awk"
+        awk.unlink()
+        for command in (None, "exit 8", "exit 0", "echo first@m"):
+            with self.subTest(command=command):
+                if command:
+                    awk.write_text("#!/bin/sh\n" + command + "\n")
+                    awk.chmod(0o700)
+                self.check("old@m", "other@m")
+
+    def test_silent_flag_validator(self):
+        awk = self.tools / "awk"
+        real = awk.resolve()
+        awk.unlink()
+        self.manifest.write_text(PROJECT)
+        awk.write_text(f"""#!/bin/sh
+if [ -e "$HOME/started" ]; then cat >/dev/null; exit 0; fi
+: > "$HOME/started"
+exec "{real}" "$@"
+""")
+        awk.chmod(0o700)
+        self.check("settings.json")
+
     def test_registry_changes_while_settings_open(self):
         self.on_open(
             "settings.json", 'Path(".claude/plugins/installed_plugins.json").write_bytes(b"")'
