@@ -10,8 +10,8 @@
 #
 # Flags:
 #   --yes       don't prompt before deleting a branch
-#   --dry-run   print "would delete" lines; write nothing — no branch deletion,
-#               no `fetch --prune`, no `remote set-head` (see Notes)
+#   --dry-run   preview deletions without changing scanned repositories
+#               and refresh remote evidence in a temporary clone (see Notes)
 #   --gh        prune only: also delete a squash-merged branch when GitHub
 #               confirms a MERGED PR into the default branch whose head ref is
 #               the branch AND whose head SHA is the local tip (or a
