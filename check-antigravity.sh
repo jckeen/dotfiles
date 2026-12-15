@@ -332,9 +332,14 @@ else
     if [[ "$target" == "$DOTFILES_DIR"* ]] && [ ! -e "$link" ]; then
       label="${link#"$AGY_DST"/}"
       if [ "$FIX" -eq 1 ]; then
-        rm "$link"
-        green "CLEANED  $label (removed orphaned link -> $target)"
-        FIXED=$((FIXED + 1))
+        # A dangling symlink already fails -e, so check the link itself too.
+        if rm "$link" && [ ! -L "$link" ] && [ ! -e "$link" ]; then
+          green "CLEANED  $label (removed orphaned link -> $target)"
+          FIXED=$((FIXED + 1))
+        else
+          red "FAILED  could not confirm removal of $label"
+          ERRORS=$((ERRORS + 1))
+        fi
       else
         red "ORPHAN  $label -> $target (source removed from dotfiles)"
         ERRORS=$((ERRORS + 1))

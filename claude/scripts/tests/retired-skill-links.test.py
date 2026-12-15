@@ -270,6 +270,64 @@ class DocumentRetirementTests(unittest.TestCase):
             self.assertEqual(list(destination.parent.glob(".retired-skill-*")), [])
 
 
+class AntigravityCleanupTests(unittest.TestCase):
+    def test_fix_reports_command_and_filesystem_outcomes(self):
+        cases = {
+            "writable": None,
+            "denied": "exit 1",
+            "no-op": "exit 0",
+            "replaced": '/bin/rm "$@" && : > "$1"',
+            "removed but failed": '/bin/rm "$@"; exit 1',
+            "mixed": 'case "$1" in */fable-mode) exit 1 ;; *) exec /bin/rm "$@" ;; esac',
+        }
+        for case, command in cases.items():
+            with self.subTest(case=case), fixture("antigravity") as (repo, home, run):
+                dest, source = LINKS["antigravity"][0]
+                if case == "mixed":
+                    link_to(home / ".gemini/config/other", repo / "other")
+                expected = snapshot(home)
+                # Keep the executable directory off TMPDIR paths that may contain a colon.
+                with tempfile.TemporaryDirectory(dir="/tmp") as tools:
+                    if command:
+                        fake = Path(tools) / "rm"
+                        fake.write_text(f"#!/bin/sh\n{command}\n")
+                        fake.chmod(0o755)
+                    path = f"{tools}:{os.environ['PATH']}"
+                    with patch.dict(os.environ, {"PATH": path}, clear=True):
+                        result = run("--fix", "--strict")
+
+                records = []
+                if case in ("writable", "removed but failed"):
+                    del expected[dest]
+                if case == "replaced":
+                    expected[dest] = ("file", b"")
+                if case == "mixed":
+                    del expected[".gemini/config/other"]
+                    records.append(f"[OK] CLEANED  other (removed orphaned link -> {repo}/other)")
+                if case == "writable":
+                    records.extend(
+                        [
+                            f"[OK] CLEANED  skills/fable-mode (removed orphaned link -> {repo / source})",
+                            "[OK] Cleaned up 1 item(s).",
+                        ]
+                    )
+                else:
+                    records.extend(
+                        [
+                            "[ERR] FAILED  could not confirm removal of skills/fable-mode",
+                            "[ERR] 1 error(s) found.",
+                        ]
+                    )
+                self.assertEqual(result.returncode, 0 if case == "writable" else 1, result.stdout)
+                self.assertEqual(snapshot(home), expected)
+                actual = [
+                    line
+                    for line in result.stdout.split("\n")
+                    if line.startswith(("[ERR]", "[OK] CLEANED", "[OK] Cleaned up"))
+                ]
+                self.assertCountEqual(actual, records)
+
+
 class RetirementTests(unittest.TestCase):
     def test_install_executable_policy_does_not_dirty_helper(self):
         with fixture("claude") as (repo, _, _):
