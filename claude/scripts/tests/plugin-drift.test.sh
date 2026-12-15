@@ -1405,6 +1405,7 @@ setup_plugin_case() (
     case "$*" in
       'plugin marketplace list')
         [[ "$scenario" != marketplace ]] || return 9
+        [[ "$scenario" != missing ]] || return 0
         printf '  ❯ test\n' ;;
       'plugin list')
         case "$scenario" in
@@ -1414,7 +1415,7 @@ setup_plugin_case() (
           *)
             listing global@test user project@test user
             if [[ "$scenario" == long ]]; then
-              awk 'BEGIN {for (i=0; i<400; i++) printf "  ❯ extra-%d@%0200d\n    Scope: user\n", i, 0}'
+              awk 'BEGIN {for (i=0; i<400; i++) printf "  ❯ extra-%d-%0200d@test\n    Scope: user\n", i, 0}'
             fi
             ;;
         esac
@@ -1432,13 +1433,19 @@ setup_plugin_case() (
         ;;
     esac
   }
-  if [[ "$scenario" == filter ]]; then
+  register_claude_marketplace() { operations+="|register $1"; }
+  if [[ "$scenario" == lookup ]]; then
+    grep() {
+      if [[ "$1" == -E ]]; then return 2; fi
+      command grep "$@"
+    }
+  elif [[ "$scenario" == filter ]]; then
     user_scoped_plugins() { cat >/dev/null; printf 'other@test\n'; return 8; }
   elif [[ "$scenario" == manifest ]]; then
     manifest_per_project_plugins() { return 7; }
   elif [[ "$scenario" == long ]]; then
     # Long, already-installed IDs keep the number of actual installs small.
-    awk 'BEGIN {for (i=0; i<400; i++) printf "extra-%d@%0200d\n", i, 0}' >> "$manifest" || return 1
+    awk 'BEGIN {for (i=0; i<400; i++) printf "extra-%d-%0200d@test\n", i, 0}' >> "$manifest" || return 1
   fi
   configure_claude_plugins "$manifest" > "$FAKE_BIN/phase-output" 2>&1 || status=$?
   [[ "$status" == 0 ]] || return 1
@@ -1447,6 +1454,8 @@ setup_plugin_case() (
     empty)
       [[ "$operations" == "|plugin install global@test|plugin install project@test|plugin disable --scope user project@test$fresh_ops" &&
          "$global:$project:$fresh" == true:false:false ]] ;;
+    missing)
+      [[ "$operations" == "|register test$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
     installed|long)
       [[ "$operations" == "$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
     *)
@@ -1454,7 +1463,7 @@ setup_plugin_case() (
         grep -Fq 'Skipping plugin changes' "$FAKE_BIN/phase-output" ;;
   esac
 )
-for inventory_case in failed partial filter manifest marketplace empty installed long; do
+for inventory_case in failed partial filter manifest marketplace lookup missing empty installed long; do
   assert "setup preserves plugin choices ($inventory_case)" 'setup_plugin_case "$inventory_case"'
 done
 

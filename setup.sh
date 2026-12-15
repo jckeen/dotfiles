@@ -1568,6 +1568,39 @@ if service_selected claude && [ -f "$PLUGIN_LIST" ] && command -v claude &>/dev/
   echo ""
   echo "--- Installing Claude Code plugins ---"
 
+  register_claude_marketplace() {
+    local mp="$1"
+    case "$mp" in
+      claude-plugins-official)
+        run claude plugin marketplace add github:anthropics/claude-plugins-official \
+          && echo "  -> Registered marketplace: $mp" \
+          || echo "  -> Failed to register marketplace: $mp (continuing)"
+        ;;
+      anthropic-agent-skills)
+        run claude plugin marketplace add github:anthropics/skills \
+          && echo "  -> Registered marketplace: $mp" \
+          || echo "  -> Failed to register marketplace: $mp (continuing)"
+        ;;
+      openai-codex)
+        run claude plugin marketplace add github:openai/codex-plugin-cc \
+          && echo "  -> Registered marketplace: $mp" \
+          || echo "  -> Failed to register marketplace: $mp (continuing)"
+        ;;
+      anthropic-plugin-directory)
+        # Built into Claude Code ("Built in (Anthropic Directory)" in
+        # `marketplace list`): there is nothing to register.
+        echo "  -> Marketplace $mp is built into Claude Code (no registration needed)"
+        ;;
+      soundcheck)
+        run claude plugin marketplace add github:thejefflarson/soundcheck \
+          && echo "  -> Registered marketplace: $mp" \
+          || echo "  -> Failed to register marketplace: $mp (continuing)"
+        ;;
+      *)
+        echo "  -> Unknown marketplace $mp — add registration logic to setup.sh or register manually"
+        ;;
+    esac
+  }
   configure_claude_plugins "$PLUGIN_LIST"
 fi
 
