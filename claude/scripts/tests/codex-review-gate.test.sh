@@ -3022,14 +3022,20 @@ checker = sys.argv[2]
 def git(name, *args):
     return subprocess.check_output(["git", "-C", root / name, *args]).removesuffix(b"\n")
 
-def store(name):
+def store_path(name):
     raw = git(name, "rev-parse", "--path-format=absolute", "--git-path", "review-receipts")
     path = Path(os.fsdecode(raw))
     assert path.name == "review-receipts" and root in path.parents
-    assert path.resolve() == path
+    assert path.parent.resolve(strict=True) == path.parent
+    return path
+
+def store(name):
+    path = store_path(name)
+    assert path.resolve(strict=True) == path and path.is_dir(), path
     return path
 
 def check(name, expected="approved"):
+    path = store(name)
     head = git(name, "rev-parse", "--verify", "HEAD")
     assert head
     result = subprocess.run(
@@ -3039,7 +3045,6 @@ def check(name, expected="approved"):
     if expected == "approved":
         assert result.returncode == 0, result.stderr
     else:
-        path = store(name)
         assert not os.path.lexists(path / "antigravity.json")
         if expected == "missing":
             assert not os.path.lexists(path / "codex.json")
@@ -3060,10 +3065,12 @@ def copy_receipt(source, target, filename="codex.json"):
     with dst.open("xb") as out:
         out.write(src.read_bytes())
 
-for name in ("mp-one", "mp-two", "primary", "wt-approve"):
+# The checker provisions missing directories. Validate all workers first.
+workers = ("mp-one", "mp-two", "primary", "wt-approve", "wt-block")
+assert len({store(name) for name in workers}) == len(workers)
+for name in workers[:-1]:
     check(name)
 check("wt-block", "missing")
-assert len({store(name) for name in ("primary", "wt-approve", "wt-block")}) == 3
 copy_receipt("mp-one", "wt-approve")
 check("wt-approve", "foreign")
 copy_receipt("primary", "wt-block")
@@ -3073,7 +3080,7 @@ check("primary")
 # At the same HEAD only repository and Git directory distinguish the pair.
 shutil.copytree(root / "mp-one", root / "mp-one-copy", symlinks=True)
 git("primary", "worktree", "add", "-q", "--detach", root / "wt-twin", "primary")
-store("wt-twin").mkdir(mode=0o700)
+store_path("wt-twin").mkdir(mode=0o700)
 copy_receipt("primary", "wt-twin")
 copy_receipt("primary", "wt-twin", "codex.attempt.json")
 for name in ("mp-one-copy", "wt-twin"):
