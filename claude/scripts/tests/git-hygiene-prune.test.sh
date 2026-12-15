@@ -379,19 +379,43 @@ for mode in clean prune; do
   assert "prompted $mode stops on deletion failure" 'prompted_stop "$mode" "x — git branch -D failed"'
 done
 
-# Unattended scans must retain this repo and still visit later repos.
-for preview in false true; do
-  build_small_fixture
-  g clone -q "$FIX/origin.git" "$FIX/dev/z-later"
-  g -C "$FIX/dev/z-later" branch later-candidate
-  g -C "$FIX/dev/repo" remote set-url origin "$FIX/unavailable.git"
-  flags=()
-  $preview && flags=(--dry-run)
-  out="$("$HYGIENE" prune "$FIX/dev" --yes "${flags[@]}" 2>&1)"
-  assert "fetch failure (dry=$preview): candidate survives" "has_branch candidate"
-  assert "fetch failure (dry=$preview): warning names failure" "outgrep 'fetch failed'"
-  assert "fetch failure (dry=$preview): later repo inspected" "outgrep z-later && outgrep 'scanned 2 repos'"
-  rm -rf "$FIX"
+# Preview and unattended scans independently skip refresh failures.
+for mode in preview unattended combined; do
+  flags=(--yes)
+  reasons=('fetch failed' 'remote default unavailable')
+  later_action='deleted later-candidate'
+  case "$mode" in
+    preview) flags=(--dry-run); later_action='would delete later-candidate' ;;
+    combined)
+      flags=(--yes --dry-run)
+      later_action='would delete later-candidate'
+      reasons=('fetch failed')
+      ;;
+  esac
+  for reason in "${reasons[@]}"; do
+    build_small_fixture
+    C="$FIX/dev/repo"
+    candidate_tip="$(g -C "$C" rev-parse refs/heads/candidate)"
+    g clone -q "$FIX/origin.git" "$FIX/dev/z-later"
+    g -C "$FIX/dev/z-later" branch later-candidate
+    # A missing origin fails fetch. An empty bare origin allows fetch but has
+    # no advertised default for remote set-head.
+    if [ "$reason" = 'remote default unavailable' ]; then
+      g init -q --bare -b main "$FIX/unavailable.git"
+    fi
+    g -C "$C" remote set-url origin "$FIX/unavailable.git"
+    out="$(env GIT_ALLOW_PROTOCOL=file HYGIENE_MIN_AGE_HOURS=0 \
+      "$HYGIENE" prune "$FIX/dev" "${flags[@]}" </dev/null 2>&1)"
+    result=$?
+    candidate_after="$(g -C "$C" rev-parse --verify -q refs/heads/candidate)"
+    candidate_preserved=false
+    [[ -n "$candidate_tip" && "$candidate_after" == "$candidate_tip" ]] && candidate_preserved=true
+    assert "${flags[*]} ($reason): candidate tip preserved" "$candidate_preserved"
+    assert "${flags[*]} ($reason): warning names skip reason" "outgrep '$reason — skipping repository; branches kept'"
+    assert "${flags[*]} ($reason): later repo inspected" "outgrep '┌── z-later' && outgrep '$later_action'"
+    assert "${flags[*]} ($reason): scan completes successfully" "[ '$result' -eq 0 ] && outgrep 'scanned 2 repos'"
+    rm -rf "$FIX"
+  done
 done
 
 # An empty git cherry output says nothing about unique merge resolutions.
