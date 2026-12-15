@@ -405,6 +405,11 @@ assert "a skills-dir mod is named by its manifest name" 'outline "  • skillmod
 assert "a plugin without \"modules\" is not named" '! outgrep "plain@mkt"'
 # The unverifiable section, for assertions an install-drift line could fake.
 unverifiable_section() { sed -n "/Plugin mods (unverifiable)/,/^\$/p" <<<"$out"; }
+# Start at the confirmed count because the rescan preamble also says "Plugin mods:".
+confirmed_mod() {
+  sed -n '/^⚠️  Plugin mods: [0-9][0-9]* installed plugin(s) ship a mod /,/^$/p' <<<"$out" |
+    grep -qxF -- "  • $1"
+}
 assert "an installed plugin's malformed hooks.json is unverifiable" \
   'grep -qxF "  • broken@mkt" <<<"$(unverifiable_section)"'
 assert "a cached hooks.json over the size cap is unverifiable, not dropped" \
@@ -753,11 +758,17 @@ printf '%s\n' '{"hooks":{}}' > "$PH/.claude/plugins/cache/mkt/turncoat/1.0.0/hoo
   || die "write turncoat"
 hook_event UserPromptSubmit
 assert "rescan: a plain plugin is not reported" '[ -z "$out" ]'
+printf '%s\n' '{"modules":' > "$PH/.claude/plugins/cache/mkt/turncoat/1.0.0/hooks/hooks.json" \
+  || die "write malformed turncoat hooks"
+hook_event UserPromptSubmit
+assert "rescan: malformed hooks are unverifiable and do not confirm a mod" \
+  '[ "$rc" -eq 0 ] && ! confirmed_mod turncoat@mkt &&
+   unverifiable_section | grep -qxF "  • turncoat@mkt"'
 printf '%s\n' '{"modules":["./register.js"],"hooks":{}}' \
   > "$PH/.claude/plugins/cache/mkt/turncoat/1.0.0/hooks/hooks.json" || die "rewrite turncoat"
 hook_event UserPromptSubmit
 assert "rescan: a hooks.json edited in place to add a mod is named" \
-  'outline "  • turncoat@mkt"'
+  '[ "$rc" -eq 0 ] && confirmed_mod turncoat@mkt'
 # Another session keeps its own state: s2 never ran SessionStart, so its
 # first prompt is a full rescan that reports everything (rule 2).
 hook_event UserPromptSubmit s2

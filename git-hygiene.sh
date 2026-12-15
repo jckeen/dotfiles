@@ -10,8 +10,8 @@
 #
 # Flags:
 #   --yes       don't prompt before deleting a branch
-#   --dry-run   print "would delete" lines; write nothing — no branch deletion,
-#               no `fetch --prune`, no `remote set-head` (see Notes)
+#   --dry-run   preview deletions without changing scanned repositories
+#               and refresh remote evidence in a temporary clone (see Notes)
 #   --gh        prune only: also delete a squash-merged branch when GitHub
 #               confirms a MERGED PR into the default branch whose head ref is
 #               the branch AND whose head SHA is the local tip (or a
@@ -44,6 +44,11 @@
 #                           deletion (the timer turns this into a summary)
 #
 # Notes:
+#   - Prompted clean and prune stop with a nonzero exit on the first failed
+#     origin fetch or remote default lookup (git remote set-head). Later
+#     repositories are untouched. Earlier deletions, report entries and
+#     partial fetch updates remain. With --yes or --dry-run, either failure
+#     skips the affected repository and scanning continues.
 #   - Every deletion prints the full SHA and a recovery command; the SHA also
 #     lives in `git reflog` for ~90 days.
 #   - --dry-run leaves scanned repositories unchanged. Remote evidence is
@@ -76,8 +81,14 @@ Usage: $(basename "$0") [audit|clean|prune] [DIR] [--yes] [--dry-run] [--gh]
           All modes require HYGIENE_MIN_AGE_HOURS (24) without activity and preserve
           dirty repositories and default/current/worktree branches.
   --yes      no prompt
-  --dry-run  write nothing: no deletions, no fetch --prune, no remote set-head
+  --dry-run  preview cleanup using a temporary clone for remote refreshes
   --gh       prune only: also delete when a PR into the default branch merged with this tip
+
+Prompted clean and prune stop with a nonzero exit if fetching origin or
+looking up its default branch (git remote set-head) fails. Later repositories
+are untouched. Earlier deletions, report entries and partial fetch updates
+remain. With --yes or --dry-run, either failure skips that repository and
+the scan continues.
 EOF
 }
 
