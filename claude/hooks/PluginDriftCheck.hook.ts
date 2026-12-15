@@ -337,7 +337,8 @@ function readManifest(): Manifest {
       section = marker[1].toLowerCase() === 'global' ? 'global' : 'perProject';
       continue;
     }
-    const line = raw.replace(/#.*$/, '').trim();
+    // Take the text before the comment, even when the line ends in CRLF.
+    const line = raw.split('#', 1)[0].trim();
     if (line.length > 0) manifest[section].push(line);
   }
   return manifest;
@@ -829,8 +830,10 @@ function driftWarning(manifest: Manifest): string {
     const list = bullets(undeclared);
     warning +=
       `⚠️  Plugin drift (reverse): ${undeclared.length} installed plugin(s) missing from ` +
-      `the manifest — a fresh-clone setup would drop them:\n${list}\n\n` +
-      `Add them to ${shown(MANIFEST)} (or uninstall them) to resolve.\n`;
+      `the manifest — a fresh-clone setup would drop them:\n${list}\n\n`;
+    warning += verbatim(MANIFEST)
+      ? `Add them to ${MANIFEST} (or uninstall them) to resolve.\n`
+      : `Confirm the original manifest path before making changes. The displayed path is ${shown(MANIFEST)} (sanitized).\n`;
   }
 
   const enabled = readGloballyEnabled();

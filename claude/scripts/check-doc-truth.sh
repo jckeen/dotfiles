@@ -11,6 +11,8 @@
 #   BANNED[:TIER[,TIER]]                <grep -Ei regex>
 #     (unscoped BANNED applies to LIVING,GENERATED,SOURCE)
 #   # comments and blank lines ignored
+# Markdown link scans and BANNED regexes use the C locale. BANNED matches
+# bytes with ASCII case folding. Tier globs use the caller's locale.
 #
 # Usage: check-doc-truth.sh [contract-path]     (default: .doc-contract)
 # Exit: 0 clean, 1 on any violation or malformed contract.
@@ -73,7 +75,7 @@ while IFS= read -r raw || [[ -n "$raw" ]]; do
         fail "$CONTRACT:$lineno — contract — BANNED line has no regex"
         continue
       fi
-      printf '' | grep -qE -- "$rest" 2>/dev/null
+      printf '' | LC_ALL=C grep -qiE -- "$rest" 2>/dev/null
       if [[ "$?" -ge 2 ]]; then
         fail "$CONTRACT:$lineno — contract — BANNED regex is invalid: /$rest/"
         continue
@@ -194,14 +196,9 @@ check_link_target() { # file lineno raw-target dir
     || fail "$f:$ln — dead-ref — link target '$target' not found"
 }
 
-for i in "${!FILES[@]}"; do
-  t="${TIERS[$i]}"
-  [[ "$t" == LIVING || "$t" == GENERATED ]] || continue
-  f="${FILES[$i]}"
-  base="$(basename "$f")"
-  [[ "$base" == CHANGELOG* ]] && continue
-  [[ "$f" == changelog.d/* ]] && continue # fragments of CHANGELOG.md (#626)
-  dir="$(dirname "$f")"
+check_document_links() {
+  local f="$1" dir="$2" stripped m ln rest target
+  local -x LC_ALL=C || return 1
   stripped="$(strip_code < "$f")"
   while IFS= read -r m; do
     ln="${m%%:*}"
@@ -217,6 +214,17 @@ for i in "${!FILES[@]}"; do
     target="${target#"${target%%[![:space:]]*}"}"
     check_link_target "$f" "$ln" "$target" "$dir"
   done < <(grep -onE '^[[:space:]]{0,3}\[[^]^][^]]*\]:[[:space:]]*(<[^>]*>|[^[:space:]]+)' <<<"$stripped" || true)
+}
+
+for i in "${!FILES[@]}"; do
+  t="${TIERS[$i]}"
+  [[ "$t" == LIVING || "$t" == GENERATED ]] || continue
+  f="${FILES[$i]}"
+  base="$(basename "$f")"
+  [[ "$base" == CHANGELOG* ]] && continue
+  [[ "$f" == changelog.d/* ]] && continue # fragments of CHANGELOG.md (#626)
+  dir="$(dirname "$f")"
+  check_document_links "$f" "$dir" || exit 1
 done
 
 # ── Rule 5: BANNED patterns absent from their scoped tiers ─────────
@@ -227,10 +235,10 @@ for b in "${!BANNED_RES[@]}"; do
     [[ "${TIERS[$i]}" == HISTORICAL ]] && continue # always exempt per ADR
     [[ "$scope" == *",${TIERS[$i]},"* ]] || continue
     f="${FILES[$i]}"
-    while IFS=: read -r ln _; do
+    while LC_ALL=C IFS=: read -r ln _; do
       [[ -n "$ln" ]] || continue
       fail "$f:$ln — banned — matches /$re/ (scope: ${BANNED_SCOPES[$b]})"
-    done < <(grep -inE -- "$re" "$f" || true)
+    done < <(LC_ALL=C grep -inE -- "$re" "$f" || true)
   done
 done
 
