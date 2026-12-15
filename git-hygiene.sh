@@ -8,8 +8,12 @@ ROOT=""
 DRY_RUN=false
 GH_CHECK=false
 
+# EX_IOERR distinguishes a failed report from an unavailable repository.
+trap '' PIPE
+message() { printf '%s\n' "$1" || exit 74; }
+
 usage() {
-  cat <<'EOF'
+  cat <<'EOF' || exit 74
 Usage: git-hygiene [audit|clean|prune] [DIR] [--yes] [--dry-run] [--gh]
   audit       report local branch refs and observed object IDs (default)
   clean/prune deletion paused until exclusive access can be established
@@ -27,16 +31,16 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     audit|clean|prune)
-      [[ -n "$MODE" ]] && { echo "error: mode already set to '$MODE': $1" >&2; usage >&2; exit 1; }
+      [[ -n "$MODE" ]] && { message "error: mode already set to '$MODE': $1" >&2; usage >&2; exit 1; }
       MODE="$1" ;;
     --yes)       : ;;
     --dry-run)   DRY_RUN=true ;;
     --gh)        GH_CHECK=true ;;
     -h|--help)   usage; exit 0 ;;
-    -*)          echo "unknown flag: $1" >&2; usage >&2; exit 1 ;;
+    -*)          message "unknown flag: $1" >&2; usage >&2; exit 1 ;;
     *)
-      [[ -n "$ROOT" ]] && { echo "error: DIR already set to '$ROOT': $1" >&2; usage >&2; exit 1; }
-      [[ -n "$1" ]] || { echo "error: empty DIR" >&2; exit 1; }
+      [[ -n "$ROOT" ]] && { message "error: DIR already set to '$ROOT': $1" >&2; usage >&2; exit 1; }
+      [[ -n "$1" ]] || { message "error: empty DIR" >&2; exit 1; }
       ROOT="$1" ;;
   esac
   shift
@@ -57,7 +61,7 @@ for git_environment_name in "${!GIT_@}"; do
   esac
 done
 if [[ -n "$git_environment_overrides" ]]; then
-  echo "error: Git environment overrides prevent verifying selected repositories; unset: $git_environment_overrides" >&2
+  message "error: Git environment overrides prevent verifying selected repositories; unset: $git_environment_overrides" >&2
   exit 1
 fi
 
@@ -65,22 +69,22 @@ MODE="${MODE:-audit}"
 ROOT="${ROOT:-$HOME/dev}"
 
 # A ROOT that doesn't exist would silently scan zero repos (#196) — fail loudly.
-[[ -d "$ROOT" ]] || { echo "error: no such directory: $ROOT" >&2; usage >&2; exit 1; }
+[[ -d "$ROOT" ]] || { message "error: no such directory: $ROOT" >&2; usage >&2; exit 1; }
 
 if $GH_CHECK && [[ "$MODE" != "prune" ]]; then
-  echo "error: --gh only applies to prune" >&2; usage >&2; exit 1
+  message "error: --gh only applies to prune" >&2; usage >&2; exit 1
 fi
 
 
-printf '%s\n' "git-hygiene $MODE: deletion paused pending exclusive access."
+message "git-hygiene $MODE: deletion paused pending exclusive access."
 if [[ "$MODE" != audit ]] && ! $DRY_RUN; then
-  echo 'Run audit for local observations. No branches were removed.' >&2
+  message 'Run audit for local observations. No branches were removed.' >&2
   exit 2
 fi
 
 # Explicit gitdir prevents discovery of an enclosing repository. Do not
 # read commit objects, resolve remotes, refresh the index or run status.
-exec python3 -IBS - "$ROOT" <<'PYTHON'
+exec python3 -IBS - "$ROOT" <<'PYTHON' || exit 74
 import os
 from pathlib import Path
 import re
@@ -134,14 +138,20 @@ def deliver(text, fd=1):
             return
     except OSError:
         pass
-    sys.exit("Cannot write inventory output" if fd == 1 else 1)
+    if fd == 1:
+        try:
+            os.write(2, b"Cannot write inventory output\n")
+        except OSError:
+            pass
+    sys.exit(74)
 
 
 failed = False
 try:
     entries = sorted(Path(sys.argv[1]).iterdir())
 except OSError:
-    sys.exit("Cannot list scan directory")
+    deliver("Cannot list scan directory", fd=2)
+    sys.exit(1)
 for entry in entries:
     try:
         lines = observe(entry)

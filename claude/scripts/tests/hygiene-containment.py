@@ -1,5 +1,6 @@
 """Exercise git-hygiene and the scheduled wrapper without live services."""
 
+from datetime import datetime
 from itertools import product
 import json
 import os
@@ -212,7 +213,7 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 """,
                 )
                 p = self.invoke("audit", INTERPRETER=sys.executable, SINK=sink)
-                self.assertNotEqual(p.returncode, 0)
+                self.assertEqual(p.returncode, 74, p.stderr)
                 self.assertNotIn("inventory unavailable", p.stderr)
                 self.assertNotIn("Traceback", p.stderr)
                 self.assertIn("output", p.stderr)
@@ -274,6 +275,96 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
             self.assertNotEqual(p.returncode, 0)
             self.assertNotIn("partial", p.stdout)
 
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
+    def test_banner_failure(self):
+        self.tool("git", 'touch "$HOME/contact"; exit 9')
+        with open("/dev/full", "wb") as sink:
+            p = subprocess.run(
+                [SHELL, self.home / "git-hygiene.sh", "audit"],
+                cwd=self.home,
+                env=self.env,
+                stdout=sink,
+                stderr=subprocess.PIPE,
+                timeout=15,
+            )
+        self.assertEqual(p.returncode, 74)
+        self.assertFalse((self.home / "contact").exists())
+
+    @unittest.skipIf(BASH3, "systemd runner uses Bash mapfile")
+    def test_timer_transient_output_failure(self):
+        # Limit only audit output. The timer can still write to its own log.
+        helper = self.home / "claude/scripts/worktree-lifecycle.py"
+        helper.parent.mkdir(parents=True)
+        helper.write_text('print("{}")\n')
+        (self.home / "git-hygiene.sh").rename(self.home / "audit")
+        self.tool("git-hygiene.sh", 'export LIMIT_AUDIT=yes\nexec "$HOME/audit" "$@"')
+        self.tool(
+            "python3",
+            """if [ -z "$LIMIT_AUDIT" ]; then exec "$REAL" "$@"; fi
+exec "$REAL" -IBS -c '
+import os, resource, signal, sys
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+limit = os.fstat(1).st_size + int(os.environ["SPACE"])
+resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+' "$@"
+""",
+        )
+        # A single broken repository makes the short diagnostic the last
+        # write. A subsequent failed write must not mask a missed short one.
+        broken = self.home / "broken"
+        (broken / "sample").mkdir(parents=True)
+        (broken / "sample/.git").write_bytes(b"gitdir: missing")
+        expiry = self.log / "retired-worktrees.json"
+        for stream, space in product(("stdout", "stderr"), ("0", "5")):
+            with self.subTest(stream=stream, space=space):
+                root = broken if stream == "stderr" else self.scan
+                expiry.write_bytes(b"previous")
+                result = self.invoke(
+                    cron=True, REAL=sys.executable, SPACE=space, HYGIENE_DEV_DIR=str(root)
+                )
+                self.assertEqual(expiry.read_bytes(), b"previous")
+                self.assertEqual(result.returncode, 74)
+                self.assertEqual(json.loads((self.log / "worktrees.json").read_bytes()), {})
+
+    def check_status(self, root, names):
+        status = json.loads((self.log / "status.json").read_bytes().decode("utf-8"))
+        datetime.strptime(status["checked_at"], "%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(status["dev_dir"], os.fsencode(root).decode("utf-8", "replace"))
+        self.assertEqual(status["drift_count"], len(names))
+        self.assertEqual(status["drifted_repos"], names)
+
+    @unittest.skipIf(BASH3, "systemd runner uses Bash mapfile")
+    def test_timer_json(self):
+        root = self.home / 'quote" slash\\test\nline\ttab'
+        root.mkdir()
+        self.tool("gh-bootstrap.sh", """printf '%s — 1 drift: policy\\n' "$NAME" """)
+        raw = b'sample"\\test\t\xff'
+        p = self.invoke(cron=True, HYGIENE_DEV_DIR=str(root), NAME=os.fsdecode(raw))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.check_status(root, [raw.decode("utf-8", "replace")])
+        self.tool("gh-bootstrap.sh", "echo clean")
+        self.tool("date", "exit 9")
+        self.assertEqual(self.invoke(cron=True).returncode, 0)
+        self.check_status(self.scan, [])
+
+    @unittest.skipIf(BASH3, "systemd runner uses Bash mapfile")
+    def test_status_failure(self):
+        status = self.log / "status.json"
+        status.write_bytes(b"previous")
+        for command in ("echo partial; exit 9", "exit 0"):
+            self.tool("python3", command)
+            self.assertEqual(self.invoke(cron=True).returncode, 74)
+            self.assertEqual(status.read_bytes(), b"previous")
+        (self.home / "python3").unlink()
+        status.unlink()
+        status.mkdir()
+        self.assertEqual(self.invoke(cron=True).returncode, 74)
+        status.rmdir()
+        if Path("/dev/full").exists():
+            status.symlink_to("/dev/full")
+            self.assertEqual(self.invoke(cron=True).returncode, 74)
+
     @unittest.skipIf(BASH3, "systemd runner uses Bash mapfile")
     def test_timer(self):
         helper = self.home / "claude/scripts/worktree-lifecycle.py"
@@ -332,7 +423,7 @@ if args[0] == os.environ["FAIL_REPORT"]:
                         b"branch inventory failed" if branch_error else self.tip.encode(), messages
                     )
                     self.assertEqual(recovery.read_text(), "previous recovery")
-                    self.assertIn(b"sample", (self.log / "status.json").read_bytes())
+                    self.check_status(self.scan, ["sample"])
                     for action, (path, entries) in reports.items():
                         if action == failure:
                             self.assertEqual((self.home / "failed-report").read_text(), run)
