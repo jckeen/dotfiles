@@ -18,12 +18,9 @@ CHECKER="$SCRIPT_DIR/../check-doc-truth.sh"
 
 pass=0
 failed=0
-R=""
 
-new_repo() {
-  R="$(mktemp -d)"
-  git -C "$R" init -q
-}
+# shellcheck source=claude/scripts/tests/doc-truth-fixture.bash
+. "$SCRIPT_DIR/doc-truth-fixture.bash" || exit 1
 
 # w <repo-relative path> <line>...  — write a file, one arg per line
 w() {
@@ -105,6 +102,102 @@ else
   echo "  (fixtures run the checker under its shebang; set DOC_TRUTH_BASH3 for a bash 3.2 pass)"
 fi
 
+# Invoke only the initializer in a shell with inert tools. There are no
+# writers, checker calls or removals behind the continuation marker.
+check_fixture_init() {
+  local bash_path="$1" scenario="$2" path="$3" out rc=0 quoted
+  local reported="$path" inert_path="$path/nonexistent-bin"
+  if [ "$scenario" = unsuitable ]; then reported="$path/not-created"; fi
+  quoted="$(env -i PATH="$inert_path" "$bash_path" -c 'builtin printf "%q" "$1"' fixture "$reported")" || exit 1
+  out="$(env -i PATH="$inert_path" "$bash_path" -c '
+    set -uo pipefail
+    . "$1" || exit 1
+    scenario="$2"
+    fixture="$3"
+    mktemp() {
+      printf "ALLOCATOR\n" >&2
+      case "$scenario" in
+        empty) return 0 ;;
+        unsuitable) printf "%s/not-created\n" "$fixture"; return 0 ;;
+        *) printf "%s\n" "$fixture" ;;
+      esac
+      [ "$scenario" != failed-allocation ] || return 9
+    }
+    git() {
+      printf "GIT-INIT %q\n" "$2"
+      [[ "$#" -eq 4 && "$1" == -C && "$2" == "$fixture" && "$3" == init && "$4" == -q ]] || exit 3
+      case "$scenario" in failed-init|closed-stderr) return 13 ;; esac
+      return 0
+    }
+    case "$scenario" in
+      nameref)
+        target=preserved
+        declare -n R=target
+        report_referent() { printf "REFERENT %s\n" "$target"; }
+        trap report_referent EXIT ;;
+      readonly) readonly R=/nonexistent ;;
+      integer) declare -i R=1 ;;
+      closed-stderr) exec 2>&- ;;
+    esac
+    new_repo
+    printf "CONTINUED %q\n" "$R"
+  ' fixture "$SCRIPT_DIR/doc-truth-fixture.bash" "$scenario" "$path" 2>&1)" || rc=$?
+
+  local success=false
+  case "$scenario" in
+    failed-allocation)
+      [[ "$rc" -eq 1 && "$out" == *"allocator reported $quoted"* &&
+        "$out" != *GIT-INIT* && "$out" != *CONTINUED* ]] && success=true ;;
+    empty)
+      [[ "$rc" -eq 1 && "$out" == *'cannot allocate doc-truth fixture'* &&
+        "$out" != *GIT-INIT* && "$out" != *CONTINUED* ]] && success=true ;;
+    unsuitable|nonempty)
+      [[ "$rc" -eq 1 && "$out" == *"allocator reported $quoted"* &&
+        "$out" != *GIT-INIT* && "$out" != *CONTINUED* ]] && success=true ;;
+    failed-init)
+      [[ "$rc" -eq 1 && "$out" == *"GIT-INIT $quoted"* &&
+        "$out" == *"cannot initialize doc-truth fixture at $quoted"* &&
+        "$out" != *CONTINUED* ]] && success=true ;;
+    closed-stderr)
+      [[ "$rc" -eq 1 && "$out" == *"GIT-INIT $quoted"* &&
+        "$out" != *CONTINUED* ]] && success=true ;;
+    readonly)
+      [[ "$rc" -eq 1 && "$out" == *'cannot reset the doc-truth fixture path variable'* &&
+        "$out" != *ALLOCATOR* && "$out" != *GIT-INIT* && "$out" != *CONTINUED* ]] && success=true ;;
+    nameref)
+      [[ "$rc" -eq 1 && "$out" == *'cannot reset the doc-truth fixture path variable'* &&
+        "$out" == *'REFERENT preserved'* && "$out" != *ALLOCATOR* &&
+        "$out" != *GIT-INIT* && "$out" != *CONTINUED* ]] && success=true ;;
+    integer|healthy)
+      [[ "$rc" -eq 0 && "$out" == *"GIT-INIT $quoted"* &&
+        "$out" == *"CONTINUED $quoted"* ]] && success=true ;;
+  esac
+  if "$success"; then
+    printf '✓ fixture initialization %s (%s)\n' "$scenario" "$bash_path"
+    pass=$((pass + 1))
+  else
+    printf '✖ fixture initialization %s (%s, exit %s)\n%s\n' "$scenario" "$bash_path" "$rc" "$out"
+    failed=$((failed + 1))
+  fi
+}
+
+probe_fixture_init() {
+  local probe_path="$R/"$'fixture [path]\n' fixture_shell fixture_scenario
+  mkdir -- "$probe_path" || exit 1
+  for fixture_shell in "$BASH" "$CHECKER_BASH"; do
+    [ -n "$fixture_shell" ] || continue
+    for fixture_scenario in failed-allocation empty unsuitable failed-init closed-stderr readonly integer healthy; do
+      check_fixture_init "$fixture_shell" "$fixture_scenario" "$probe_path"
+    done
+    check_fixture_init "$fixture_shell" nonempty "$R"
+    if env -i PATH="$probe_path/nonexistent-bin" "$fixture_shell" -c 'declare -n probe=target' 2>/dev/null; then
+      check_fixture_init "$fixture_shell" nameref "$probe_path"
+    fi
+    [ "$fixture_shell" != "$CHECKER_BASH" ] || break
+  done
+  rmdir -- "$probe_path" || exit 1
+}
+
 # check <name> <expected-exit> [<required output fragment>]
 check() {
   local name="$1" want="$2" frag="${3:-}"
@@ -134,6 +227,7 @@ check() {
 # ── Cycle 1: parsing, coverage, stale entries ──────────────────────
 
 new_repo
+probe_fixture_init
 w .doc-contract 'LIVING README.md'
 w README.md '# Hi'
 check "declared file passes" 0 "doc-truth: OK"
