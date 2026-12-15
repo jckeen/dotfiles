@@ -34,6 +34,8 @@
 # USER-scope install. An active manifest line for the same id wins.
 
 set -eo pipefail
+# Inherited matching options must not change removal or service eligibility.
+shopt -u nocasematch extglob
 
 # Resolve the dotfiles repo via the real (symlink-resolved) path of this script:
 # $DOTFILES_DIR/claude/scripts/sync-plugins.sh. resolve_script_path (from
@@ -97,9 +99,13 @@ esac
 
 # An active entry always wins over a removal, even if deselected.
 pending=()
-for p in "${removed[@]}"; do
-  [[ $'\n'"$active_all" == *$'\n'"$p"$'\n'* ]] || pending+=("$p")
-done
+if (( ${#removed[@]} )); then
+  # Repeat declarations request one uninstall, in first-seen order.
+  unique="$(printf '%s\n' "${removed[@]}" | LC_ALL=C awk '!seen["id:" $0]++')"
+  while IFS= read -r p; do
+    [[ $'\n'"$active_all" == *$'\n'"$p"$'\n'* ]] || pending+=("$p")
+  done <<<"$unique"
+fi
 if ! selected="$(printf '%s' "$active_all" | services_filter_plugins "$selected_services")" ||
    ! per_project="$(printf '%s' "$manifest_text" | manifest_per_project_plugins | services_filter_plugins "$selected_services")"; then
   echo "✘ Cannot determine plugin scopes" >&2
@@ -120,9 +126,29 @@ done <<<"$per_project"
 
 # The helper answers in request order, never by copying JSON keys into a
 # shell list. K plus one bit per ID means known, F nonregular, U unknown.
+# An empty request has exactly one answer. Repeated IDs must get the
+# same decision without changing their order or count in the manifest.
+valid_flags() {
+  local flags="$1"
+  shift
+  if (( $# == 0 )); then [ "$flags" = K ]; return; fi
+  case "$flags" in F|U) return 0 ;; esac
+  (( ${#flags} == $# + 1 )) || return 1
+  printf '%s\n' "$flags" "$@" | LC_ALL=C awk '
+    NR == 1 { bits = $0; next }
+    {
+      id = "id:" $0
+      bit = substr(bits, NR, 1)
+      if (id in seen && seen[id] != bit) exit 1
+      seen[id] = bit
+    }
+    END { if (NR != length(bits)) exit 1 }
+  '
+}
+
 # Bash drops NULs and strips trailing newlines in command substitution.
-# Map every NUL to an invalid byte first. With pipefail, only a successful
-# pipeline appends the dot that preserves the exact final newline.
+# Reject bytes outside the protocol alphabet before locale-sensitive matching.
+# Only a successful pipeline appends the dot preserving the final newline.
 frame_end=$'\n.'
 registry=U
 settings=U
@@ -135,12 +161,12 @@ if ! command -v python3 >/dev/null 2>&1; then
   reason="cannot be checked because python3 is not on PATH"
 elif result="$(printf '%s\0' "${wanted[@]}" "${pending[@]}" "${projects[@]}" |
        "${py_timeout[@]}" python3 -IBS "$SCRIPT_DIR/sync-plugin-state.py" "$count" "${#projects[@]}" |
-       LC_ALL=C tr '\000' '?' && printf .)" &&
+       LC_ALL=C tr -c 'K01FU:end\012' '?' && printf .)" &&
      [[ "$result" == *"$frame_end" && "${result%"$frame_end"}" =~ ^(K[01]*|F|U):(K[01]*|F|U):end$ ]]; then
   registry="${BASH_REMATCH[1]}"
   settings="${BASH_REMATCH[2]}"
-  if [[ "$registry" == K* && ${#registry} -ne $((count + 1)) ]] ||
-     [[ "$settings" == K* && ${#settings} -ne $((${#projects[@]} + 1)) ]]; then
+  if ! valid_flags "$registry" "${wanted[@]}" "${pending[@]}" ||
+     ! valid_flags "$settings" "${projects[@]}"; then
     registry=U
     settings=U
   fi

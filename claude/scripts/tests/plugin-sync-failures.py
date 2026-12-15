@@ -32,6 +32,7 @@ class SyncTests(unittest.TestCase):
         self.settings.write_text("{}")
         self.tools = self.root / "tools"
         self.tools.mkdir()
+        self.shell_options = []
         self.calls = self.root / "calls"
         self.cli = self.tools / "claude"
         self.cli.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/calls"\n')
@@ -44,7 +45,7 @@ class SyncTests(unittest.TestCase):
     def check(self, *warnings, calls=(), success=False):
         self.calls.write_text("")
         result = subprocess.run(
-            [self.tools / "bash", SYNC],
+            [self.tools / "bash", *self.shell_options, SYNC],
             cwd=self.root,
             env=dict(HOME=str(self.root), DOTFILES_DIR=str(self.root), PATH=str(self.tools)),
             capture_output=True,
@@ -146,6 +147,48 @@ class SyncTests(unittest.TestCase):
                 self.python.chmod(0o700)
                 self.check("old@m", "other@m", "settings.json")
 
+    def test_removal_only_responses(self):
+        self.shell_options = ["-O", "nocasematch", "-O", "extglob"]
+        self.python.unlink()
+        for frame in (
+            "K1:F:end",
+            "K1:U:end",
+            "K0:U:end",
+            "k1:k:end",
+            "K1:K:END",
+            r"K1:K:end\377",
+            "K1:K:end\\nextra",
+            "K10:K:end",
+        ):
+            with self.subTest(frame=frame):
+                self.manifest.write_text("# removed: old@m\n" * (2 if frame == "K10:K:end" else 1))
+                self.python.write_text(f"#!/bin/sh\nprintf '{frame}\\n'\n")
+                self.python.chmod(0o700)
+                self.check("old@m")
+
+    def test_conflicting_repeated_decisions(self):
+        self.manifest.write_text("# [per-project]\nold@m\nold@m\n")
+        self.python.unlink()
+        for frame in ("K10:K00:end", "K11:K10:end"):
+            with self.subTest(frame=frame):
+                self.python.write_text(f"#!/bin/sh\nprintf '{frame}\\n'\n")
+                self.python.chmod(0o700)
+                self.check("settings.json")
+
+    def test_manifest_matching_is_literal(self):
+        self.shell_options = ["-O", "nocasematch", "-O", "extglob"]
+        self.registry.write_text('{"plugins":{"old@m":[{}],"Old@m":[{}]}}')
+        self.manifest.write_text("# REMOVED: old@m\n")
+        self.check(success=True)
+        self.manifest.write_text("# removed: old@m\nOld@m\n")
+        self.check(
+            calls=["plugin install Old@m", "plugin uninstall --scope user old@m"], success=True
+        )
+        self.manifest.write_text("# removed: old@m\n" * 2)
+        self.check(calls=["plugin uninstall --scope user old@m"], success=True)
+        self.manifest.write_text("# removed: old@m\nold@m\n")
+        self.check(success=True)
+
     def test_symlink_and_unrelated_keys(self):
         self.registry.write_text(
             json.dumps(
@@ -170,23 +213,39 @@ class SyncTests(unittest.TestCase):
         self.cli.unlink()
         self.check("old@m", "other@m", "CLI")
 
-    def test_profile_changes_while_registry_opens(self):
-        # Replace the profile after the helper has opened the cache directory.
-        # The replacement contains neither pending removal nor settings.
-        self.python.unlink()
+    def on_open(self, name, action):
+        self.python.unlink(missing_ok=True)
         launcher = self.root / "launch.py"
-        launcher.write_text("""
+        launcher.write_text(f"""
 import os, runpy, sys
+from pathlib import Path
 def swap(event, args):
-    if event == "open" and args[0] == "installed_plugins.json":
-        os.rename(".claude", "original")
-        os.mkdir(".claude")
+    if event == "open" and args[0] == {name!r}:
+        {action}
 sys.addaudithook(swap)
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """)
         self.python.write_text(f'#!/bin/sh\nshift\nexec "{sys.executable}" -IBS launch.py "$@"\n')
         self.python.chmod(0o700)
+
+    def test_registry_changes_while_settings_open(self):
+        self.on_open(
+            "settings.json", 'Path(".claude/plugins/installed_plugins.json").write_bytes(b"")'
+        )
+        for exists in (True, False):
+            with self.subTest(exists=exists):
+                if exists:
+                    self.registry.write_text('{"plugins":{"old@m":[{}]}}')
+                else:
+                    self.registry.unlink()
+                self.check("old@m", "other@m", "settings.json")
+                self.assertEqual(self.registry.read_bytes(), b"")
+
+    def test_profile_changes_while_registry_opens(self):
+        self.on_open(
+            "installed_plugins.json", 'os.rename(".claude", "original"); os.mkdir(".claude")'
+        )
         self.check("old@m", "other@m", "settings.json")
         self.assertTrue((self.root / "original/plugins/installed_plugins.json").is_file())
 

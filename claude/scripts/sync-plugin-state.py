@@ -1,6 +1,6 @@
 """Read user plugin state for sync-plugins.sh. No plugin CLI or writes."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import stat
@@ -51,26 +51,26 @@ def invalid_constant(value):
     raise ValueError(value)
 
 
-def read_map(parent, name, key):
+def read_map(evidence, parent, name, key):
     if parent is None:
         return {}
-    with opened(parent, name) as fd:
-        if fd is None:
-            return {}
-        size = os.fstat(fd).st_size
-        if not 0 <= size <= MAX_BYTES:
-            raise ValueError("unsupported size")
-        with open(fd, "rb", buffering=0, closefd=False) as source:
-            data = source.read(size + 1)
-            if data is None or len(data) != size or source.read(1) != b"":
-                raise ValueError("incomplete read")
-        doc = json.loads(data.decode("utf-8"), parse_constant=invalid_constant)
-        if not isinstance(doc, dict):
-            raise ValueError("invalid document")
-        values = doc.get(key, {} if key == "enabledPlugins" else None)
-        if not isinstance(values, dict):
-            raise ValueError("invalid map")
-        return values
+    fd = evidence.enter_context(opened(parent, name))
+    if fd is None:
+        return {}
+    size = os.fstat(fd).st_size
+    if not 0 <= size <= MAX_BYTES:
+        raise ValueError("unsupported size")
+    with open(fd, "rb", buffering=0, closefd=False) as source:
+        data = source.read(size + 1)
+        if data is None or len(data) != size or source.read(1) != b"":
+            raise ValueError("incomplete read")
+    doc = json.loads(data.decode("utf-8"), parse_constant=invalid_constant)
+    if not isinstance(doc, dict):
+        raise ValueError("invalid document")
+    values = doc.get(key, {} if key == "enabledPlugins" else None)
+    if not isinstance(values, dict):
+        raise ValueError("invalid map")
+    return values
 
 
 def installed(records):
@@ -83,16 +83,16 @@ def installed(records):
     )
 
 
-def flags(profile, ids, registry):
+def flags(evidence, profile, ids, registry):
     try:
         if not ids or profile is None:
             return "K" + "0" * len(ids)
         if registry:
-            with opened(profile, "plugins", directory=True) as cache:
-                values = read_map(cache, "installed_plugins.json", "plugins")
+            cache = evidence.enter_context(opened(profile, "plugins", directory=True))
+            values = read_map(evidence, cache, "installed_plugins.json", "plugins")
             decisions = [installed(values.get(name, [])) for name in ids]
         else:
-            values = read_map(profile, "settings.json", "enabledPlugins")
+            values = read_map(evidence, profile, "settings.json", "enabledPlugins")
             decisions = [values.get(name, False) for name in ids]
             if not all(isinstance(value, bool) for value in decisions):
                 raise ValueError("invalid plugin setting")
@@ -112,15 +112,19 @@ def main():
     try:
         home = os.open(os.environ["HOME"], DIRECTORY)
         try:
-            with opened(home, ".claude", directory=True) as profile:
-                registry = flags(profile, names[:count], True)
-                settings = flags(profile, names[count:], False)
+            # Keep the registry and its parent (including absence checks)
+            # through the settings read. Any late failure invalidates the pair.
+            with ExitStack() as evidence:
+                profile = evidence.enter_context(opened(home, ".claude", directory=True))
+                registry = flags(evidence, profile, names[:count], True)
+                settings = flags(evidence, profile, names[count:], False)
             if not os.path.samestat(os.fstat(home), os.stat(os.environ["HOME"])):
                 raise ValueError("home changed during read")
         finally:
             os.close(home)
     except (OSError, ValueError):
-        registry = settings = "U"
+        registry = "U" if count else "K"
+        settings = "U" if selected else "K"
     print(f"{registry}:{settings}:end")
 
 
