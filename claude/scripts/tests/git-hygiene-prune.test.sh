@@ -348,14 +348,17 @@ with tempfile.TemporaryDirectory() as tmp:
     git(root, "clone", "-q", "--template=", first, later)
     git(later, "branch", "x")
     git(later, "branch", "y")
-    tips = git(later, "rev-parse", "refs/heads/x", "refs/heads/y")
+    later_tips = git(later, "rev-parse", "refs/heads/x", "refs/heads/y")
     answers = b"n\nn\n"
     if reason == "remote default unavailable":
         git(root, "init", "-q", "--template=", "--bare", "-b", "main", origin)
     elif reason == "x — git branch -D failed":
         git(root, "clone", "-q", "--template=", "--bare", first, origin)
-        for branch in ("x", "y", "z"):
+        branches = ("x", "y", "z")
+        for branch in branches:
             git(first, "branch", branch)
+        first_refs = tuple(f"refs/heads/{branch}" for branch in branches)
+        first_tips = git(first, "show-ref", "--verify", *first_refs)
         # Force a real Git failure. Supply approval for x even when the prompt
         # reads caller input instead of consuming y from the branch list.
         (first / ".git/refs/heads/x.lock").touch()
@@ -370,7 +373,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result.returncode == 1 and message in result.stderr, (result.returncode, output)
     assert "kept" not in output and "z —" not in output, output
     assert "━━━ scanned" not in output and "┌── later" not in output, output
-    assert not report.exists() and git(later, "rev-parse", "refs/heads/x", "refs/heads/y") == tips
+    assert not report.exists()
+    assert git(later, "rev-parse", "refs/heads/x", "refs/heads/y") == later_tips
+    if reason == "x — git branch -D failed":
+        remaining_tips = git(first, "show-ref", "--verify", *first_refs)
+        assert remaining_tips == first_tips, (first_tips, remaining_tips)
 PY
 }
 for mode in clean prune; do
@@ -379,19 +386,44 @@ for mode in clean prune; do
   assert "prompted $mode stops on deletion failure" 'prompted_stop "$mode" "x — git branch -D failed"'
 done
 
-# Unattended scans must retain this repo and still visit later repos.
-for preview in false true; do
-  build_small_fixture
-  g clone -q "$FIX/origin.git" "$FIX/dev/z-later"
-  g -C "$FIX/dev/z-later" branch later-candidate
-  g -C "$FIX/dev/repo" remote set-url origin "$FIX/unavailable.git"
-  flags=()
-  $preview && flags=(--dry-run)
-  out="$("$HYGIENE" prune "$FIX/dev" --yes "${flags[@]}" 2>&1)"
-  assert "fetch failure (dry=$preview): candidate survives" "has_branch candidate"
-  assert "fetch failure (dry=$preview): warning names failure" "outgrep 'fetch failed'"
-  assert "fetch failure (dry=$preview): later repo inspected" "outgrep z-later && outgrep 'scanned 2 repos'"
-  rm -rf "$FIX"
+# Preview and unattended scans independently skip refresh failures.
+for mode in preview unattended combined; do
+  flags=(--yes)
+  reasons=('fetch failed' 'remote default unavailable')
+  later_action='deleted later-candidate'
+  case "$mode" in
+    preview) flags=(--dry-run); later_action='would delete later-candidate' ;;
+    combined)
+      flags=(--yes --dry-run)
+      later_action='would delete later-candidate'
+      reasons=('fetch failed')
+      ;;
+  esac
+  for reason in "${reasons[@]}"; do
+    build_small_fixture
+    C="$FIX/dev/repo"
+    candidate_tip="$(g -C "$C" rev-parse refs/heads/candidate)"
+    g clone -q "$FIX/origin.git" "$FIX/dev/z-later"
+    g -C "$FIX/dev/z-later" branch later-candidate
+    # A missing origin fails fetch. An empty bare origin allows fetch but has
+    # no advertised default for remote set-head.
+    if [ "$reason" = 'remote default unavailable' ]; then
+      g init -q --bare -b main "$FIX/unavailable.git"
+    fi
+    g -C "$C" remote set-url origin "$FIX/unavailable.git"
+    out="$(env GIT_ALLOW_PROTOCOL=file HYGIENE_MIN_AGE_HOURS=0 \
+      "$HYGIENE" prune "$FIX/dev" "${flags[@]}" </dev/null 2>&1)"
+    result=$?
+    candidate_after="$(g -C "$C" rev-parse --verify -q refs/heads/candidate)"
+    candidate_preserved=false
+    [[ -n "$candidate_tip" && "$candidate_after" == "$candidate_tip" ]] && candidate_preserved=true
+    assert "${flags[*]} ($reason): candidate tip preserved" "$candidate_preserved"
+    assert "${flags[*]} ($reason): warning names skip reason" "outgrep '$reason — skipping repository; branches kept'"
+    assert "${flags[*]} ($reason): no cleanup proposed or performed" "! outgrep 'would delete candidate ' && ! outgrep 'deleted candidate '"
+    assert "${flags[*]} ($reason): later repo inspected" "outgrep '┌── z-later' && outgrep '$later_action'"
+    assert "${flags[*]} ($reason): scan completes successfully" "[ '$result' -eq 0 ] && outgrep 'scanned 2 repos'"
+    rm -rf "$FIX"
+  done
 done
 
 # An empty git cherry output says nothing about unique merge resolutions.
