@@ -753,6 +753,30 @@ add_cached_mod() { # add_cached_mod <name> — a new cached plugin with a mod
 }
 
 prompt_home
+blank_plugin_hooks="$PH/.claude/plugins/cache/mkt/   /1.0.0/hooks"
+blank_market_hooks="$PH/.claude/plugins/cache/   /example/1.0.0/hooks"
+mkdir -p "$blank_plugin_hooks" "$blank_market_hooks" || die "mkdir blank cache identities"
+printf '%s\n' '{"hooks":{}}' > "$blank_plugin_hooks/hooks.json" || die "write blank plugin hooks"
+printf '%s\n' '{"modules":["./register.js"]}' > "$blank_market_hooks/hooks.json" \
+  || die "write blank marketplace hooks"
+hook_event SessionStart blank-cache
+assert "a blank cached plugin name is reported even without modules" \
+  '[ "$rc" -eq 0 ] && unverifiable_section | grep -qxF "  • cache/mkt/___/1.0.0 (blank cached plugin name)"'
+assert "a blank cached marketplace name retains readable module evidence" \
+  'unverifiable_section | grep -qxF "  • cache/___/example/1.0.0 (blank cached marketplace name, hooks.json declares modules)"'
+assert "blank cache identities do not become allowlistable IDs or hide the valid sibling" \
+  'confirmed_mod modded@mkt && ! outgrep "example@___" && ! outgrep "___@mkt" && ! outgrep "allowlist key:"'
+hook_event UserPromptSubmit blank-cache
+assert "an unchanged blank cache identity is not repeated on the next prompt" '[ "$rc" -eq 0 ] && [ -z "$out" ]'
+printf '%s\n' '{"modules":["./register.js"]}' > "$blank_plugin_hooks/hooks.json" \
+  || die "change blank plugin hooks"
+hook_event UserPromptSubmit blank-cache
+assert "rescan reports new module evidence without repeating other cache notices" \
+  '[ "$rc" -eq 0 ] && unverifiable_section | grep -qxF "  • cache/mkt/___/1.0.0 (blank cached plugin name, hooks.json declares modules)" &&
+   ! outgrep "cache/___/example" && ! outgrep "modded@mkt"'
+rm -rf "$PD" "$PH" "$PP"
+
+prompt_home
 hook_event SessionStart
 assert "rescan: SessionStart names the existing mod" 'outline "  • modded@mkt"'
 assert "rescan: SessionStart writes this session's state" \
