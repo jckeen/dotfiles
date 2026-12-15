@@ -344,6 +344,17 @@ check "invalid request ID" 64 "requires one fresh" --committed --receipt-request
 check "duplicate request ID" 64 "requires one fresh" --committed --receipt-request-id "$request" --receipt-request-id "$wrong"
 check "request ID requires committed review" 64 "requires a committed review" --uncommitted --receipt-request-id "$request"
 check "help includes the unavailable-reviewer exit code" 0 "or unavailable tool in required mode" --help
+for help in --help -h; do
+  check "standalone $help prints usage" 0 "Usage:" "$help"
+  for option in --claim --repro --receipt-request-id; do
+    value="review context"
+    [[ "$option" != --receipt-request-id ]] || value="$request"
+    check "$help before $option is a usage error" 64 "without other arguments" \
+      "$help" --committed "$option" "$value"
+    check "$help after $option is a usage error" 64 "without other arguments" \
+      --committed "$option" "$value" "$help"
+  done
+done
 assert "invalid requests never dispatch Codex" "! test -e '$CODEX_FAKE_DIR/invoked'"
 git -C "$R" switch -qc feature
 git -C "$R" commit -qam "change"

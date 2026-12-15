@@ -433,6 +433,11 @@ CLAIM=""
 REPRO=""
 GATE_RECEIPT_REQUEST_ID=""
 
+if [[ $# -eq 1 && ( "$1" == --help || "$1" == -h ) ]]; then
+  sed -n '1d; /^$/q; p' "$0"
+  exit 0
+fi
+
 # shellcheck disable=SC2034  # FORCE_COMMITTED and FORCE_UNCOMMITTED are read by gate-lib.sh.
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -469,7 +474,7 @@ while [[ $# -gt 0 ]]; do
     --no-issues)      FILE_ISSUES=false; shift ;;
     --dry-run)        DRY_RUN=true; shift ;;
     --require)        REQUIRED=1; shift ;;
-    -h|--help)        sed -n '1d; /^$/q; p' "$0"; exit 0 ;;
+    -h|--help)        red "Run $1 without other arguments"; exit 64 ;;
     *)                red "Unknown arg: $1 (try --help)"; exit 64 ;;
   esac
 done
