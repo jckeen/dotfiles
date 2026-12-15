@@ -40,10 +40,24 @@ if [[ ! -f "$CONTRACT" ]]; then
   exit 1
 fi
 
-violations=0
+# Bash 3.2 can report success from printf -v on a readonly variable.
+# Reset inherited attributes and verify each write before trusting the count.
+set_violation_count() {
+  if ! builtin printf -v violations '%s' "$1" || [[ "${violations-}" != "$1" ]]; then
+    echo "✖ doc-truth: cannot $2 violation counter" >&2
+    exit 1
+  fi
+}
+# unset -v would clear the referent but keep a nameref attached. Older
+# shells without namerefs also lack the -R test.
+if builtin test -R violations 2>/dev/null || ! builtin unset -v violations; then
+  echo "✖ doc-truth: cannot initialize violation counter" >&2
+  exit 1
+fi
+set_violation_count 0 initialize
 fail() {
   printf '✖ %s\n' "$1"
-  violations=$((violations + 1))
+  set_violation_count "$((violations + 1))" update
 }
 
 # ── Parse the contract ─────────────────────────────────────────────
