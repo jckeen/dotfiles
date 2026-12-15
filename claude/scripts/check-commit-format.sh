@@ -87,20 +87,16 @@ fi
 # Fail CLOSED: if the range can't be resolved (bad SHA, shallow checkout, ref
 # fetch failure), git rev-list errors — we must NOT swallow that into an empty
 # "nothing to lint" pass, or a CI checkout glitch would silently disable the gate.
-set +e
-commits_raw="$(git rev-list --no-merges "${revision_args[@]}" 2>&1)"
-rc=$?
-set -e
-if [[ "$rc" -ne 0 ]]; then
+# Keep Git diagnostics, including trace output, on stderr.
+if ! commits_raw="$(git rev-list --no-merges "${revision_args[@]}")"; then
   echo "✖ check-commit-format: cannot resolve range '$RANGE' — failing closed." >&2
-  echo "  git: $commits_raw" >&2
   exit 1
 fi
-mapfile -t commits < <(printf '%s\n' "$commits_raw" | grep -v '^[[:space:]]*$' || true)
-if [[ "${#commits[@]}" -eq 0 ]]; then
+if [[ -z "$commits_raw" ]]; then
   echo "check-commit-format: no commits in range ($RANGE) — nothing to lint."
   exit 0
 fi
+mapfile -t commits <<< "$commits_raw"
 
 bad=0
 for sha in "${commits[@]}"; do
