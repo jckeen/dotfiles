@@ -112,13 +112,37 @@ class SyncTests(unittest.TestCase):
         for command in (
             "exit 0",
             "printf K1100:K00",
-            "printf K110:K00:end",
-            "printf K1100:K0:end",
+            r"printf 'K110:K00:end\n'",
+            r"printf 'K1100:K0:end\n'",
             f'"{sys.executable}" "$@"; exit 8',
             f'"{sys.executable}" "$@"; kill -TERM $$',
         ):
             with self.subTest(command=command):
                 self.python.write_text("#!/bin/sh\n" + command + "\n")
+                self.python.chmod(0o700)
+                self.check("old@m", "other@m", "settings.json")
+
+    def test_failed_filter_after_complete_response(self):
+        tr = self.tools / "tr"
+        tr.unlink()
+        tr.write_text("#!/bin/sh\ncat\nexit 8\n")
+        tr.chmod(0o700)
+        self.check("old@m", "other@m", "settings.json")
+
+    def test_malformed_frame_cannot_authorize_removal(self):
+        # If Bash loses the NUL or trailing line breaks, the result can
+        # incorrectly mark old@m as installed even on a fresh machine.
+        self.python.unlink()
+        self.registry.unlink()
+        self.settings.unlink()
+        for frame in (
+            r"K11\00010:K00:end\n",
+            r"K1110:K00:end\000\n",
+            r"K1110:K00:end",
+            r"K1110:K00:end\n\n",
+        ):
+            with self.subTest(frame=frame):
+                self.python.write_text(f"#!/bin/sh\nprintf '{frame}'\n")
                 self.python.chmod(0o700)
                 self.check("old@m", "other@m", "settings.json")
 

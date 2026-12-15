@@ -120,7 +120,10 @@ done <<<"$per_project"
 
 # The helper answers in request order, never by copying JSON keys into a
 # shell list. K plus one bit per ID means known, F nonregular, U unknown.
-# Require a complete response AND successful termination.
+# Bash drops NULs and strips trailing newlines in command substitution.
+# Map every NUL to an invalid byte first. With pipefail, only a successful
+# pipeline appends the dot that preserves the exact final newline.
+frame_end=$'\n.'
 registry=U
 settings=U
 reason="is unreadable or not the expected JSON shape"
@@ -131,8 +134,9 @@ command -v timeout >/dev/null 2>&1 && py_timeout=(timeout 5)
 if ! command -v python3 >/dev/null 2>&1; then
   reason="cannot be checked because python3 is not on PATH"
 elif result="$(printf '%s\0' "${wanted[@]}" "${pending[@]}" "${projects[@]}" |
-       "${py_timeout[@]}" python3 -IBS "$SCRIPT_DIR/sync-plugin-state.py" "$count" "${#projects[@]}")" &&
-     [[ "$result" =~ ^(K[01]*|F|U):(K[01]*|F|U):end$ ]]; then
+       "${py_timeout[@]}" python3 -IBS "$SCRIPT_DIR/sync-plugin-state.py" "$count" "${#projects[@]}" |
+       LC_ALL=C tr '\000' '?' && printf .)" &&
+     [[ "$result" == *"$frame_end" && "${result%"$frame_end"}" =~ ^(K[01]*|F|U):(K[01]*|F|U):end$ ]]; then
   registry="${BASH_REMATCH[1]}"
   settings="${BASH_REMATCH[2]}"
   if [[ "$registry" == K* && ${#registry} -ne $((count + 1)) ]] ||
