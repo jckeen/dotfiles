@@ -15,7 +15,7 @@
 # the hook's warning tells the operator to run that script, so the two must
 # agree on what "installed" means or the warning never clears. The third
 # consumer, setup.sh, reads `claude plugin list` instead of the JSON and shares
-# the rule through user_scoped_plugins() in lib-checks.sh; its extraction is
+# the rule through parse_plugin_inventory() in lib-checks.sh; its extraction is
 # pinned at the end. The hook's mod scan (#594) — plugins whose
 # hooks/hooks.json has a "modules" key, minus `# mods-ok:` lines — has its own
 # fixtures. Run directly; exit 1 on any failure.
@@ -1231,11 +1231,6 @@ assert "helper prints only per-project ids, in order" \
 out="$(printf 'x@m\r\n# [per-project]\r\ny@m\r\n' | manifest_per_project_plugins)"
 assert "helper strips CR line endings" '[ "$out" = "y@m" ]'
 
-# setup.sh §3b cannot run unattended (it needs a signed-in claude), so pin that
-# it consumes the same helper and disables at user scope.
-assert "setup.sh disables per-project plugins through the shared helper" \
-  'grep -q "manifest_per_project_plugins" "$SCRIPT_DIR/../../../setup.sh" && grep -q "plugin disable --scope user" "$SCRIPT_DIR/../../../setup.sh"'
-
 # ── sync-plugins.sh honours the saved service selection ─────────────────
 # The Codex plugin drives the Codex CLI. setup.sh skips it when Codex is not a
 # selected service, and the every-launch sync must agree or it reinstalls the
@@ -1381,10 +1376,8 @@ assert "hook: a damaged selection is named" \
   'outgrep "agent-service selection could not be read"'
 
 # ── setup.sh's listing-based match (lib-checks.sh) ──────────────────────
-# setup.sh cannot read installed_plugins.json — it runs before the CLI state
-# is guaranteed and uses `claude plugin list`. That listing reports project-
-# and local-scoped installs from any directory, so the same scope rule has to
-# apply to its text form or setup.sh skips the user-scope install.
+# The JSON listing reports project- and local-scoped installs as well. Only
+# user-scope installs satisfy setup's manifest.
 # shellcheck source=lib-checks.sh
 if ! . "$LIB_CHECKS"; then
   echo "FAIL - fixture setup: cannot source $LIB_CHECKS" >&2
@@ -1392,16 +1385,184 @@ if ! . "$LIB_CHECKS"; then
 fi
 
 listing() { # listing <name> <scope> [<name> <scope> ...]
+  local separator=""
+  printf '['
   while [ "$#" -ge 2 ]; do
-    printf '  \xe2\x9d\xaf %s\n    Version: 1.0.0\n    Scope: %s\n    Status: enabled\n\n' "$1" "$2"
+    printf '%s{"id":"%s","version":"1.0.0","scope":"%s","enabled":false}' "$separator" "$1" "$2"
+    separator=,
     shift 2
   done
+  printf ']\n'
 }
+
+# Exercise setup's plugin phase with the real scope parsers and an in-memory
+# CLI. Installing an existing plugin would re-enable it.
+setup_plugin_case() (
+  set -euo pipefail
+  local scenario="$1" manifest="$FAKE_BIN/setup-manifest" operations="" status=0
+  local global=false project=false fresh=absent
+  printf '%s\n' 'global@test' '# [per-project]' 'project@test' 'fresh@test' > "$manifest" || return 1
+  run() { "$@"; }
+  claude() {
+    case "$*" in
+      'plugin marketplace list --json')
+        case "$scenario" in
+          marketplace) printf '[]'; return 9 ;;
+          lookup) printf '[] [' ;;
+          market_missing) printf '[{"source":"directory"}]' ;;
+          market_bad) printf '[{"name":"bad\\u0000name"}]' ;;
+          market_unknown) printf 'Configured marketplaces:\n' ;;
+          market_blank) return 0 ;;
+          bad_id_*|missing|during_marketplace|manifest_rewrite|refresh_market_failed) printf '[]' ;;
+          nocasematch) printf '[{"name":"TEST"}]' ;;
+          crlf_market) printf '[\r\n {"name":"test","source":"directory"}\r\n]\r\n' ;;
+          long)
+            jq -nc '[{name:"test"}] + [range(400) | {name:("other-\(.)-" + ("0" * 200))}]' ;;
+          *) printf '[{"name":"test","source":"directory"}]\n' ;;
+        esac
+        ;;
+      'plugin list --json')
+        case "$scenario" in
+          failed) return 9 ;;
+          incomplete) listing global@ user ;;
+          noscope) printf '[{"id":"global@test"}]' ;;
+          unknown) listing global@test future ;;
+          interrupted) printf '[{"id":"global@test","scope":"user"},' ;;
+          other) listing global@test local project@test project ;;
+          partial) listing other@test user; return 9 ;;
+          plugin_heading) printf 'Installed plugins:\n' ;;
+          plugin_multiple) printf '[] []' ;;
+          plugin_unknown) printf '{"error":"inventory unavailable"}' ;;
+          plugin_control) printf '[{"id":"glob\\u0000al@test","scope":"user"}]' ;;
+          plugin_blank) return 0 ;;
+          filter) printf '[{"scope":"user","id":null}]' ;;
+          crlf_plugins)
+            listing global@test user project@test user | awk '{printf "%s\r\n", $0}' ;;
+          cli_empty) listing builtin-example@builtin user ;;
+          cli_installed) listing global@test user project@test user builtin-example@builtin user ;;
+          synced) listing global@test user project@test user fresh@test synced other@synced synced ;;
+          empty) printf '[]' ;;
+          nocasematch) listing Global@Test user Project@test user ;;
+          removed_during_install)
+            if [[ -z "$operations" ]]; then listing project@test user; else printf '[]'; fi ;;
+          drain_stdin)
+            if [[ -n "$operations" ]]; then cat >/dev/null; fi
+            printf '[]' ;;
+          during_marketplace)
+            if [[ -z "$operations" ]]; then printf '[]'; else listing global@test user project@test user; fi ;;
+          refresh_market_failed)
+            if [[ -n "$operations" ]]; then printf '['; return 0; fi
+            listing global@test user project@test user ;;
+          during_install|refresh_install_failed)
+            if [[ -z "$operations" ]]; then
+              listing global@test user
+            elif [[ "$scenario" == refresh_install_failed ]]; then
+              printf '['
+            else
+              listing global@test user project@test user fresh@test user
+            fi ;;
+          long)
+            jq -nc '[{id:"global@test",scope:"user"},{id:"project@test",scope:"user"}] +
+              [range(400) | {id:("extra-\(.)-" + ("0" * 200) + "@test"),scope:"user"}]' ;;
+          *) listing global@test user project@test user ;;
+        esac
+        ;;
+      *)
+        operations+="|$*"
+        case "$*" in
+          'plugin install global@test') global=true ;;
+          'plugin install project@test')
+            project=true
+            if [[ "$scenario" == during_install ]]; then fresh=false; fi ;;
+          'plugin install fresh@test') fresh=true ;;
+          'plugin disable --scope user project@test') project=false ;;
+          'plugin disable --scope user fresh@test') fresh=false ;;
+          *) return 1 ;;
+        esac
+        ;;
+    esac
+  }
+  register_claude_marketplace() {
+    operations+="|register $1"
+    if [[ "$scenario" == manifest_rewrite ]]; then
+      printf '%s\n' 'global@test' 'fresh@test' '# [per-project]' 'project@test' 'late@test' > "$manifest.next" &&
+        mv "$manifest.next" "$manifest" || return 1
+    fi
+  }
+  if [[ "$scenario" == manifest ]]; then
+    manifest_per_project_plugins() { return 7; }
+  elif [[ "$scenario" == missing_marker ]]; then
+    printf() {
+      if [[ "$#" == 2 && "$1" == '%s' && "$2" == $'\n.' ]]; then return 0; fi
+      builtin printf "$@"
+    }
+  elif [[ "$scenario" == nocasematch ]]; then
+    shopt -s nocasematch
+  elif [[ "$scenario" == duplicate ]]; then
+    printf '%s\n' 'fresh@test' >> "$manifest" || return 1
+  elif [[ "$scenario" == bad_id_* ]]; then
+    case "$scenario" in
+      bad_id_bare) printf 'codex' ;;
+      bad_id_line) printf 'codex\n' ;;
+      bad_id_market) printf 'codex@\n' ;;
+      bad_id_name) printf '@example\n' ;;
+      bad_id_double) printf 'name@two@example\n' ;;
+      bad_id_space) printf 'name with spaces@example\n' ;;
+      bad_id_option) printf '%s\n' '--flag@example' ;;
+    esac >> "$manifest" || return 1
+  elif [[ "$scenario" == no_newline ]]; then
+    printf 'global@test\r\n# [per-project]\r\nproject@test\r\nfresh@test # scoped' > "$manifest" || return 1
+  elif [[ "$scenario" == manifest_nul ]]; then
+    printf 'another\000@test\n' >> "$manifest" || return 1
+  elif [[ "$scenario" == long ]]; then
+    # Long, already-installed IDs keep the number of actual installs small.
+    awk 'BEGIN {for (i=0; i<400; i++) printf "extra-%d-%0200d@test\n", i, 0}' >> "$manifest" || return 1
+  fi
+  configure_claude_plugins "$manifest" </dev/null > "$FAKE_BIN/phase-output" 2>&1 || status=$?
+  [[ "$status" == 0 ]] || return 1
+  local fresh_ops='|plugin install fresh@test|plugin disable --scope user fresh@test'
+  case "$scenario" in
+    empty|other|cli_empty|removed_during_install|drain_stdin)
+      [[ "$operations" == "|plugin install global@test|plugin install project@test|plugin disable --scope user project@test$fresh_ops" &&
+         "$global:$project:$fresh" == true:false:false ]] ;;
+    nocasematch)
+      [[ "$operations" == "|register test|plugin install global@test|plugin install project@test|plugin disable --scope user project@test$fresh_ops" &&
+         "$global:$project:$fresh" == true:false:false ]] ;;
+    missing|during_marketplace)
+      [[ "$operations" == "|register test$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
+    manifest_rewrite)
+      grep -qxF 'late@test' "$manifest" &&
+        [[ "$operations" == "|register test$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
+    during_install)
+      [[ "$operations" == '|plugin install project@test|plugin disable --scope user project@test' &&
+         "$global:$project:$fresh" == false:false:false ]] ;;
+    refresh_market_failed)
+      [[ "$operations" == '|register test' && "$global:$project:$fresh" == false:false:absent ]] &&
+        grep -Fq 'Skipping remaining plugin changes' "$FAKE_BIN/phase-output" ;;
+    refresh_install_failed)
+      [[ "$operations" == '|plugin install project@test|plugin disable --scope user project@test' &&
+         "$global:$project:$fresh" == false:false:absent ]] &&
+        grep -Fq 'Skipping remaining plugin changes' "$FAKE_BIN/phase-output" ;;
+    installed|long|no_newline|crlf_market|crlf_plugins|cli_installed|synced|duplicate)
+      [[ "$operations" == "$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
+    *)
+      [[ -z "$operations" && "$global:$project:$fresh" == false:false:absent ]] &&
+        grep -Fq 'Skipping plugin changes' "$FAKE_BIN/phase-output" ;;
+  esac
+)
+for inventory_case in failed partial filter manifest marketplace incomplete noscope unknown interrupted other lookup \
+  missing empty installed long plugin_heading plugin_unknown plugin_multiple plugin_control plugin_blank \
+  market_missing market_bad market_unknown market_blank missing_marker nocasematch crlf_plugins crlf_market \
+  cli_empty cli_installed synced during_marketplace manifest_rewrite during_install refresh_market_failed \
+  refresh_install_failed duplicate manifest_nul removed_during_install drain_stdin no_newline \
+  bad_id_bare bad_id_line bad_id_name bad_id_market bad_id_double bad_id_space bad_id_option; do
+  assert "setup preserves plugin choices ($inventory_case)" 'setup_plugin_case "$inventory_case"'
+done
 
 out="$(listing \
   typescript-lsp@claude-plugins-official user \
   render@claude-plugins-official project \
-  something@marketplace local | user_scoped_plugins)"
+  something@marketplace local | parse_plugin_inventory plugins)"
 assert "user-scope entry is extracted" \
   'grep -qxF "typescript-lsp@claude-plugins-official" <<<"$out"'
 assert "project-scope entry is not extracted" \
@@ -1409,19 +1570,12 @@ assert "project-scope entry is not extracted" \
 assert "local-scope entry is not extracted" \
   '! grep -qF "something@" <<<"$out"'
 
-# An entry with no Scope line, or one this parser does not know, is left out
-# so the caller reinstalls it. `claude plugin install` is idempotent.
-out="$(printf '  \xe2\x9d\xaf noscope@marketplace\n    Version: 1.0.0\n\n' | user_scoped_plugins)"
-assert "entry without a Scope line is not extracted" '[ -z "$out" ]'
-out="$(listing future@marketplace enterprise | user_scoped_plugins)"
-assert "entry with an unknown scope is not extracted" '[ -z "$out" ]'
-
 # Whole-line matching: a prefix must not satisfy a longer manifest entry.
-out="$(listing code-review@claude-plugins-official user | user_scoped_plugins)"
+out="$(listing code-review@claude-plugins-official user | parse_plugin_inventory plugins)"
 assert "extracted ids match whole lines only" \
   '! grep -qxF "code-review-2@claude-plugins-official" <<<"$out"'
 
-out="$(printf '' | user_scoped_plugins)"
+out="$(printf '[]' | parse_plugin_inventory plugins)"
 assert "empty listing extracts nothing" '[ -z "$out" ]'
 
 echo
