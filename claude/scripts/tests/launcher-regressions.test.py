@@ -632,7 +632,11 @@ cct "$@"
             self.assertEqual(destination.resolve(), setup_repo / ".tmux.conf")
 
     def test_dotfiles_dev_dir_override_preserves_launcher_health_and_companion_lookup(self):
-        installed_dev = self.root / "installed-dev"
+        # Project keys flatten the absolute checkout path into one filename.
+        # Keep that path short even when the fixture HOME is under a long TMPDIR.
+        checkout = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(checkout.cleanup)
+        installed_dev = Path(checkout.name).resolve() / "installed-dev"
         setup_repo = self.copy_setup_repo(installed_dev / "dotfiles", include_launchers=True)
         # check-skill-refs.sh is an advisory `|| true` scanner covered by its own
         # suite and adds ~11s per check-claude.sh invocation once settings.json exists.
