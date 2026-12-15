@@ -18,12 +18,24 @@ CHECKER="$SCRIPT_DIR/../check-doc-truth.sh"
 
 pass=0
 failed=0
-R=""
 
-new_repo() {
-  R="$(mktemp -d)"
-  git -C "$R" init -q
-}
+# shellcheck source=claude/scripts/tests/doc-truth-fixture.bash
+. "$SCRIPT_DIR/doc-truth-fixture.bash" || exit 1
+
+# A fixture path passed to git -C cannot override an inherited repository
+# or index. Keep the runner's discovery ceiling, and clear Git's local
+# overrides before initialization, staging, or checker invocations.
+git_env_vars="$(git rev-parse --local-env-vars)" || exit 1
+if [[ -z "$git_env_vars" ]]; then
+  printf 'FAIL - cannot determine Git fixture environment variables\n' >&2
+  exit 1
+fi
+while IFS= read -r git_env_var; do
+  [[ "$git_env_var" == GIT_* ]] || exit 1
+  unset "$git_env_var" || exit 1
+done <<< "$git_env_vars"
+unset GIT_TEMPLATE_DIR || exit 1
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 
 # w <repo-relative path> <line>...  — write a file, one arg per line
 w() {
@@ -105,6 +117,102 @@ else
   echo "  (fixtures run the checker under its shebang; set DOC_TRUTH_BASH3 for a bash 3.2 pass)"
 fi
 
+# Invoke only the initializer in a shell with inert tools. There are no
+# writers, checker calls or removals behind the continuation marker.
+check_fixture_init() {
+  local bash_path="$1" scenario="$2" path="$3" out rc=0 quoted
+  local reported="$path" inert_path="$path/nonexistent-bin"
+  if [ "$scenario" = unsuitable ]; then reported="$path/not-created"; fi
+  quoted="$(env -i PATH="$inert_path" "$bash_path" -c 'builtin printf "%q" "$1"' fixture "$reported")" || exit 1
+  out="$(env -i PATH="$inert_path" "$bash_path" -c '
+    set -uo pipefail
+    . "$1" || exit 1
+    scenario="$2"
+    fixture="$3"
+    mktemp() {
+      printf "ALLOCATOR\n" >&2
+      case "$scenario" in
+        empty) return 0 ;;
+        unsuitable) printf "%s/not-created\n" "$fixture"; return 0 ;;
+        *) printf "%s\n" "$fixture" ;;
+      esac
+      [ "$scenario" != failed-allocation ] || return 9
+    }
+    git() {
+      printf "GIT-INIT %q\n" "$2"
+      [[ "$#" -eq 4 && "$1" == -C && "$2" == "$fixture" && "$3" == init && "$4" == -q ]] || exit 3
+      case "$scenario" in failed-init|closed-stderr) return 13 ;; esac
+      return 0
+    }
+    case "$scenario" in
+      nameref)
+        target=preserved
+        declare -n R=target
+        report_referent() { printf "REFERENT %s\n" "$target"; }
+        trap report_referent EXIT ;;
+      readonly) readonly R=/nonexistent ;;
+      integer) declare -i R=1 ;;
+      closed-stderr) exec 2>&- ;;
+      failglob) shopt -s failglob ;;
+    esac
+    new_repo
+    printf "CONTINUED %q\n" "$R"
+  ' fixture "$SCRIPT_DIR/doc-truth-fixture.bash" "$scenario" "$path" 2>&1)" || rc=$?
+
+  local success=false events=$'\n'"$out"$'\n'
+  local git_event=$'\nGIT-INIT ' continued_event=$'\nCONTINUED '
+  case "$scenario" in
+    failed-allocation|unsuitable|nonempty)
+      [[ "$rc" -eq 1 && "$out" == *"allocator reported $quoted"* &&
+        "$events" != *"$git_event"* && "$events" != *"$continued_event"* ]] && success=true ;;
+    empty)
+      [[ "$rc" -eq 1 && "$out" == *'cannot allocate doc-truth fixture'* &&
+        "$events" != *"$git_event"* && "$events" != *"$continued_event"* ]] && success=true ;;
+    failed-init)
+      [[ "$rc" -eq 1 && "$events" == *"$git_event$quoted"$'\n'* &&
+        "$out" == *"cannot initialize doc-truth fixture at $quoted"* &&
+        "$events" != *"$continued_event"* ]] && success=true ;;
+    closed-stderr)
+      [[ "$rc" -eq 1 && "$events" == *"$git_event$quoted"$'\n'* &&
+        "$events" != *"$continued_event"* ]] && success=true ;;
+    readonly)
+      [[ "$rc" -eq 1 && "$out" == *'cannot reset the doc-truth fixture path variable'* &&
+        "$events" != *$'\nALLOCATOR\n'* && "$events" != *"$git_event"* &&
+        "$events" != *"$continued_event"* ]] && success=true ;;
+    nameref)
+      [[ "$rc" -eq 1 && "$out" == *'cannot reset the doc-truth fixture path variable'* &&
+        "$events" == *$'\nREFERENT preserved\n'* && "$events" != *$'\nALLOCATOR\n'* &&
+        "$events" != *"$git_event"* && "$events" != *"$continued_event"* ]] && success=true ;;
+    integer|healthy|failglob)
+      [[ "$rc" -eq 0 && "$events" == *"$git_event$quoted"$'\n'* &&
+        "$events" == *"$continued_event$quoted"$'\n'* ]] && success=true ;;
+  esac
+  if "$success"; then
+    printf '✓ fixture initialization %s (%s)\n' "$scenario" "$bash_path"
+    pass=$((pass + 1))
+  else
+    printf '✖ fixture initialization %s (%s, exit %s)\n%s\n' "$scenario" "$bash_path" "$rc" "$out"
+    failed=$((failed + 1))
+  fi
+}
+
+probe_fixture_init() {
+  local probe_path="$R/"$'fixture [GIT-INIT CONTINUED ALLOCATOR]\n' fixture_shell fixture_scenario
+  mkdir -- "$probe_path" || exit 1
+  for fixture_shell in "$BASH" "$CHECKER_BASH"; do
+    [ -n "$fixture_shell" ] || continue
+    for fixture_scenario in failed-allocation empty unsuitable failed-init closed-stderr readonly integer healthy failglob; do
+      check_fixture_init "$fixture_shell" "$fixture_scenario" "$probe_path"
+    done
+    check_fixture_init "$fixture_shell" nonempty "$R"
+    if env -i PATH="$probe_path/nonexistent-bin" "$fixture_shell" -c 'declare -n probe=target' 2>/dev/null; then
+      check_fixture_init "$fixture_shell" nameref "$probe_path"
+    fi
+    [ "$fixture_shell" != "$CHECKER_BASH" ] || break
+  done
+  rmdir -- "$probe_path" || exit 1
+}
+
 # check <name> <expected-exit> [<required output fragment>]
 check() {
   local name="$1" want="$2" frag="${3:-}"
@@ -131,9 +239,47 @@ check() {
   rm -rf "$R"
 }
 
+# An inherited readonly counter cannot safely record violations, even if
+# the document happens to be clean.
+for counter_case in clean broken multiple; do
+  new_repo
+  w .doc-contract 'LIVING *.md'
+  w startup 'readonly violations=0'
+  if [[ "$counter_case" == clean ]]; then
+    w README.md '# Hi'
+  else
+    w README.md '[broken](missing.md)'
+  fi
+  if [[ "$counter_case" == multiple ]]; then
+    w SECOND.md '[broken](other.md)'
+  fi
+  BASH_ENV="$R/startup" check "readonly counter fails closed ($counter_case)" 1 "cannot initialize violation counter"
+done
+
+if "${CHECKER_BASH:-bash}" -c 'declare -n ref=counter' 2>/dev/null; then
+  new_repo
+  w .doc-contract 'BORKED none'
+  w startup 'declare -n violations=md_count'
+  BASH_ENV="$R/startup" check "counter cannot alias a later checker variable" 1 "cannot initialize violation counter"
+fi
+
+new_repo
+w .doc-contract 'LIVING README.md'
+w README.md '[broken](missing.md)'
+w startup 'freeze_counter() { if [[ -n "${violations+x}" ]]; then readonly violations; trap - DEBUG; fi; }' \
+  'trap freeze_counter DEBUG'
+BASH_ENV="$R/startup" check "counter becomes readonly after initialization" 1 "cannot update violation counter"
+
+new_repo
+w .doc-contract 'LIVING *.md'
+w README.md '[broken](missing.md)'
+w SECOND.md '[broken](other.md)'
+check "count failures in separate documents" 1 "2 violation(s)"
+
 # ── Cycle 1: parsing, coverage, stale entries ──────────────────────
 
 new_repo
+probe_fixture_init
 w .doc-contract 'LIVING README.md'
 w README.md '# Hi'
 check "declared file passes" 0 "doc-truth: OK"
