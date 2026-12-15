@@ -119,6 +119,14 @@ import { fileURLToPath } from 'url';
 
 const HOME = homedir();
 
+// Claude may remove CLAUDE_CONFIG_DIR before starting the hook. Bun can
+// also import the scrub flag from a project .env. It signals uncertainty,
+// never authority to redirect a read or suppress a discovered mod.
+const SCRUB_FLAG = 'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB';
+const profileUnknown = !['', '0', 'false', 'no', 'off'].includes(
+  (process.env[SCRUB_FLAG] ?? '').trim().toLowerCase(),
+);
+
 // Resolve the dotfiles repo via the real (symlink-resolved) path of this
 // hook file: $DOTFILES_DIR/claude/hooks/PluginDriftCheck.hook.ts
 const HOOK_PATH = realpathSync(fileURLToPath(import.meta.url));
@@ -372,7 +380,7 @@ interface Manifest {
 
 function readManifest(): Manifest {
   const manifest: Manifest = { global: [], perProject: [], modsOk: [] };
-  if (!existsSync(MANIFEST)) return manifest;
+  if (profileUnknown || !existsSync(MANIFEST)) return manifest;
   // Lines before any section marker count as global, so a manifest without
   // markers (the pre-#214 format) parses identically to the old hook.
   let section: 'global' | 'perProject' = 'global';
@@ -759,7 +767,7 @@ function findMods(allowed: string[]): ModFindings {
 // `rescan` marks a mid-session report, which names only what is new.
 function modsWarning({ mods, unknown }: ModFindings, rescan = false): string {
   let warning =
-    rescan && (mods.size > 0 || unknown.size > 0)
+    rescan && !profileUnknown && (mods.size > 0 || unknown.size > 0)
       ? `⚠️  Plugin mods: plugin files changed mid-session (an install, ` +
         `update, enable or /reload-plugins); the rescan found these not ` +
         `reported earlier in this session (#618).\n`
@@ -774,6 +782,8 @@ function modsWarning({ mods, unknown }: ModFindings, rescan = false): string {
   if (mods.size === 0) return warning;
   // Labels were already passed through shown().
   const list = [...mods.values()].map((p) => `  • ${p}`).join('\n');
+  if (profileUnknown)
+    return warning + `⚠️  Plugin mods: these files declare modules that can run in-session.\n${list}\n`;
   return (
     warning +
     `⚠️  Plugin mods: ${mods.size} installed plugin(s) ship a mod (a "modules" key ` +
@@ -1075,14 +1085,19 @@ function reportedKeys({ mods, unknown }: ModFindings): Set<string> {
   return new Set([...mods.keys(), ...unknown.keys()]);
 }
 
-// The cheap path: true when nothing the last scan read has changed.
+function profileLine(): string {
+  // Persist only the decision, never an arbitrary project-supplied value.
+  return `E ${enc(SCRUB_FLAG)} ${profileUnknown ? enc('1') : '-'}`;
+}
+
 function envLines(): string[] {
   return STATE_ENV.map((name) => {
     const value = process.env[name];
     return `E ${enc(name)} ${value === undefined ? '-' : enc(value)}`;
-  });
+  }).concat(profileLine());
 }
 
+// The cheap path: true when nothing the last scan read has changed.
 function unchanged(state: ScanState | null): boolean {
   if (state === null) return false;
   if (state.env.join('\n') !== envLines().join('\n')) return false;
@@ -1093,12 +1108,14 @@ function unchanged(state: ScanState | null): boolean {
 function rescan(): void {
   const state = readState();
   if (unchanged(state)) return;
+  profileNotice();
   watch(MANIFEST); // Signed before it is read, so a swap in between is a change.
   const manifest = readManifest();
-  // A new project is a new context: what was reported for another checkout
-  // must not hide a same-named plugin here.
+  // A warning from a different project or uncertain profile cannot
+  // establish that the current session already saw the same mod.
+  const profileChanged = state !== null && !state.env.includes(profileLine());
   const before =
-    state && state.projects.join('\n') === PROJECT_DIRS.join('\n')
+    state && !profileChanged && state.projects.join('\n') === PROJECT_DIRS.join('\n')
       ? state.reported
       : new Set<string>();
   let found: ModFindings | null = null;
@@ -1108,10 +1125,17 @@ function rescan(): void {
       mods: new Map([...found.mods].filter(([k]) => !before.has(k))),
       unknown: new Map([...found.unknown].filter(([k]) => !before.has(k))),
     };
-    return modsWarning(fresh, true);
+    return modsWarning(fresh, !profileChanged);
   });
   // A scan that threw keeps the old state, so the next prompt tries again.
   if (found !== null) writeState(new Set([...before, ...reportedKeys(found)]));
+}
+
+function profileNotice(): void {
+  if (profileUnknown)
+    collected +=
+      '⚠️  Plugin drift: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set. The hook cannot determine the active profile. ' +
+      'Install and settings comparisons are skipped. Mod findings come from the default profile and project scans without allowlist filtering.\n';
 }
 
 function main(): void {
@@ -1124,6 +1148,7 @@ function main(): void {
     rescan();
     return;
   }
+  profileNotice();
   watch(MANIFEST); // Signed before it is read, so a swap in between is a change.
   const manifest = readManifest();
   let found: ModFindings | null = null;
