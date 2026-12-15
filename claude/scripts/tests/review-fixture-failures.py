@@ -103,50 +103,110 @@ def require(condition, detail):
         raise RuntimeError(detail)
 
 
+def supervise_fixture(status_fd, command):
+    # Keep the private session leader alive after the fixture exits. Its
+    # unreaped PID reserves the group ID until after we signal descendants.
+    # Unblock the signals deferred during launch before starting the fixture.
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM})
+    completed = subprocess.run(command, stdin=subprocess.DEVNULL, check=False)
+    os.write(status_fd, f"{completed.returncode}\n".encode())
+    sys.stdin.buffer.read(1)
+
+
 def run_fixture(command, *, cwd, env, timeout):
-    with subprocess.Popen(
-        command,
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    ) as process:
-        try:
-            output, _ = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            # The runner, fixture and heartbeat belong to this private group.
+    with tempfile.TemporaryFile(dir=cwd) as output:
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb", buffering=0) as status:
+            process = None
+            # Defer interrupts until the new group's PID is available to clean up.
+            previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.communicate()
-            raise
-        return subprocess.CompletedProcess(command, process.returncode, output)
+                try:
+                    process = subprocess.Popen(
+                        [
+                            sys.executable,
+                            "-IB",
+                            __file__,
+                            "--supervise",
+                            str(writer),
+                            *command,
+                        ],
+                        cwd=cwd,
+                        env=env,
+                        stdin=subprocess.PIPE,
+                        stdout=output,
+                        stderr=subprocess.STDOUT,
+                        pass_fds=(writer,),
+                        start_new_session=True,
+                    )
+                finally:
+                    os.close(writer)
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+                ready, _, _ = select.select([status], [], [], timeout)
+                record = status.read(32) if ready else b""
+            finally:
+                if process is not None:
+                    with process:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+        output.seek(0)
+        captured = output.read()
+    if not ready:
+        raise subprocess.TimeoutExpired(command, timeout, output=captured)
+    if not record.endswith(b"\n") or not record[:-1].removeprefix(b"-").isdigit():
+        raise RuntimeError("fixture supervisor did not report a complete exit status")
+    return subprocess.CompletedProcess(command, int(record), captured)
 
 
-def probe_timeout(bash):
-    with tempfile.TemporaryDirectory(prefix="review-fixture-timeout-") as directory:
+def probe_descendant_lifetime(bash, mode):
+    with tempfile.TemporaryDirectory(prefix="review-fixture-lifetime-") as directory:
         lease = Path(directory) / "descendant"
+        marker = Path(directory) / "ready"
         os.mkfifo(lease, 0o600)
-        # This separate pipe stays open only while the descendant is alive.
+        # The separate pipe stays open only while the descendant is alive.
         with os.fdopen(os.open(lease, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader:
             command = [
                 bash,
                 "-c",
-                '( exec 3>"$1"; echo "descendant ready"; exec "$2" 5 >/dev/null 2>&1 ) & wait',
+                'mode="$1"; lease="$2"; marker="$3"; sleep="$4"; caller="$5"; '
+                '( exec 3>"$lease"; : > "$marker"; exec "$sleep" 10 >/dev/null 2>&1 ) & '
+                'until [[ -e "$marker" ]]; do "$sleep" 0.01; done; '
+                'case "$mode" in '
+                'normal) printf "fixture complete\\n"; exit 7 ;; '
+                'interrupt) kill -INT "$caller" ;; '
+                'terminate) kill -TERM "$caller" ;; '
+                "esac; wait",
                 "probe",
+                mode,
                 str(lease),
+                str(marker),
                 required_tool("sleep"),
+                str(os.getpid()),
             ]
             try:
-                run_fixture(command, cwd=directory, env={}, timeout=1)
-            except subprocess.TimeoutExpired as exc:
-                require(b"descendant ready" in (exc.output or b""), "descendant did not start")
-                ready, _, _ = select.select([reader], [], [], 1)
-                require(ready and reader.read(1) == b"", "descendant survived fixture timeout")
+                result = run_fixture(
+                    command, cwd=directory, env={}, timeout=1 if mode == "timeout" else 5
+                )
+            except subprocess.TimeoutExpired:
+                require(mode == "timeout", "unexpected fixture timeout")
+            except KeyboardInterrupt:
+                if mode != "interrupt":
+                    raise
+            except SystemExit as exc:
+                if mode != "terminate" or exc.code != 128 + signal.SIGTERM:
+                    raise
             else:
-                raise RuntimeError("fixture timeout did not fire")
+                require(
+                    mode == "normal"
+                    and result.returncode == 7
+                    and result.stdout == b"fixture complete\n",
+                    "fixture did not preserve the expected normal exit",
+                )
+            require(marker.is_file(), "descendant did not start")
+            ready, _, _ = select.select([reader], [], [], 1)
+            require(ready and reader.read(1) == b"", f"descendant survived fixture {mode}")
 
 
 def probe(bash, point, closed_stderr=False, newline_parent=False):
@@ -210,14 +270,24 @@ def probe(bash, point, closed_stderr=False, newline_parent=False):
             ) from exc
 
 
+def exit_on_termination(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 def main():
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, exit_on_termination)
     bash = str(Path(sys.argv[1]).resolve(strict=True))
-    probe_timeout(bash)
+    for mode in ("normal", "timeout", "interrupt", "terminate"):
+        probe_descendant_lifetime(bash, mode)
     for point in POINTS:
         probe(bash, point, newline_parent=(point == "extra-remote"))
     probe(bash, "extra-remote", closed_stderr=True)
-    print(f"ok   - {len(POINTS) + 1} isolated fixture setup failures and timeout cleanup")
+    print(f"ok   - {len(POINTS) + 1} isolated fixture setup failures and descendant cleanup")
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1] == "--supervise":
+        supervise_fixture(int(sys.argv[2]), sys.argv[3:])
+    else:
+        main()
