@@ -39,11 +39,20 @@ new_repo() {
 
 # commit <subject> — empty commit with the given subject verbatim.
 commit() {
-  git -C "$R" commit --allow-empty -q -m "$1"
+  local subject
+  git -C "$R" commit --allow-empty -q -m "$1" || return 1
+  subject="$(git -C "$R" log -1 --format=%s HEAD)" || return 1
+  [[ "$subject" == "$1" ]]
 }
 
 # check <name> <expected-exit> [<required output fragment>] -- <checker args...>
 check() {
+  # A bad base can short-circuit before the checker looks at HEAD.
+  git -C "$R" rev-parse --verify 'HEAD^{commit}' >/dev/null || exit 1
+  check_result "$@"
+}
+
+check_result() {
   local name="$1" want="$2" frag="${3:-}"
   shift 3
   [[ "${1:-}" == "--" ]] && shift
@@ -64,6 +73,23 @@ check() {
   rm -rf "$R"
 }
 
+# Check the same diagnostic for automatic, range and CI invocations.
+check_offender() {
+  local subject="$1" offender advice status=0
+  shift
+  offender="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
+  [[ "$offender" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || exit 1
+  advice="$(cd "$R" && "$REAL_CHECKER" "$@" 2>&1)" || status=$?
+  if [[ "$status" -ne 1 || "$advice" != *"Non-conventional"* || "$advice" != *$'\n'"  ${offender:0:9}  $subject"$'\n'* ||
+        "$advice" != *"Reword the listed commits"* || "$advice" == *"git rebase -i"* ]]; then
+    printf 'FAIL - expected rewording advice for the listed commit, got:\n%s\n' "$advice"
+    failed=$((failed + 1))
+  else
+    echo "ok   - offending commit and advice ($# arguments)"
+    pass=$((pass + 1))
+  fi
+}
+
 new_topic_repo() {
   new_repo
   git -C "$R" symbolic-ref HEAD refs/heads/topic || exit 1
@@ -75,9 +101,9 @@ new_topic_repo
 probe_status=0
 git -C "$R" show-ref --exists HEAD >/dev/null 2>&1 || probe_status=$?
 if [ "$probe_status" -eq 129 ]; then
-  check "older Git requests an explicit range" 1 "pass an explicit range" --
+  check_result "older Git requests an explicit range" 1 "pass an explicit range" --
 else
-  check "unborn HEAD has no commit to lint" 1 "cannot resolve HEAD to an object ID" --
+  check_result "unborn HEAD has no commit to lint" 1 "cannot resolve HEAD to an object ID" --
 
   new_topic_repo
   commit "chore: root" || exit 1
@@ -85,7 +111,8 @@ else
 
   new_topic_repo
   commit "unformatted root subject" || exit 1
-  check "missing default rejects a malformed root subject" 1 "unformatted root subject" --
+  check_offender "unformatted root subject"
+  rm -rf "$R"
 
   new_topic_repo
   commit "chore: base" || exit 1
@@ -138,7 +165,7 @@ commit "feat: add x" || exit 1
 commit "fix(scope): y" || exit 1
 head="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
 # Sanity: base..HEAD must contain exactly the two later commits.
-n="$(git -C "$R" rev-list --count "$base..HEAD")"
+n="$(git -C "$R" rev-list --count "$base..HEAD")" || exit 1
 [ "$n" -eq 2 ] || { echo "FAIL - setup: expected 2 commits in range, got $n"; failed=$((failed + 1)); }
 check "good: conventional subjects pass with two commit IDs" 0 "OK — 2 commit(s)" -- "$base" "$head"
 
@@ -147,19 +174,13 @@ new_repo
 commit "chore: init" || exit 1
 base="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
 commit "added stuff" || exit 1
-offender="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
-[[ "$offender" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || exit 1
-n="$(git -C "$R" rev-list --count "$base..HEAD")"
-[ "$n" -eq 1 ] || { echo "FAIL - setup: expected 1 commit in range, got $n"; failed=$((failed + 1)); }
-# A two-dot range is not a rebase upstream.
-status=0
-advice="$(cd "$R" && "$REAL_CHECKER" "$base..HEAD" 2>&1)" || status=$?
-if [[ "$status" -ne 1 || "$advice" != *$'\n'"  ${offender:0:9}  added stuff"$'\n'* ||
-      "$advice" != *"Reword the listed commits"* || "$advice" == *"git rebase -i"* ]]; then
-  printf 'FAIL - expected rewording advice for the listed commit, got:\n%s\n' "$advice"
-  failed=$((failed + 1))
-fi
-check "bad: non-conventional subject fails" 1 "Non-conventional" -- "$base" HEAD
+n="$(git -C "$R" rev-list --count "$base..HEAD")" || exit 1
+[ "$n" -eq 1 ] || { echo "FAIL - setup: expected 1 commit in range, got $n"; exit 1; }
+check_offender "added stuff" "$base..HEAD"
+check_offender "added stuff" "$base" HEAD
+head="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
+check_offender "added stuff" "$base" "$head"
+rm -rf "$R"
 
 # --- Case 3: revert auto-message is skipped ---------------------------------
 new_repo
@@ -245,14 +266,14 @@ check "fail-closed: bogus base SHA fails" 1 "failing closed" \
 # Git traces to stderr even when a traversal succeeds.
 new_repo
 commit "chore: init" || exit 1
-base="$(git -C "$R" rev-parse HEAD)" || exit 1
+base="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
 commit "feat: add fixture" || exit 1
 GIT_TRACE=1 check "explicit range lints exactly one commit with tracing enabled" \
   0 "OK — 1 commit(s)" -- "$base" HEAD
 
 new_repo
 commit "chore: init" || exit 1
-base="$(git -C "$R" rev-parse HEAD)" || exit 1
+base="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
 commit "feat: add fixture" || exit 1
 git -C "$R" update-ref refs/remotes/origin/main "$base" || exit 1
 git -C "$R" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main || exit 1
