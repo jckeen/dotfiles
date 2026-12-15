@@ -329,6 +329,12 @@ rm -rf "$R"
 new_repo
 approve_clean
 check "empty diff refuses a requested claim" 2 "No reviewable diff" --committed --no-issues --claim "check it"
+for flag in --claim --repro; do
+  check "$flag refuses a missing value" 64 "requires a value" "$flag"
+  check "$flag refuses a blank value" 64 "requires a value" "$flag" " "
+  check "$flag refuses a duplicate" 64 "duplicate $flag" "$flag" first "$flag" second
+  check "$flag refuses a switch as its value" 64 "requires a value" "$flag" --require=x
+done
 assert "empty requested review did not dispatch" "! test -e '$CODEX_FAKE_DIR/invoked'"
 rm -rf "$R"
 

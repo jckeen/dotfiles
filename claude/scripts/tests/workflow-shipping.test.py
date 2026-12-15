@@ -318,11 +318,21 @@ exit "${SCAN_RC:-0}"
                 self.env["GATE_RC"] = "2"
                 capture = self.root / "calls.gate-args"
                 capture.unlink(missing_ok=True)
-                result = self.run_wrapper(options=options)
+                result = self.run_wrapper(auto=False, options=options)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertEqual(
                     capture.read_text().split("\0")[:-1], ["--require", "--committed", *options]
                 )
+        self.assertNotIn("push", self.events())
+
+    def test_requested_review_does_not_push_even_with_confirmation_input(self):
+        result = self.run_wrapper(auto=False, stdin="Y\n", options=["--claim", "check"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Review-only invocation; nothing pushed", result.stdout)
+        self.assertNotIn("push", self.events())
+        rejected = self.run_wrapper(options=["--claim", "check"])
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("do not combine with --auto-push", rejected.stderr)
         self.assertNotIn("push", self.events())
 
     def test_wrapper_rejects_ambiguous_review_context(self):

@@ -440,8 +440,24 @@ while [[ $# -gt 0 ]]; do
     --no-issues)      FILE_ISSUES=false; shift ;;
     --dry-run)        DRY_RUN=true; shift ;;
     --require)        REQUIRED=1; shift ;;
-    --claim)          CLAIM="$2"; shift 2 ;;
-    --repro)          REPRO="$2"; shift 2 ;;
+    --claim|--repro)
+      value="${2-}"
+      case "${value%%=*}" in
+        --base|--committed|--uncommitted|--clean-worktree|--no-issues|--dry-run|--require|--claim|--repro|-h|--help)
+          red "$1 requires a value"; exit 64 ;;
+      esac
+      if [[ ! "$value" =~ [^[:space:]] ]]; then
+        red "$1 requires a value"; exit 64
+      fi
+      if [[ "$1" == --claim ]]; then
+        [[ -z "$CLAIM" ]] || { red "duplicate $1"; exit 64; }
+        CLAIM="$value"
+      else
+        [[ -z "$REPRO" ]] || { red "duplicate $1"; exit 64; }
+        REPRO="$value"
+      fi
+      shift 2
+      ;;
     -h|--help)        sed -n '2,71p' "$0"; exit 0 ;;
     *)                red "Unknown arg: $1 (try --help)"; exit 64 ;;
   esac

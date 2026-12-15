@@ -43,7 +43,7 @@
 #   review-and-push.sh /path/to/repo              # interactive (prompts before push)
 #   review-and-push.sh /path/to/repo --auto-push   # push automatically if safe
 #   REVIEW_LANE=codex review-and-push.sh /path/to/repo --claim 'claim' --repro 'check'
-#   Review context flags require the explicit Codex lane and force a full review.
+#   Review context flags require the explicit Codex lane and perform review only.
 #
 # Exit status:
 #   0  pushed, or declined at the confirmation prompt
@@ -122,6 +122,10 @@ while [[ $# -gt 0 ]]; do
 done
 if [[ "$REPO_COUNT" -ne 1 ]]; then
   echo "error: specify exactly one repository path" >&2
+  exit 1
+fi
+if [[ "$AUTO_PUSH" == true && ( "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ) ]]; then
+  echo "error: --claim and --repro are review-only; do not combine with --auto-push" >&2
   exit 1
 fi
 parse_args "${FILTERED_ARGS[@]}"
@@ -644,6 +648,10 @@ else
 fi
 [[ "$REVIEW_GATE_RC" -eq 0 ]] || exit "$REVIEW_GATE_RC"
 check_review_target
+if [[ "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
+  echo "Requested Codex review passed. Review-only invocation; nothing pushed."
+  exit 0
+fi
 
 if [[ "$AUTO_PUSH" != "true" ]]; then
   # Without a terminal `read -p` prints no prompt and fails at end of input, and
