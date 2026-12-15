@@ -1443,6 +1443,11 @@ setup_plugin_case() (
           synced) listing global@test user project@test user fresh@test synced other@synced synced ;;
           empty) printf '[]' ;;
           nocasematch) listing Global@Test user Project@test user ;;
+          removed_during_install)
+            if [[ -z "$operations" ]]; then listing project@test user; else printf '[]'; fi ;;
+          drain_stdin)
+            if [[ -n "$operations" ]]; then cat >/dev/null; fi
+            printf '[]' ;;
           during_marketplace)
             if [[ -z "$operations" ]]; then printf '[]'; else listing global@test user project@test user; fi ;;
           refresh_market_failed)
@@ -1501,11 +1506,11 @@ setup_plugin_case() (
     # Long, already-installed IDs keep the number of actual installs small.
     awk 'BEGIN {for (i=0; i<400; i++) printf "extra-%d-%0200d@test\n", i, 0}' >> "$manifest" || return 1
   fi
-  configure_claude_plugins "$manifest" > "$FAKE_BIN/phase-output" 2>&1 || status=$?
+  configure_claude_plugins "$manifest" </dev/null > "$FAKE_BIN/phase-output" 2>&1 || status=$?
   [[ "$status" == 0 ]] || return 1
   local fresh_ops='|plugin install fresh@test|plugin disable --scope user fresh@test'
   case "$scenario" in
-    empty|other|cli_empty)
+    empty|other|cli_empty|removed_during_install|drain_stdin)
       [[ "$operations" == "|plugin install global@test|plugin install project@test|plugin disable --scope user project@test$fresh_ops" &&
          "$global:$project:$fresh" == true:false:false ]] ;;
     nocasematch)
@@ -1537,7 +1542,7 @@ for inventory_case in failed partial filter manifest marketplace incomplete nosc
   missing empty installed long plugin_heading plugin_unknown plugin_multiple plugin_control plugin_blank \
   market_missing market_bad market_unknown market_blank missing_marker nocasematch crlf_plugins crlf_market \
   cli_empty cli_installed synced during_marketplace manifest_rewrite during_install refresh_market_failed \
-  refresh_install_failed duplicate manifest_nul; do
+  refresh_install_failed duplicate manifest_nul removed_during_install drain_stdin; do
   assert "setup preserves plugin choices ($inventory_case)" 'setup_plugin_case "$inventory_case"'
 done
 

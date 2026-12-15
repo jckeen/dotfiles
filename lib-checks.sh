@@ -333,7 +333,10 @@ configure_claude_plugins() {
   fi
   inventory_stale=false
 
-  while IFS= read -r plugin; do
+  # Consume the snapshot in memory so a CLI reading stdin cannot drain it.
+  while [[ "$PLUGIN_IDS" == *$'\n'* ]]; do
+    plugin="${PLUGIN_IDS%%$'\n'*}"
+    PLUGIN_IDS="${PLUGIN_IDS#*$'\n'}"
     [ -z "$plugin" ] && continue
     case "$plugin" in
       *@openai-codex)
@@ -344,20 +347,16 @@ configure_claude_plugins() {
         ;;
     esac
 
-    if plugin_list_contains "$INSTALLED_PLUGINS" "$plugin"; then
-      echo "  -> $plugin already installed"
-      continue
-    fi
     if "$inventory_stale"; then
       if ! read_setup_inventory plugins INSTALLED_PLUGINS list; then
         echo "  -> Skipping remaining plugin changes because the installed list could not be refreshed." >&2
         return 0
       fi
       inventory_stale=false
-      if plugin_list_contains "$INSTALLED_PLUGINS" "$plugin"; then
-        echo "  -> $plugin already installed"
-        continue
-      fi
+    fi
+    if plugin_list_contains "$INSTALLED_PLUGINS" "$plugin"; then
+      echo "  -> $plugin already installed"
+      continue
     fi
     per_project=false
     if plugin_list_contains "$PER_PROJECT_PLUGINS" "$plugin"; then
@@ -376,7 +375,7 @@ configure_claude_plugins() {
       echo "     (install failed — continuing)"
     fi
     inventory_stale=true
-  done <<< "$PLUGIN_IDS"
+  done
 }
 
 # dotfiles_dev_dir <dotfiles-dir> — the directory that holds the sibling
