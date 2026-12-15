@@ -42,12 +42,17 @@ class SyncTests(unittest.TestCase):
         self.python = self.tools / "python3"
         self.python.symlink_to(sys.executable)
 
-    def check(self, *warnings, calls=(), success=False):
+    def check(self, *warnings, calls=(), success=False, locale="C"):
         self.calls.write_text("")
         result = subprocess.run(
             [self.tools / "bash", *self.shell_options, SYNC],
             cwd=self.root,
-            env=dict(HOME=str(self.root), DOTFILES_DIR=str(self.root), PATH=str(self.tools)),
+            env=dict(
+                LC_ALL=locale,
+                HOME=str(self.root),
+                DOTFILES_DIR=str(self.root),
+                PATH=str(self.tools),
+            ),
             capture_output=True,
             text=True,
             timeout=5,
@@ -100,6 +105,40 @@ class SyncTests(unittest.TestCase):
         self.settings.symlink_to("missing")
         self.check("settings.json")
 
+    def test_ambiguous_manifest_refused_before_cli(self):
+        self.registry.write_text('{"plugins":{"old@m":[{}],"other@m":[{}]}}')
+        for python in (True, False):
+            if not python:
+                self.python.unlink()
+            for locale in ("C", "C.UTF-8"):
+                for text in (
+                    "#\u2003[Per-Project]\na@m",
+                    "\ufeff# [per-project]\na@m",
+                    "# [per-project]\na@m\u2003",
+                    "a@openai-codex\u00a0",
+                    "#\u3000removed: first@m\na@m",
+                    "a @m",
+                    "a@\0m",
+                    "# note\0text",
+                    "# comment\x01",
+                    "# [per-project]\n#\u00a0[global]\na@m",
+                    "# removed: old@m\u2028",
+                ):
+                    with self.subTest(python=python, locale=locale, text=text):
+                        self.manifest.write_text(text + "\n" + REMOVALS)
+                        self.check("manifest", "old@m", "other@m", locale=locale)
+                self.manifest.write_text("# Unicode — 日本語\n# [GLOBAL] — x\r\n a@m\t# 🦊")
+                self.check(calls=["plugin install a@m"], success=True, locale=locale)
+
+    def test_unicode_comments_preserve_scope_and_active_veto(self):
+        self.manifest.write_text("# removed: a@m\n# [Per-Project] — 日本語\r\na@m # note ➜")
+        for locale in ("C", "C.UTF-8"):
+            self.check(
+                calls=["plugin install a@m", "plugin disable --scope user a@m"],
+                success=True,
+                locale=locale,
+            )
+
     def test_missing_python(self):
         self.python.unlink()
         self.registry.unlink()
@@ -123,10 +162,29 @@ class SyncTests(unittest.TestCase):
                 self.python.chmod(0o700)
                 self.check("old@m", "other@m", "settings.json")
 
+    def test_failed_manifest_reader(self):
+        cat = self.tools / "cat"
+        real = cat.resolve()
+        cat.unlink()
+        cat.write_text(f'#!/bin/sh\n"{real}" "$@"\nexit 8\n')
+        cat.chmod(0o700)
+        self.check("manifest", "old@m", "other@m")
+
+    def test_incomplete_manifest_filter(self):
+        tr = self.tools / "tr"
+        tr.unlink()
+        tr.write_text('#!/bin/sh\nwhile IFS= read -r line; do echo "$line"; done\n')
+        tr.chmod(0o700)
+        self.check("manifest", "old@m", "other@m")
+
     def test_failed_filter_after_complete_response(self):
         tr = self.tools / "tr"
         tr.unlink()
-        tr.write_text("#!/bin/sh\ncat\nexit 8\n")
+        real = shutil.which("tr")
+        tr.write_text(f"""#!/bin/sh
+if [ "$1" = "-c" ]; then cat; exit 8; fi
+exec "{real}" "$@"
+""")
         tr.chmod(0o700)
         self.check("old@m", "other@m", "settings.json")
 

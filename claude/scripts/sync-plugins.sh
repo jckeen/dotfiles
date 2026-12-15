@@ -78,20 +78,43 @@ if ! selected_services="$(services_effective)"; then
   exit 1
 fi
 
-# Keep both manifest passes on the same text, including an unterminated last line.
-manifest_text=""
+# Convert NUL before Bash can silently drop it. Require one final SOH
+# and reject it anywhere else, even in a comment. Keep incomplete data
+# only for reporting pending removals.
+invalid=0
+if ! manifest_text="$( { cat -- "$MANIFEST" && printf '\001'; } | LC_ALL=C tr '\000' '\001')" ||
+   [[ "$manifest_text" != *$'\001' ]]; then
+  invalid=1
+fi
+manifest_text="${manifest_text%$'\001'}"$'\n'
+[[ "$manifest_text" != *$'\001'* ]] || invalid=1
 removed=()
 active_all=""
-while IFS= read -r line || [[ -n "$line" ]]; do
-  manifest_text+="$line"$'\n'
-  if [[ "$line" =~ ^[[:space:]]*#[[:space:]]*removed:[[:space:]]*([^[:space:]]+)[[:space:]]*$ ]]; then
-    removed+=("${BASH_REMATCH[1]}")
-    continue
-  fi
-  p="${line%%#*}"
-  p="${p//[[:space:]]/}"
-  [[ -z "$p" ]] || active_all+="$p"$'\n'
-done < "$MANIFEST"
+collect_manifest() {
+  local LC_ALL=C line p
+  # Use setup's ID grammar. Unicode text in comments is fine, but the
+  # hook's JS whitespace after # can hide a directive from C-locale awk.
+  local id='[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9_][a-zA-Z0-9_.-]*'
+  local space=$'\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf'
+  local ambiguous="^[[:space:]]*#[[:space:]]*($space)([[:space:]]|$space)*(\\[|removed:)"
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*#[[:space:]]*removed:[[:space:]]*($id)[[:space:]]*$ ]]; then
+      removed+=("${BASH_REMATCH[1]}")
+      continue
+    fi
+    if [[ "$line" =~ $ambiguous || "$line" =~ ^[[:space:]]*#[[:space:]]*removed: ]]; then
+      invalid=1
+    fi
+    p="${line%%#*}"
+    [[ "$p" =~ ^[[:space:]]*$ ]] && continue
+    if [[ "$p" =~ ^[[:space:]]*($id)[[:space:]]*$ ]]; then
+      active_all+="${BASH_REMATCH[1]}"$'\n'
+    else
+      invalid=1
+    fi
+  done <<<"$manifest_text"
+}
+collect_manifest
 case ",$selected_services," in
   *,claude,*) ;;
   *) exit 0 ;;
@@ -118,10 +141,10 @@ checked_selection() {
   [[ "$output" != *"$marker"* ]] || return 1
   printf '%s' "$output"
 }
-if ! selected="$(printf '%s%s\n' "$active_all" "$marker" | checked_selection)" ||
+if (( invalid )) || ! selected="$(printf '%s%s\n' "$active_all" "$marker" | checked_selection)" ||
    ! per_project="$(printf '%s# [per-project]\n%s\n' "$manifest_text" "$marker" |
-       manifest_per_project_plugins | checked_selection)"; then
-  echo "✘ Cannot determine plugin scopes" >&2
+       LC_ALL=C manifest_per_project_plugins | checked_selection)"; then
+  echo "✘ Cannot determine plugin scopes from manifest" >&2
   for p in "${pending[@]}"; do
     echo "✘ $p is marked removed but was not checked" >&2
   done
