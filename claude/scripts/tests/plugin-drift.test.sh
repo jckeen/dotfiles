@@ -20,6 +20,7 @@
 # hooks/hooks.json has a "modules" key, minus `# mods-ok:` lines — has its own
 # fixtures. Run directly; exit 1 on any failure.
 set -uo pipefail
+unset CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
 
 resolve_script_path() {
   local target="$1" dir
@@ -792,6 +793,76 @@ assert "a good entry beside hostile ones is still scanned" 'outline "  • good@
 assert "a known_marketplaces entry with a non-string path is named" \
   'outline "  • marketplace.json@badpath"'
 assert "the hook does not crash on its own error path" '! outgrep "PluginDriftCheck"'
+
+# A scrub signal may be inherited or loaded by Bun from the project. Either
+# way, never let it conceal mod evidence or select a purported active profile.
+python3 -IB - "$HOOK" <<'PY' || die "uncertain plugin profile"
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    home, project, dotfiles = root / "home", root / "project", root / "dotfiles"
+    project.mkdir()
+    (dotfiles / "claude").mkdir(parents=True)
+    (dotfiles / "claude/plugins.txt").write_text("wanted@market\n# mods-ok: prior@market\n")
+    plugins = home / ".claude/plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "installed_plugins.json").write_text('{"plugins":{"extra@market":[{"scope":"user"}]}}')
+    (home / ".claude/settings.json").write_text("{}")
+
+    def mod(path):
+        (path / "hooks").mkdir(parents=True)
+        (path / "hooks/hooks.json").write_text('{"modules":["./register.js"]}')
+
+    def event(start=False, **extra):
+        name = "SessionStart" if start else "UserPromptSubmit"
+        body = json.dumps(dict(session_id="profile", hook_event_name=name, cwd=str(project)))
+        env = dict(PATH=os.environ["PATH"], HOME=str(home), DOTFILES_DIR=str(dotfiles),
+                   XDG_CONFIG_HOME=str(home / ".config"), CLAUDE_PROJECT_DIR=str(project), **extra)
+        return subprocess.run(["bun", sys.argv[1]], cwd=project, env=env, input=body.encode(),
+                              capture_output=True, timeout=8, check=True).stdout.decode()
+
+    def unknown(out):
+        assert "cannot determine the active profile" in out, out
+        for text in ("sync-plugins.sh", "not installed", "Plugin drift (reverse)",
+                     "Plugin scoping:", "uninstall", "then allowlist", "private-path"):
+            assert text not in out, out
+
+    scrub = dict(CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="1")
+    unknown(event(True, **scrub))
+    assert event(**scrub) == ""
+    mod(plugins / "cache/market/prior/1")
+    mod(plugins / "cache/market/another/1")
+    local = project / ".claude/skills/local"
+    mod(local)
+    (local / ".claude-plugin").mkdir()
+    (local / ".claude-plugin/plugin.json").write_text('{"name":"local"}')
+    out = event(**scrub)
+    unknown(out)
+    for text in ("• prior@market", "• another@market", "• local@skills-dir"):
+        assert text in out, out
+    assert event(**scrub) == ""
+    out = event(CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="0")
+    assert "• another@market" in out and "• prior@market" not in out, out
+    assert "files changed mid-session" not in out, out
+    out = event(**scrub)
+    unknown(out)
+    assert "• prior@market" in out and "• another@market" in out, out
+    (project / ".env").write_text("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1\nCLAUDE_CONFIG_DIR=/private-path\n")
+    out = event(True)
+    unknown(out)
+    for text in ("• prior@market", "• another@market", "• local@skills-dir"):
+        assert text in out, out
+    (project / ".env").unlink()
+    out = event(True)
+    assert "sync-plugins.sh" in out and "Plugin drift (reverse)" in out, out
+    assert "• prior@market" not in out and "• another@market" in out, out
+PY
 
 # ── mid-session rescan on UserPromptSubmit (#618) ───────────────────────
 # A plugin installed after SessionStart is named on the next prompt; an
