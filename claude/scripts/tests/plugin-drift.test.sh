@@ -136,6 +136,80 @@ entry() { # entry <scope> — one installed_plugins.json install record
 MANIFEST_GLOBAL='# [global]
 typescript-lsp@claude-plugins-official'
 
+# Keep SessionStart bounded even with no FIFO writer. Read stdout alone:
+# advisories on stderr do not reach the session.
+python3 -IB - "$HOOK" <<'PY' || die "session registry and settings checks"
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+def check(kind, target):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = dict(PATH=os.environ["PATH"], HOME=tmp, DOTFILES_DIR=tmp,
+                   CLAUDE_PROJECT_DIR=tmp, XDG_CONFIG_HOME=tmp)
+        (root / "claude").mkdir()
+        (root / "claude/plugins.txt").write_text("wanted@market\n")
+        plugins = root / ".claude/plugins"
+        plugins.mkdir(parents=True)
+        hooks = plugins / "cache/market/confirmed/1/hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "hooks.json").write_text('{"modules":["./register.js"]}')
+        registry = plugins / "installed_plugins.json"
+        settings = root / ".claude/settings.json"
+        registry.write_text('{"plugins":{}}')
+        settings.write_text('{}')
+        path, key = ((registry, "plugins") if target == "registry"
+                     else (settings, "enabledPlugins"))
+        path.unlink()
+        if kind == "fifo":
+            os.mkfifo(path)
+        elif kind == "device":
+            path.symlink_to("/dev/null")
+        elif kind == "dangling":
+            path.symlink_to("missing")
+        elif kind == "oversized":
+            path.write_text('{"plugins":{}}' + " " * (1024 * 1024))
+        elif kind == "invalid bytes":
+            path.write_bytes(b'{"plugins":{},"extra":"\xff"}')
+        elif kind == "no map":
+            path.write_text("{}")
+        elif kind == "absent":
+            pass
+        elif kind in ("[]", "null", "false"):
+            path.write_text('{"' + key + '":' + kind + '}')
+        else:
+            path.write_text(kind)
+        result = subprocess.run(["bun", sys.argv[1]], cwd=tmp, env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                timeout=5, check=True)
+        out = result.stdout.decode()
+        evidence = (kind, target, out)
+        assert "Plugin mods:" in out and "• confirmed@market" in out, evidence
+        if kind != "absent":
+            assert "sync-plugins.sh" not in out, evidence
+        assert ("cannot verify " in out) == (kind != "absent"), evidence
+        if kind != "absent":
+            assert path.name in out, evidence
+        assert ("are not installed" in out) == (target == "settings" or kind == "absent"), evidence
+        assert ("are not enabled" in out) == (target == "registry"), evidence
+        assert "Plugin drift (reverse)" not in out and "wanted@market" in out, evidence
+
+for target in ("registry", "settings"):
+    for kind in ("absent", "dangling", "device", "fifo", "oversized", "invalid bytes",
+                 "[]", "null", "false", "[{}]", "{"):
+        check(kind, target)
+check("no map", "registry")
+PY
+
+run_hook $'first@market\nsecond@market' \
+  '{"plugins":{"first@market":{"version":"1"},"second@market":[{"installPath":"local"}]}}' \
+  '{"enabledPlugins":{"first@market":["option"],"second@market":false}}'
+assert "legacy installs and unknown enablement preserve independent boolean diagnostics" \
+  '[ "$rc" -eq 0 ] && ! outgrep "are not installed" && outgrep "cannot verify" && ! outgrep "first@market" && outgrep "• second@market"'
+
 # Manifest comments belong to the line, including lines ending in CRLF.
 # Positive scoping controls also catch dropping the annotated IDs entirely.
 for ending in lf crlf; do
