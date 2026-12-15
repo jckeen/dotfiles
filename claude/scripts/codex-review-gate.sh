@@ -479,6 +479,13 @@ if [[ -n "$GATE_RECEIPT_REQUEST_ID" ]]; then
     red "--receipt-request-id requires a committed review"
     exit 64
   fi
+fi
+
+# Explicit requests cannot degrade to a successful exemption.
+require_full_review() {
+  [[ -n "$CLAIM" || -n "$REPRO" || -n "$GATE_RECEIPT_REQUEST_ID" ]]
+}
+if require_full_review; then
   REQUIRED=1
 fi
 
@@ -641,7 +648,7 @@ PYSPACE
   exit 3
 fi
 if [[ "$NONSPACE" == 0 ]]; then
-  if [[ -n "$GATE_RECEIPT_REQUEST_ID" ]]; then
+  if require_full_review; then
     red "✖ No requested review can run: the review diff is empty."
     exit 2
   fi
@@ -702,7 +709,7 @@ gate_classify_tier
 if [[ -n "$CLAIM" || -n "$REPRO" ]]; then
   GATE_TIER=2
   GATE_TIER_REASON="full pass (adversarial claim/repro provided)"
-elif [[ -n "$GATE_RECEIPT_REQUEST_ID" ]]; then
+elif require_full_review; then
   GATE_TIER=2
   GATE_TIER_REASON="full pass (receipt request identifier provided)"
 fi

@@ -364,7 +364,22 @@ new_repo
 approve_clean
 check "empty diff cannot issue a bound approval" 2 "No requested review can run" \
   --committed --no-issues --receipt-request-id "$request"
+for option in --claim --repro; do
+  check "empty diff refuses direct $option" 2 "No requested review can run" \
+    --committed --no-issues "$option" "check it"
+done
 assert "empty requested review did not dispatch" "! test -e '$CODEX_FAKE_DIR/invoked'"
+assert "empty requested reviews do not produce a receipt" "! test -f '$R/.git/review-receipts/codex.json'"
+rm -rf "$R"
+
+new_repo
+approve_clean
+git -C "$R" switch -qc feature
+printf 'changed\n' >> "$R/code.txt"
+git -C "$R" commit -qam "change"
+: > "$CODEX_FAKE_DIR/output"
+check "direct claim cannot degrade to success" 3 "Codex produced no review output" \
+  --committed --no-issues --claim "check it"
 rm -rf "$R"
 
 # ── installed runtime preference and explicit override ─────────────────
