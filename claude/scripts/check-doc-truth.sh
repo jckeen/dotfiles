@@ -1,265 +1,267 @@
 #!/usr/bin/env bash
-# check-doc-truth.sh — portable doc-contract checker (ADR 0005).
-#
-# Asserts a repo's .doc-contract: every git-tracked *.md is declared in a
-# tier, HISTORICAL docs carry a point-in-time marker, relative links in
-# LIVING/GENERATED docs resolve, and BANNED patterns are absent from their
-# scoped tiers. Dependency-free: bash + git + grep + coreutils.
-#
-# Contract lines (first tier match wins, like .gitignore):
-#   LIVING|GENERATED|SOURCE|HISTORICAL  <bash glob, repo-relative>
-#   BANNED[:TIER[,TIER]]                <grep -Ei regex>
-#     (unscoped BANNED applies to LIVING,GENERATED,SOURCE)
-#   # comments and blank lines ignored
-# Markdown link scans and BANNED regexes use the C locale. BANNED matches
-# bytes with ASCII case folding. Tier globs use the caller's locale.
-#
-# Usage: check-doc-truth.sh [contract-path]     (default: .doc-contract)
-# Exit: 0 clean, 1 on any violation or malformed contract.
-# Requires bash 3.2+ — the macOS system bash (#424). Two constraints follow,
-# both asserted by tests/doc-truth.test.sh: no bash-4-only builtins (mapfile,
-# readarray, declare -A, ${v,,}), and no bare ${arr[@]} value expansion —
-# under `set -u` bash 3.2 calls that unbound when the array is empty. Iterate
-# by index instead: ${!arr[@]} and ${#arr[@]} are safe on an empty array.
-#
-# Canonical copy: dotfiles claude/scripts/check-doc-truth.sh. Other repos get
-# a vendored copy via /drift-sweep bootstrap. DOC_TRUTH_VERSION=2
+# check-doc-truth.sh [contract-path] — run from anywhere in the repository.
+# Vendor this file alone. Requires Bash 3.2+, Python 3.9+, Git and grep -E.
+# See ADR 0005 for the rules and ADR 0011 for the input and runtime contract.
+# DOC_TRUTH_VERSION=3
 
-set -uo pipefail
-
-CONTRACT="${1:-.doc-contract}"
-
-if ! REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-  echo "✖ doc-truth: not inside a git repository" >&2
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "doc-truth: python3 required to verify input" >&2
   exit 1
 fi
-cd "$REPO_ROOT" || exit 1
+# Pass the program as one argument. A truncated here-document could end
+# before the call to main and leave the interpreter reporting success.
+# shellcheck disable=SC2016  # The embedded Bash program expands its own argv.
+exec python3 -IBS -c '
+import io
+import os
+import re
+import stat
+import subprocess
+import sys
 
-if [[ ! -f "$CONTRACT" ]]; then
-  echo "✖ doc-truth: contract '$CONTRACT' not found in $REPO_ROOT" >&2
-  exit 1
-fi
+if sys.version_info < (3, 9):
+    sys.exit("doc-truth: python3 3.9 or newer required")
 
-# Bash 3.2 can report success from printf -v on a readonly variable.
-# Reset inherited attributes and verify each write before trusting the count.
-set_violation_count() {
-  if ! builtin printf -v violations '%s' "$1" || [[ "${violations-}" != "$1" ]]; then
-    echo "✖ doc-truth: cannot $2 violation counter" >&2
-    exit 1
-  fi
-}
-# unset -v would clear the referent but keep a nameref attached. Older
-# shells without namerefs also lack the -R test.
-if builtin test -R violations 2>/dev/null || ! builtin unset -v violations; then
-  echo "✖ doc-truth: cannot initialize violation counter" >&2
-  exit 1
-fi
-set_violation_count 0 initialize
-fail() {
-  printf '✖ %s\n' "$1"
-  set_violation_count "$((violations + 1))" update
-}
+MAX_INPUT = 32 * 1024 * 1024
+TIERS = (b"LIVING", b"GENERATED", b"SOURCE", b"HISTORICAL")
+CONTRACT = os.fsencode(sys.argv[1] if len(sys.argv) > 1 else ".doc-contract")
 
-# ── Parse the contract ─────────────────────────────────────────────
-TIER_NAMES=()
-TIER_GLOBS=()
-BANNED_RES=()
-BANNED_SCOPES=()
 
-lineno=0
-while IFS= read -r raw || [[ -n "$raw" ]]; do
-  lineno=$((lineno + 1))
-  line="${raw%$'\r'}"
-  [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
-  keyword="${line%%[[:space:]]*}"
-  rest="${line#"$keyword"}"
-  rest="${rest#"${rest%%[![:space:]]*}"}"
-  rest="${rest%"${rest##*[![:space:]]}"}"
-  case "$keyword" in
-    LIVING | GENERATED | SOURCE | HISTORICAL)
-      if [[ -z "$rest" ]]; then
-        fail "$CONTRACT:$lineno — contract — $keyword line has no path"
-        continue
-      fi
-      TIER_NAMES+=("$keyword")
-      TIER_GLOBS+=("$rest")
-      ;;
-    BANNED | BANNED:*)
-      if [[ -z "$rest" ]]; then
-        fail "$CONTRACT:$lineno — contract — BANNED line has no regex"
-        continue
-      fi
-      printf '' | LC_ALL=C grep -qiE -- "$rest" 2>/dev/null
-      if [[ "$?" -ge 2 ]]; then
-        fail "$CONTRACT:$lineno — contract — BANNED regex is invalid: /$rest/"
-        continue
-      fi
-      scope="LIVING,GENERATED,SOURCE"
-      if [[ "$keyword" == BANNED:* ]]; then
-        scope="${keyword#BANNED:}"
-        if [[ -z "$scope" ]]; then
-          fail "$CONTRACT:$lineno — contract — BANNED scope list is empty"
-          continue
-        fi
-        scope_ok=1
-        for s in ${scope//,/ }; do
-          case "$s" in
-            LIVING | GENERATED | SOURCE | HISTORICAL) ;;
-            *)
-              fail "$CONTRACT:$lineno — contract — unknown BANNED scope '$s'"
-              scope_ok=0
-              ;;
-          esac
-        done
-        [[ "$scope_ok" -eq 1 ]] || continue
-      fi
-      BANNED_RES+=("$rest")
-      BANNED_SCOPES+=("$scope")
-      ;;
-    *)
-      fail "$CONTRACT:$lineno — contract — unknown keyword '$keyword'"
-      ;;
-  esac
-done < "$CONTRACT"
+def error(message):
+    sys.stderr.buffer.write(os.fsencode(message) + b"\n")
+    return 1
 
-# ── Rule 1: coverage — every tracked markdown file has a tier ──────
-tier_of() {
-  local f="$1" i
-  for i in "${!TIER_GLOBS[@]}"; do
-    # shellcheck disable=SC2053  # RHS is intentionally a glob
-    if [[ "$f" == ${TIER_GLOBS[$i]} ]]; then
-      printf '%s' "${TIER_NAMES[$i]}"
-      return 0
-    fi
-  done
-  return 1
-}
 
-# Read from a process substitution rather than a pipe so the loop body runs in
-# this shell and `fail` updates the shared counter. (`mapfile` would be the
-# obvious reader, but bash 3.2 has no such builtin.) -z/-d '' because without
-# it git quotes and octal-escapes any path holding a space, quote or non-ASCII
-# byte, and the checker would then look for a file named after the escape.
-md_count=0
-FILES=()
-TIERS=()
-while IFS= read -r -d '' f; do
-  [[ -n "$f" ]] || continue
-  md_count=$((md_count + 1))
-  if tier="$(tier_of "$f")"; then
-    FILES+=("$f")
-    TIERS+=("$tier")
-  else
-    fail "$f — coverage — not declared in $CONTRACT (add a LIVING/GENERATED/SOURCE/HISTORICAL entry)"
-  fi
-done < <(git ls-files -z -- '*.md' '*.MD' '*.markdown')
+def git(*args):
+    result = subprocess.run(["git", *args], stdout=subprocess.PIPE)
+    if result.returncode:
+        raise ValueError(f"git {args[0]} failed (exit {result.returncode})")
+    return result.stdout
 
-# ── Rule 2: stale non-glob contract entries ────────────────────────
-for i in "${!TIER_GLOBS[@]}"; do
-  g="${TIER_GLOBS[$i]}"
-  [[ "$g" == *[\*\?\[]* ]] && continue
-  git ls-files --error-unmatch -- "$g" >/dev/null 2>&1 \
-    || fail "$CONTRACT — stale-entry — '${TIER_NAMES[$i]} $g' matches no tracked file"
+
+def identity(metadata):
+    return (metadata.st_dev, metadata.st_ino, metadata.st_size,
+            metadata.st_mtime_ns, metadata.st_ctime_ns)
+
+
+def read_input(path):
+    # Validate the descriptor opened for this read, including symlink targets.
+    # Never open a FIFO in blocking mode. Bound even a continuously growing file.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("expected a regular file")
+        if not 0 <= before.st_size <= MAX_INPUT:
+            raise ValueError(f"size outside supported range (limit {MAX_INPUT} bytes)")
+        with io.FileIO(fd, "rb", closefd=False) as source:
+            data = source.read(before.st_size + 1)
+            if data is None or len(data) != before.st_size or source.read(1) != b"":
+                raise ValueError("short read or input changed size")
+        if identity(before) != identity(os.fstat(fd)) or identity(before) != identity(os.stat(path)):
+            raise ValueError("input changed during read")
+        if b"\0" in data:
+            raise ValueError("binary input contains NUL")
+        return data
+    finally:
+        os.close(fd)
+
+
+def grep(flags, regex, data):
+    result = subprocess.run(
+        ["grep", flags, "--", regex], input=data, stdout=subprocess.PIPE,
+        env=dict(os.environ, LC_ALL="C"),
+    )
+    if result.returncode not in (0, 1) or (result.returncode == 0) != bool(result.stdout):
+        raise ValueError(f"grep {flags} failed or inconsistent (exit {result.returncode})")
+    return io.BytesIO(result.stdout)
+
+
+def parse_contract(data):
+    tiers, guards = [], []
+    failures = 0
+    for number, raw in enumerate(io.BytesIO(data), 1):
+        line = raw.strip()
+        if not line or line.startswith(b"#"):
+            continue
+        keyword, *args = line.split(None, 1)
+        where = f"{os.fsdecode(CONTRACT)}:{number} — contract — "
+        if keyword in TIERS:
+            if args:
+                tiers.append((keyword, args[0]))
+            else:
+                failures += error(where + "tier has no path")
+            continue
+        if keyword != b"BANNED" and not keyword.startswith(b"BANNED:"):
+            failures += error(where + "unknown keyword " + os.fsdecode(keyword))
+            continue
+        if not args:
+            failures += error(where + "BANNED line has no regex")
+            continue
+        scope = keyword.partition(b":")[2].split(b",") if b":" in keyword else TIERS[:3]
+        if any(name not in TIERS for name in scope):
+            failures += error(where + "unknown BANNED scope " + os.fsdecode(keyword))
+            continue
+        try:
+            grep("-iE", args[0], b"")
+        except (OSError, ValueError) as exc:
+            failures += error(where + f"invalid BANNED regex or scan-error ({exc})")
+            continue
+        guards.append((scope, args[0]))
+    return tiers, guards, failures
+
+
+# Keep the Bash glob engine and locale. Patterns are data in argv,
+# never shell code. Require an explicit index even for an unmatched path.
+TIER_MATCH = r"""
+shopt -u nocasematch || exit 1
+file=$1
+shift
+index=0
+for pattern do
+    if [[ "$file" == $pattern ]]; then break; fi
+    index=$((index + 1))
 done
+printf "%s" "$index"
+"""
 
-# ── Rule 3: HISTORICAL files carry a point-in-time marker ──────────
-for i in "${!FILES[@]}"; do
-  [[ "${TIERS[$i]}" == HISTORICAL ]] || continue
-  f="${FILES[$i]}"
-  head5="$(head -n 5 "$f")"
-  if grep -qi 'historical' <<<"$head5" && grep -qi 'point-in-time' <<<"$head5"; then
-    continue
-  fi
-  if grep -q '\*\*Status:\*\*' <<<"$head5" && grep -q '\*\*Date:\*\*' <<<"$head5"; then
-    continue # ADR-style header is an accepted temporal marker
-  fi
-  fail "$f — banner — HISTORICAL doc needs the point-in-time banner (or ADR Status/Date header) in its first 5 lines"
-done
 
-# ── Rule 4: dead relative links in LIVING + GENERATED ──────────────
-# Covers inline [text](target) and reference definitions [label]: target.
-# CHANGELOG* exempt: append-only narrative; old links rot legitimately.
-# Fenced code blocks and inline code spans are stripped first (regexes like
-# `[a-z](?:...)` would otherwise parse as links); blanked lines keep numbering.
-# BANNED (Rule 5) intentionally still sees code spans and fences.
-strip_code() {
-  awk '
-    /^[[:space:]]*(```|~~~)/ { infence = !infence; print ""; next }
-    infence                  { print ""; next }
-                             { gsub(/`[^`]*`/, ""); print }
-  '
-}
-check_link_target() { # file lineno raw-target dir
-  local f="$1" ln="$2" target="$3" dir="$4"
-  if [[ "$target" == \<* ]]; then
-    target="${target#<}"
-    target="${target%%>*}"
-  else
-    # strip markdown title forms: "title", 'title', (title)
-    target="${target%% \"*}"
-    target="${target%% \'*}"
-    target="${target%% (*}"
-  fi
-  case "$target" in
-    http://* | https://* | mailto:* | /* | "#"*) return 0 ;;
-  esac
-  target="${target%%#*}"
-  [[ -z "$target" ]] && return 0
-  target="${target//%20/ }"
-  [[ -e "$dir/$target" ]] \
-    || fail "$f:$ln — dead-ref — link target '$target' not found"
-}
+def tier_of(path, tiers):
+    # Privileged mode ignores startup files, exported functions and shell options.
+    result = subprocess.run(
+        ["bash", "-p", "-c", TIER_MATCH, "tier", path, *(glob for _, glob in tiers)],
+        stdout=subprocess.PIPE,
+    )
+    if result.returncode or not result.stdout.isdigit():
+        raise ValueError("Bash tier match failed")
+    index = int(result.stdout)
+    if index > len(tiers):
+        raise ValueError("invalid tier index")
+    return None if index == len(tiers) else tiers[index][0]
 
-check_document_links() {
-  local f="$1" dir="$2" stripped m ln rest target
-  local -x LC_ALL=C || return 1
-  stripped="$(strip_code < "$f")"
-  while IFS= read -r m; do
-    ln="${m%%:*}"
-    target="${m#*:}"
-    target="${target#"]("}"
-    target="${target%)}"
-    check_link_target "$f" "$ln" "$target" "$dir"
-  done < <(grep -onE '\]\([^)]+\)' <<<"$stripped" || true)
-  while IFS= read -r m; do
-    ln="${m%%:*}"
-    rest="${m#*:}"
-    target="${rest#*]:}"
-    target="${target#"${target%%[![:space:]]*}"}"
-    check_link_target "$f" "$ln" "$target" "$dir"
-  done < <(grep -onE '^[[:space:]]{0,3}\[[^]^][^]]*\]:[[:space:]]*(<[^>]*>|[^[:space:]]+)' <<<"$stripped" || true)
-}
 
-for i in "${!FILES[@]}"; do
-  t="${TIERS[$i]}"
-  [[ "$t" == LIVING || "$t" == GENERATED ]] || continue
-  f="${FILES[$i]}"
-  base="$(basename "$f")"
-  [[ "$base" == CHANGELOG* ]] && continue
-  [[ "$f" == changelog.d/* ]] && continue # fragments of CHANGELOG.md (#626)
-  dir="$(dirname "$f")"
-  check_document_links "$f" "$dir" || exit 1
-done
+def check_links(path, data):
+    failures = 0
+    fenced = False
+    for number, line in enumerate(io.BytesIO(data), 1):
+        if line.lstrip().startswith((b"```", b"~~~")):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        line = re.sub(rb"`[^`]*`", b"", line)
+        inline = re.finditer(rb"\]\(([^)]+)\)", line)
+        reference = re.finditer(rb"^\s{0,3}\[[^\]^][^\]]*\]:\s*(<[^>]*>|\S+)", line)
+        for matches in (inline, reference):
+            for match in matches:
+                target = match[1]
+                if target.startswith(b"<"):
+                    target = target[1:].partition(b">")[0]
+                else:
+                    target = re.split(rb""" ["\x27(]""", target, 1)[0]
+                target = target.partition(b"#")[0].replace(b"%20", b" ")
+                if not target or target.startswith((b"http://", b"https://", b"mailto:", b"/")):
+                    continue
+                if not os.path.exists(os.path.join(os.path.dirname(path), target)):
+                    failures += error(f"{os.fsdecode(path)}:{number} — dead-ref — "
+                                      f"link target \x27{os.fsdecode(target)}\x27 not found")
+    return failures
 
-# ── Rule 5: BANNED patterns absent from their scoped tiers ─────────
-for b in "${!BANNED_RES[@]}"; do
-  re="${BANNED_RES[$b]}"
-  scope=",${BANNED_SCOPES[$b]},"
-  for i in "${!FILES[@]}"; do
-    [[ "${TIERS[$i]}" == HISTORICAL ]] && continue # always exempt per ADR
-    [[ "$scope" == *",${TIERS[$i]},"* ]] || continue
-    f="${FILES[$i]}"
-    while LC_ALL=C IFS=: read -r ln _; do
-      [[ -n "$ln" ]] || continue
-      fail "$f:$ln — banned — matches /$re/ (scope: ${BANNED_SCOPES[$b]})"
-    done < <(LC_ALL=C grep -inE -- "$re" "$f" || true)
-  done
-done
 
-# ── Summary ────────────────────────────────────────────────────────
-if [[ "$violations" -gt 0 ]]; then
-  echo ""
-  echo "doc-truth: FAILED — $violations violation(s). Fix the doc or update $CONTRACT."
-  exit 1
-fi
-echo "doc-truth: OK — $md_count markdown files conform to $CONTRACT"
+def banned_lines(data, regex):
+    # A no-match exit alone cannot prove the scan reached the suffix. Check
+    # matching and inverse grep records against every numbered original line.
+    # Feed both from the same immutable bytes, with a final newline for BSD.
+    if data and not data.endswith(b"\n"):
+        data += b"\n"
+    hits = grep("-niE", regex, data)
+    misses = grep("-nviE", regex, data)
+    hit = hits.readline()
+    for number, line in enumerate(io.BytesIO(data), 1):
+        record = str(number).encode() + b":" + line
+        if record == hit:
+            yield number
+            hit = hits.readline()
+        elif record != misses.readline():
+            raise ValueError(f"incomplete grep output at line {number}")
+    if hit or misses.read(1):
+        raise ValueError("unexpected extra grep output")
+
+
+def check_document(path, tiers, guards):
+    name = os.fsdecode(path)
+    tier = tier_of(path, tiers)
+    failures = 0
+    if tier is None:
+        failures += error(f"{name} — coverage — not declared in {os.fsdecode(CONTRACT)}")
+    try:
+        data = read_input(path)
+    except (ValueError, OSError) as exc:
+        return failures + error(f"{name} — unreadable — {exc}")
+    if tier == b"HISTORICAL":
+        header = b"\n".join(data.split(b"\n", 5)[:5])
+        if not ((b"historical" in header.lower() and b"point-in-time" in header.lower())
+                or (b"**Status:**" in header and b"**Date:**" in header)):
+            return error(f"{name} — banner — missing historical marker in first five lines")
+        return 0
+    if tier in TIERS[:2] and not (os.path.basename(path).startswith(b"CHANGELOG")
+                                  or path.startswith(b"changelog.d/")):
+        failures += check_links(path, data)
+    for scope, regex in guards:
+        if tier in scope:
+            try:
+                for number in banned_lines(data, regex):
+                    failures += error(f"{name}:{number} — banned — matches /{os.fsdecode(regex)}/")
+            except (OSError, ValueError) as exc:
+                failures += error(f"{name} — scan-error — {exc}")
+    return failures
+
+
+def inventory():
+    # The delimiter alone cannot distinguish a complete stream from a prefix
+    # ending at a record boundary. Compare with a separate staged listing.
+    names = git("ls-files", "-z")
+    staged = git("ls-files", "--stage", "-z")
+    if any(stream and not stream.endswith(b"\0") for stream in (names, staged)):
+        raise ValueError("incomplete git ls-files inventory")
+    paths = names.split(b"\0")[:-1]
+    entries = staged.split(b"\0")[:-1]
+    if len(paths) != len(entries):
+        raise ValueError("git inventory changed or incomplete")
+    for path, record in zip(paths, entries):
+        if not path or record.partition(b"\t")[2] != path:
+            raise ValueError("inconsistent git inventory")
+    return set(paths)
+
+
+def main():
+    root = git("rev-parse", "--show-toplevel")
+    if not root.endswith(b"\n"):
+        raise ValueError("cannot determine repository root")
+    os.chdir(root[:-1])
+    try:
+        contract = read_input(CONTRACT)
+    except FileNotFoundError:
+        return error(f"contract {os.fsdecode(CONTRACT)} not found")
+    except (OSError, ValueError) as exc:
+        return error(f"{os.fsdecode(CONTRACT)} — unreadable — {exc}")
+    tiers, guards, failures = parse_contract(contract)
+    paths = inventory()
+    for tier, pattern in tiers:
+        if not any(c in pattern for c in b"*?[") and pattern not in paths:
+            failures += error(f"{os.fsdecode(CONTRACT)} — stale-entry — "
+                              f"\x27{os.fsdecode(tier)} {os.fsdecode(pattern)}\x27 matches no tracked file")
+    docs = sorted(path for path in paths if path.endswith((b".md", b".MD", b".markdown")))
+    for path in docs:
+        failures += check_document(path, tiers, guards)
+    if failures:
+        return error(f"doc-truth: FAILED — {failures} violation(s). Fix the doc or update {os.fsdecode(CONTRACT)}.")
+    print(f"doc-truth: OK — {len(docs)} markdown files conform to {os.fsdecode(CONTRACT)}")
+    return 0
+
+
+try:
+    sys.exit(main())
+except (ValueError, OSError) as exc:
+    sys.exit(f"doc-truth: scan-error — {exc}")
+' "$@"
