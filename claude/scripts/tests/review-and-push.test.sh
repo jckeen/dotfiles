@@ -393,21 +393,42 @@ require_gate_recording() {
   fi
 }
 
+capture_lane_output() {
+  local capture frame=$'\036'
+  # A failed pipe allocation can leave an empty capture with status zero.
+  # The trailer proves the wrapper was invoked and preserves its exit status.
+  if ! capture="$("$@" </dev/null 2>&1; builtin printf '%s%d%s' "$frame" "$?" "$frame")" ||
+    [[ "$capture" != *"$frame" ]]; then
+    printf 'FAIL - fixture could not capture the lane wrapper output\n' >&2
+    exit 1
+  fi
+  capture=${capture%"$frame"}
+  RC=${capture##*"$frame"}
+  if [[ "$capture" != *"$frame"* || ! "$RC" =~ ^[0-9]+$ ]]; then
+    printf 'FAIL - fixture could not capture the lane wrapper status\n' >&2
+    exit 1
+  fi
+  OUT=${capture%"$frame"*}
+  # Match the line ending behavior of a plain command substitution.
+  while [[ "$OUT" == *$'\n' ]]; do OUT=${OUT%$'\n'}; done
+  require_gate_recording
+}
+
 # run_lane [env assignments...] — invoke the symlinked script on $R.
 run_lane() {
-  OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD "$@" \
-    "$LANE_DIR/review-and-push.sh" "$R" --auto-push </dev/null 2>&1)"
-  RC=$?
-  require_gate_recording
+  capture_lane_output env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD "$@" \
+    "$LANE_DIR/review-and-push.sh" "$R" --auto-push
 }
 
 # want_gates <name> <expected gate log> — the dispatched gates, in order.
 want_gates() {
   local name="$1" want="$2" got
-  if ! got="$(cat "$GATE_LOG")"; then
+  if ! got="$(cat "$GATE_LOG" && builtin printf .)" || [[ "$got" != *. ]]; then
     printf 'FAIL - fixture could not read the gate recorder at %s\n' "$GATE_LOG" >&2
     exit 1
   fi
+  got=${got%.}
+  if [[ -n "$want" ]]; then want+=$'\n'; fi
   if [[ "$got" == "$want" ]]; then
     pass=$((pass + 1))
     echo "ok   - $name"
@@ -459,6 +480,23 @@ OUT="$(want_gates "no gate was dispatched" "" 2>&1)"
 RC=$?
 assert "unreadable recorder cannot satisfy a no-dispatch assertion" \
   '[[ "$RC" -eq 1 && "$OUT" == *"FAIL - fixture could not read the gate recorder"* ]]'
+
+rmdir "$GATE_LOG" || exit 1
+printf '%s\n' "$AGY_GATE" > "$GATE_LOG" || exit 1
+RC=0
+(
+  ulimit -n 4 || exit 2
+  want_gates "no gate was dispatched" ""
+) </dev/null > "$LANE_DIR/recorder-pipe.log" 2>&1 || RC=$?
+assert "failed recorder capture pipe cannot satisfy a no-dispatch assertion" \
+  '[[ "$RC" -eq 1 ]] && grep -Fq "FAIL - fixture could not read the gate recorder" "$LANE_DIR/recorder-pipe.log"'
+RC=0
+(
+  ulimit -n 4 || exit 2
+  run_lane
+) </dev/null > "$LANE_DIR/wrapper-pipe.log" 2>&1 || RC=$?
+assert "failed wrapper capture pipe is not a successful wrapper result" \
+  '[[ "$RC" -eq 1 ]] && grep -Fq "FAIL - fixture could not capture the lane wrapper output" "$LANE_DIR/wrapper-pipe.log"'
 clean_lane_repo
 
 # A baseline check that the fixture really reaches step 3, so every "only gate X
@@ -859,11 +897,7 @@ SENTINEL_WT="$(mktemp -d)" || exit 1
 [[ -n "$SENTINEL_WT" && -d "$SENTINEL_WT" ]] || exit 1
 printf 'keep me\n' > "$SENTINEL_WT/keep.txt"
 new_lane_repo notes.md "$SENTINEL_WT"
-OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
-  GATE_CLEAN_WT_ROOT="$SENTINEL_WT" \
-  "$LANE_DIR/review-and-push.sh" "$R" --auto-push </dev/null 2>&1)"
-RC=$?
-require_gate_recording
+run_lane GATE_CLEAN_WT_ROOT="$SENTINEL_WT"
 assert "tier-1 review-and-push ignores inherited GATE_CLEAN_WT_ROOT" "[ \"\$RC\" -eq 0 ] && [ -f '$SENTINEL_WT/keep.txt' ]"
 rm -rf "$SENTINEL_WT"
 clean_lane_repo
@@ -874,10 +908,8 @@ clean_lane_repo
 # The tier-1 diff gets an approved receipt with no reviewer, so this reaches the
 # confirmation step.
 new_lane_repo notes.md
-OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
-  "$LANE_DIR/review-and-push.sh" "$R" </dev/null 2>&1)"
-RC=$?
-require_gate_recording
+capture_lane_output env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
+  "$LANE_DIR/review-and-push.sh" "$R"
 assert "an approved run with no terminal exits 4" "[ \"\$RC\" -eq 4 ]"
 assert "it says why it did not push and how to" \
   "grep -qF -- \"approved but not pushed: no terminal to confirm on; re-run with --auto-push, or push \$(git -C \"\$R\" rev-parse HEAD) yourself\" <<<\"\$OUT\""
