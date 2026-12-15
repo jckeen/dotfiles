@@ -12,8 +12,8 @@
 #
 # Usage:
 #   check-commit-format.sh                 # lint from the default branch, or just HEAD
-#   check-commit-format.sh <base>..<head>  # explicit range (CI passes this)
-#   check-commit-format.sh <base> <head>   # two-arg form
+#   check-commit-format.sh <base>..<head>  # explicit range
+#   check-commit-format.sh <base> <head>   # CI form, required for searches
 
 set -euo pipefail
 
@@ -72,13 +72,57 @@ default_range() {
   printf '%s^!\n' "$tip"
 }
 
+# Git can warn about ambiguous names and still return an object ID. Trace
+# output is disabled only for endpoint validation, where stderr is checked
+# alongside stdout. Traversal retains the caller's Git trace settings.
+resolve_commit_endpoint() (
+  local endpoint="$1" oid trace || return 1
+  for trace in "${!GIT_TRACE@}"; do unset "$trace" || return 1; done
+  export GIT_TRACE2=0 GIT_TRACE2_EVENT=0 GIT_TRACE2_PERF=0 || return 1
+  if ! oid="$(git -c core.warnAmbiguousRefs=true rev-parse --verify --end-of-options "$endpoint" 2>&1)" ||
+     [[ ! "$oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    printf '%s\n' "$oid" >&2
+    return 1
+  fi
+  # Peeling the original expression can turn invalid reflog syntax into a
+  # valid commit. Peel only the single object Git has already resolved.
+  git rev-parse --verify --end-of-options "${oid}^{commit}"
+)
+
+cannot_resolve_range() {
+  echo "✖ check-commit-format: cannot resolve range '$RANGE' — failing closed." >&2
+  exit 1
+}
+
 # --- Resolve the commit range ---------------------------------
 if [[ $# -eq 2 ]]; then
   RANGE="$1..$2"
+  start="$1" end="$2"
 elif [[ $# -eq 1 ]]; then
   RANGE="$1"
-else
+  # A search can contain the delimiter. Separate arguments disambiguate it.
+  case "$RANGE" in
+    :/* | *..:/* | *'^{/'* | ..* | *.. | *...* | *..*..*) cannot_resolve_range ;;
+    *..*) ;;
+    *) cannot_resolve_range ;;
+  esac
+  # Two dots inside a revision expression can belong to the expression.
+  if git rev-parse --verify --quiet --end-of-options "$RANGE" >/dev/null 2>&1; then
+    cannot_resolve_range
+  fi
+  start="${RANGE%%..*}" end="${RANGE#*..}"
+elif [[ $# -eq 0 ]]; then
   RANGE="$(default_range)"
+else
+  echo "Usage: check-commit-format.sh [BASE..HEAD | BASE HEAD]" >&2
+  exit 2
+fi
+
+revision_args=("$RANGE")
+if [[ $# -ne 0 ]]; then
+  start_oid="$(resolve_commit_endpoint "$start")" || cannot_resolve_range
+  end_oid="$(resolve_commit_endpoint "$end")" || cannot_resolve_range
+  revision_args=("$start_oid..$end_oid" --)
 fi
 
 # --- Collect commit hashes in the range -----------------------
@@ -86,7 +130,7 @@ fi
 # fetch failure), git rev-list errors — we must NOT swallow that into an empty
 # "nothing to lint" pass, or a CI checkout glitch would silently disable the gate.
 # Keep Git diagnostics, including trace output, on stderr.
-if ! commits_raw="$(git rev-list --no-merges "$RANGE")"; then
+if ! commits_raw="$(git rev-list --no-merges "${revision_args[@]}")"; then
   echo "✖ check-commit-format: cannot resolve range '$RANGE' — failing closed." >&2
   exit 1
 fi

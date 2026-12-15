@@ -136,10 +136,11 @@ commit "chore: init"
 base="$(git -C "$R" rev-parse HEAD)"
 commit "feat: add x"
 commit "fix(scope): y"
+head="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
 # Sanity: base..HEAD must contain exactly the two later commits.
 n="$(git -C "$R" rev-list --count "$base..HEAD")"
 [ "$n" -eq 2 ] || { echo "FAIL - setup: expected 2 commits in range, got $n"; failed=$((failed + 1)); }
-check "good: conventional subjects pass" 0 "conventional" -- "$base" HEAD
+check "good: conventional subjects pass with two commit IDs" 0 "OK — 2 commit(s)" -- "$base" "$head"
 
 # --- Case 2: non-conventional subject fails ---------------------------------
 new_repo
@@ -169,6 +170,69 @@ check "skip-revert: revert auto-message passes" 0 "" -- "$base" HEAD
 new_repo
 commit "chore: init"
 check "empty-range: nothing to lint passes" 0 "nothing to lint" -- HEAD HEAD
+
+# Explicit syntax and endpoint semantics are tested against real Git data.
+new_repo || exit 1
+commit "feat: initial" || exit 1
+git -C "$R" tag initial HEAD || exit 1
+check "a search containing two dots is not accepted in single-argument form" \
+  1 "failing closed" -- ':/^feat..initial'
+
+new_repo || exit 1
+commit "feat: initial" || exit 1
+check "two arguments must resolve separately before constructing a range" \
+  1 "failing closed" -- ':/^feat' initial
+
+new_repo || exit 1
+commit "feat: initial" || exit 1
+commit "chore: follow up" || exit 1
+check "an explicitly delimited search endpoint resolves to one commit" \
+  0 "OK — 1 commit(s)" -- ':/^feat..initial' HEAD
+
+new_repo || exit 1
+commit "chore: init" || exit 1
+commit "feat: update" || exit 1
+check "tree is not a commit endpoint" 1 "failing closed" -- HEAD~1 'HEAD^{tree}'
+
+new_repo || exit 1
+printf '%s\n' 'fixture content' > "$R/blob" || exit 1
+git -C "$R" add -- blob || exit 1
+commit "chore: init" || exit 1
+check "blob is not a commit endpoint" 1 "failing closed" -- 'HEAD:blob' HEAD
+
+new_repo || exit 1
+commit "chore: init" || exit 1
+git -C "$R" branch fixture-base || exit 1
+commit "feat: update" || exit 1
+git -C "$R" tag fixture-base HEAD || exit 1
+git -C "$R" config core.warnAmbiguousRefs false || exit 1
+check "branch and tag sharing a short name are ambiguous" \
+  1 "failing closed" -- fixture-base HEAD
+
+new_repo || exit 1
+GIT_AUTHOR_DATE='2025-01-01T00:00:00Z' GIT_COMMITTER_DATE='2025-01-01T00:00:00Z' \
+  commit "chore: init" || exit 1
+base="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
+GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z' \
+  commit "feat: update" || exit 1
+reflog='HEAD@{2025-06-01 00:00:00 +0000}'
+[[ "$(git -C "$R" rev-parse --verify "$reflog")" == "$base" ]] || exit 1
+check "timestamped reflog endpoint resolves before traversal" \
+  0 "OK — 1 commit(s)" -- "$reflog..HEAD"
+
+new_repo || exit 1
+commit "chore: init" || exit 1
+commit "feat: update" || exit 1
+check "a reflog expression that expands to multiple revisions is rejected" \
+  1 "failing closed" -- 'HEAD@{0}^!' HEAD
+
+new_repo || exit 1
+commit "chore: init" || exit 1
+check "single-argument empty interval is valid" 0 "nothing to lint" -- HEAD..HEAD
+
+new_repo || exit 1
+commit "chore: init" || exit 1
+check "omitted interval endpoint is rejected" 1 "failing closed" -- ..HEAD
 
 # --- Case 5: unresolvable base fails closed ---------------------------------
 new_repo
