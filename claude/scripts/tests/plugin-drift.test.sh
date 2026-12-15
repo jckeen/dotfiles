@@ -1173,11 +1173,6 @@ assert "helper prints only per-project ids, in order" \
 out="$(printf 'x@m\r\n# [per-project]\r\ny@m\r\n' | manifest_per_project_plugins)"
 assert "helper strips CR line endings" '[ "$out" = "y@m" ]'
 
-# setup.sh §3b cannot run unattended (it needs a signed-in claude), so pin that
-# it consumes the same helper and disables at user scope.
-assert "setup.sh disables per-project plugins through the shared helper" \
-  'grep -q "manifest_per_project_plugins" "$SCRIPT_DIR/../../../setup.sh" && grep -q "plugin disable --scope user" "$SCRIPT_DIR/../../../setup.sh"'
-
 # ── sync-plugins.sh honours the saved service selection ─────────────────
 # The Codex plugin drives the Codex CLI. setup.sh skips it when Codex is not a
 # selected service, and the every-launch sync must agree or it reinstalls the
@@ -1339,6 +1334,71 @@ listing() { # listing <name> <scope> [<name> <scope> ...]
     shift 2
   done
 }
+
+# Exercise setup's plugin phase with the real scope parsers and an in-memory
+# CLI. Installing an existing plugin would re-enable it.
+setup_plugin_case() (
+  set -euo pipefail
+  local scenario="$1" manifest="$FAKE_BIN/setup-manifest" operations="" status=0
+  local global=false project=false fresh=absent
+  printf '%s\n' 'global@test' '# [per-project]' 'project@test' 'fresh@test' > "$manifest" || return 1
+  run() { "$@"; }
+  claude() {
+    case "$*" in
+      'plugin marketplace list')
+        [[ "$scenario" != marketplace ]] || return 9
+        printf '  ❯ test\n' ;;
+      'plugin list')
+        case "$scenario" in
+          failed) return 9 ;;
+          partial) listing other@test user; return 9 ;;
+          empty) return 0 ;;
+          *)
+            listing global@test user project@test user
+            if [[ "$scenario" == long ]]; then
+              awk 'BEGIN {for (i=0; i<400; i++) printf "  ❯ extra-%d@%0200d\n    Scope: user\n", i, 0}'
+            fi
+            ;;
+        esac
+        ;;
+      *)
+        operations+="|$*"
+        case "$*" in
+          'plugin install global@test') global=true ;;
+          'plugin install project@test') project=true ;;
+          'plugin install fresh@test') fresh=true ;;
+          'plugin disable --scope user project@test') project=false ;;
+          'plugin disable --scope user fresh@test') fresh=false ;;
+          *) return 1 ;;
+        esac
+        ;;
+    esac
+  }
+  if [[ "$scenario" == filter ]]; then
+    user_scoped_plugins() { cat >/dev/null; printf 'other@test\n'; return 8; }
+  elif [[ "$scenario" == manifest ]]; then
+    manifest_per_project_plugins() { return 7; }
+  elif [[ "$scenario" == long ]]; then
+    # Long, already-installed IDs keep the number of actual installs small.
+    awk 'BEGIN {for (i=0; i<400; i++) printf "extra-%d@%0200d\n", i, 0}' >> "$manifest" || return 1
+  fi
+  configure_claude_plugins "$manifest" > "$FAKE_BIN/phase-output" 2>&1 || status=$?
+  [[ "$status" == 0 ]] || return 1
+  local fresh_ops='|plugin install fresh@test|plugin disable --scope user fresh@test'
+  case "$scenario" in
+    empty)
+      [[ "$operations" == "|plugin install global@test|plugin install project@test|plugin disable --scope user project@test$fresh_ops" &&
+         "$global:$project:$fresh" == true:false:false ]] ;;
+    installed|long)
+      [[ "$operations" == "$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
+    *)
+      [[ -z "$operations" && "$global:$project:$fresh" == false:false:absent ]] &&
+        grep -Fq 'Skipping plugin changes' "$FAKE_BIN/phase-output" ;;
+  esac
+)
+for inventory_case in failed partial filter manifest marketplace empty installed long; do
+  assert "setup preserves plugin choices ($inventory_case)" 'setup_plugin_case "$inventory_case"'
+done
 
 out="$(listing \
   typescript-lsp@claude-plugins-official user \

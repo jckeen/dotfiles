@@ -250,6 +250,123 @@ manifest_per_project_plugins() {
   '
 }
 
+# setup.sh supplies run and service_selected after its authentication check.
+configure_claude_plugins() {
+  local PLUGIN_LIST="$1" MARKETPLACES MARKETPLACE_LIST mp
+  local INSTALLED_PLUGINS PER_PROJECT_PLUGINS line plugin per_project
+  # Finish reading both inventories before changing any marketplace or plugin.
+  # A partial listing can omit disabled plugins that installation would enable.
+  local listing
+  if ! listing="$(claude plugin list 2>/dev/null)" ||
+     ! INSTALLED_PLUGINS="$(user_scoped_plugins <<< "$listing")" ||
+     ! PER_PROJECT_PLUGINS="$(manifest_per_project_plugins < "$PLUGIN_LIST")"; then
+    echo "  -> Skipping plugin changes because the plugin list or scopes could not be read." >&2
+    return 0
+  fi
+
+  # Collect marketplaces referenced by the plugin list.
+  # Trim leading/trailing whitespace per line BEFORE awk so trailing spaces
+  # on plugins.txt entries don't end up in the marketplace name (M12).
+  MARKETPLACES="$(sed 's/[[:space:]]*$//; s/^[[:space:]]*//' "$PLUGIN_LIST" \
+    | awk -F'@' '/^[^#[:space:]]/ && NF==2 {print $2}' \
+    | sort -u)"
+
+  # Register each marketplace if not already known
+  if ! MARKETPLACE_LIST="$(claude plugin marketplace list 2>/dev/null)"; then
+    echo "  -> Skipping plugin changes because the marketplace list could not be read." >&2
+    return 0
+  fi
+  for mp in $MARKETPLACES; do
+    # The openai-codex marketplace carries the Codex plugin, which drives the
+    # Codex CLI: skip it when Codex is not a selected service rather than
+    # wiring a runtime the operator opted out of.
+    if [ "$mp" = "openai-codex" ] && ! service_selected codex; then
+      echo "  -> Marketplace $mp skipped (Codex not selected)"
+      continue
+    fi
+    # Match header lines like "  ❯ <marketplace-name>" (anchor on word boundaries)
+    if grep -E "❯[[:space:]]+${mp}([[:space:]]|$)" <<< "$MARKETPLACE_LIST" >/dev/null; then
+      echo "  -> Marketplace $mp already registered"
+    else
+      case "$mp" in
+        claude-plugins-official)
+          run claude plugin marketplace add github:anthropics/claude-plugins-official \
+            && echo "  -> Registered marketplace: $mp" \
+            || echo "  -> Failed to register marketplace: $mp (continuing)"
+          ;;
+        anthropic-agent-skills)
+          run claude plugin marketplace add github:anthropics/skills \
+            && echo "  -> Registered marketplace: $mp" \
+            || echo "  -> Failed to register marketplace: $mp (continuing)"
+          ;;
+        openai-codex)
+          run claude plugin marketplace add github:openai/codex-plugin-cc \
+            && echo "  -> Registered marketplace: $mp" \
+            || echo "  -> Failed to register marketplace: $mp (continuing)"
+          ;;
+        anthropic-plugin-directory)
+          # Built into Claude Code ("Built in (Anthropic Directory)" in
+          # `marketplace list`): there is nothing to register.
+          echo "  -> Marketplace $mp is built into Claude Code (no registration needed)"
+          ;;
+        soundcheck)
+          run claude plugin marketplace add github:thejefflarson/soundcheck \
+            && echo "  -> Registered marketplace: $mp" \
+            || echo "  -> Failed to register marketplace: $mp (continuing)"
+          ;;
+        *)
+          echo "  -> Unknown marketplace $mp — add registration logic to setup.sh or register manually"
+          ;;
+      esac
+    fi
+  done
+
+  # Install each plugin if not already installed
+  while IFS= read -r line; do
+    # Strip comments/whitespace
+    plugin="${line%%#*}"
+    plugin="$(echo "$plugin" | tr -d '[:space:]')"
+    [ -z "$plugin" ] && continue
+    case "$plugin" in
+      *@openai-codex)
+        if ! service_selected codex; then
+          echo "  -> $plugin skipped (Codex not selected; an existing install is left as-is)"
+          continue
+        fi
+        ;;
+    esac
+
+    # Read the whole list without a producer pipe. An early grep exit can
+    # otherwise make pipefail report a match as a missing plugin.
+    per_project=false
+    if grep -Fx -- "$plugin" <<< "$INSTALLED_PLUGINS" >/dev/null; then
+      echo "  -> $plugin already installed"
+      continue
+    elif [ "$?" -ne 1 ]; then
+      echo "  -> Skipping $plugin because the installed list could not be checked." >&2
+      continue
+    fi
+    if grep -Fx -- "$plugin" <<< "$PER_PROJECT_PLUGINS" >/dev/null; then
+      per_project=true
+    elif [ "$?" -ne 1 ]; then
+      echo "  -> Skipping $plugin because its scope could not be checked." >&2
+      continue
+    fi
+    echo "  -> Installing $plugin"
+    if run claude plugin install "$plugin"; then
+      # Install enables the plugin in the user enabledPlugins map; a
+      # [per-project] one must be enabled only by a project's own settings
+      # (#720). Same helper and command as sync-plugins.sh.
+      if "$per_project"; then
+        run claude plugin disable --scope user "$plugin" \
+          || echo "     (could not disable $plugin; it stays enabled globally — run: claude plugin disable --scope user $plugin)"
+      fi
+    else
+      echo "     (install failed — continuing)"
+    fi
+  done < "$PLUGIN_LIST"
+}
+
 # dotfiles_dev_dir <dotfiles-dir> — the directory that holds the sibling
 # repos (claude-memory, codex-memory, agy-memory). DOTFILES_DEV_DIR overrides
 # the derivation: the test suites run setup.sh and the check-* scripts against
