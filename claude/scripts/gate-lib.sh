@@ -328,6 +328,9 @@ gate_record_pass() {
   gate_claim
   args=(complete --snapshot "$GATE_RUN_DIR/snapshot.json" --outcome "$outcome")
   [[ -z "$output" ]] || args+=(--output "$output")
+  if [[ "$GATE_REVIEWER" == codex && -n "${GATE_RECEIPT_REQUEST_ID:-}" ]]; then
+    args+=(--request-id "$GATE_RECEIPT_REQUEST_ID")
+  fi
   [[ -z "${GATE_REQUESTED_MODEL:-}" ]] || args+=(--requested-model "$GATE_REQUESTED_MODEL")
   [[ -z "${GATE_OBSERVED_MODEL:-}" ]] || args+=(--observed-model "$GATE_OBSERVED_MODEL")
   [[ -z "${GATE_MODEL_EVIDENCE:-}" ]] || args+=(--model-evidence "$GATE_MODEL_EVIDENCE")

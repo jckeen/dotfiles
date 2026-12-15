@@ -42,12 +42,9 @@
 # Usage:
 #   review-and-push.sh /path/to/repo              # interactive (prompts before push)
 #   review-and-push.sh /path/to/repo --auto-push   # push automatically if safe
-#   REVIEW_LANE=codex review-and-push.sh /path/to/repo --claim 'claim' --repro 'check'
-#   Review context flags require explicit Codex. A passing gate records the
-#   normal review receipt, but this invocation does not publish issues or push.
 #
 # Exit status:
-#   0  pushed, stopped after a successful requested review, or declined at confirmation
+#   0  requested review verified without pushing, pushed, or declined confirmation
 #   1  refused or failed (dirty tree, tests, gate error, receipt, push); also
 #      an Antigravity exit 3 that REVIEW_LANE_FALLBACK=block or an unavailable
 #      Codex lane refuses to fall back from
@@ -71,49 +68,76 @@ source "$SCRIPT_DIR/gate-lib.sh"
 
 AUTO_PUSH=false
 
-# Keep review context as literal argv; do not reinterpret it as wrapper options.
+CODEX_ARGS=(--require --committed)
 FILTERED_ARGS=()
-REVIEW_CONTEXT_ARGS=()
-CLAIM_SEEN=false
-REPRO_SEEN=false
+HAVE_CLAIM=false
+HAVE_REPRO=false
 REPO_COUNT=0
+
+if [[ $# -eq 1 && "$1" == --help ]]; then
+  echo "Usage: review-and-push.sh <repo-path> [--auto-push] [--claim TEXT] [--repro CMD]"
+  echo "--claim and --repro require REVIEW_LANE=codex and verify a review without pushing."
+  echo '  REVIEW_LANE=codex review-and-push.sh . --claim "Quoted arguments stay intact" --repro "python3 -IB claude/scripts/tests/workflow-shipping.test.py ShippingTests.test_wrapper_codex_arguments -v"'
+  exit 0
+fi
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --auto-push) AUTO_PUSH=true ;;
     --full-auto) FILTERED_ARGS+=("$1") ;;
     --log-dir|--max-turns)
       case "${2-}" in
-        ""|-*) echo "error: $1 requires a value" >&2; exit 1 ;;
+        ""|-*)
+          echo "error: $1 requires a value (use ./ for paths beginning with a dash)" >&2
+          exit 1
+          ;;
       esac
+      if [[ "$1" == --max-turns && ! "$2" =~ ^[0-9]+$ ]]; then
+        echo "error: --max-turns requires a numeric value" >&2
+        exit 1
+      fi
       FILTERED_ARGS+=("$1" "$2")
       shift
       ;;
     --claim|--repro)
       value="${2-}"
       case "${value%%=*}" in
-        --claim|--repro|--base|--committed|--uncommitted|--clean-worktree|--no-issues|--dry-run|--require|--auto-push|--full-auto|--log-dir|--max-turns|-h|--help)
-          echo "error: $1 requires a value" >&2; exit 1 ;;
+        --claim|--repro|--auto-push|--full-auto|--log-dir|--max-turns|\
+        --base|--committed|--uncommitted|--clean-worktree|--no-issues|--dry-run|--require|--receipt-request-id|-h|--help)
+          echo "error: $1 requires a value" >&2
+          exit 1
+          ;;
       esac
       if ! gate_has_argument_value "$value"; then
-        echo "error: $1 requires a value" >&2; exit 1
+        echo "error: $1 requires a value" >&2
+        exit 1
       fi
       if [[ "${REVIEW_LANE:-}" != codex ]]; then
-        echo "error: $1 requires explicit REVIEW_LANE=codex" >&2; exit 1
+        echo "Usage error: $1 requires explicit REVIEW_LANE=codex" >&2
+        exit 1
       fi
       if [[ "$1" == --claim ]]; then
-        seen=$CLAIM_SEEN
-        CLAIM_SEEN=true
+        seen=$HAVE_CLAIM
+        HAVE_CLAIM=true
       else
-        seen=$REPRO_SEEN
-        REPRO_SEEN=true
+        seen=$HAVE_REPRO
+        HAVE_REPRO=true
       fi
       if [[ "$seen" == true ]]; then
-        echo "error: $1 may only be supplied once" >&2; exit 1
+        echo "Usage error: $1 may only be supplied once" >&2
+        exit 1
       fi
-      REVIEW_CONTEXT_ARGS+=("$1" "$value")
+      CODEX_ARGS+=("$1" "$value")
       shift
       ;;
-    -*) echo "error: unknown option $1 (use ./ for dash-prefixed paths)" >&2; exit 1 ;;
+    --claim=*|--repro=*)
+      echo "Usage error: pass --claim and --repro with a separate value, not with =" >&2
+      exit 1
+      ;;
+    -*)
+      echo "Usage error: unknown option (run --help alone; use ./ for paths beginning with a dash)" >&2
+      exit 1
+      ;;
     *)
       REPO_COUNT=$((REPO_COUNT + 1))
       FILTERED_ARGS+=("$1")
@@ -122,15 +146,12 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 if [[ "$REPO_COUNT" -ne 1 ]]; then
-  echo "error: specify exactly one repository path" >&2
+  echo "Usage error: specify exactly one repository path" >&2
   exit 1
 fi
-if [[ "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
-  if [[ "$AUTO_PUSH" == true ]]; then
-    echo "error: --claim and --repro stop after review; do not combine with --auto-push" >&2
-    exit 1
-  fi
-  REVIEW_CONTEXT_ARGS=(--no-issues "${REVIEW_CONTEXT_ARGS[@]}")
+if [[ "$AUTO_PUSH" == true && ( "$HAVE_CLAIM" == true || "$HAVE_REPRO" == true ) ]]; then
+  echo "Usage error: --claim and --repro are review-only and cannot be combined with --auto-push" >&2
+  exit 1
 fi
 parse_args "${FILTERED_ARGS[@]}"
 
@@ -564,14 +585,45 @@ fi
 # itself as supplementary, while the receipt check (which recomputes the
 # ordinary classification) still ships it — the forced full pass would be
 # honoured by the gate's message and by nothing else.
-if [[ "${GATE_FORCE_FULL:-0}" == "1" || "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
+if [[ "${GATE_FORCE_FULL:-0}" == "1" ]]; then
   REQUIRED_LANE=codex
 fi
 DISPATCH_LANE=$(gate_select_lane "$REQUIRED_LANE") || exit 1
 
+# Context-bearing requests are review-only. Git's optional local hook cannot
+# enforce an exact receipt at transport time, so this invocation never pushes.
+if [[ "$HAVE_CLAIM" == true || "$HAVE_REPRO" == true ]]; then
+  request_id=$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)') || exit 1
+  CODEX_ARGS+=(--no-issues --receipt-request-id "$request_id")
+fi
+
+collect_review_attempt() {
+  python3 -I -c '
+import re
+import sys
+
+marker = b"Review attempt " + sys.argv[1].encode("ascii") + b" "
+found = []
+for line in sys.stdin.buffer:
+    if line.startswith(marker):
+        found.append(line[len(marker):].rstrip(b"\r\n"))
+    else:
+        sys.stderr.buffer.write(line)
+        sys.stderr.buffer.flush()
+if len(found) == 1 and re.fullmatch(rb"[0-9a-f]{32}", found[0]):
+    print(found[0].decode("ascii"))
+' "$request_id"
+}
+
 run_review_gate() {
   case "$1" in
-    codex)       "$SCRIPT_DIR/codex-review-gate.sh" --require --committed ${REVIEW_CONTEXT_ARGS[@]+"${REVIEW_CONTEXT_ARGS[@]}"} ;;
+    codex)
+      if [[ "$HAVE_CLAIM" == true || "$HAVE_REPRO" == true ]]; then
+        expected_attempt=$("$SCRIPT_DIR/codex-review-gate.sh" "${CODEX_ARGS[@]}" | collect_review_attempt)
+      else
+        "$SCRIPT_DIR/codex-review-gate.sh" "${CODEX_ARGS[@]}"
+      fi
+      ;;
     antigravity) "$SCRIPT_DIR/antigravity-review-gate.sh" --require --committed ;;
     *)           echo "error: unknown review lane '$1'." >&2; return 1 ;;
   esac
@@ -650,19 +702,16 @@ else
     run_review_gate codex || REVIEW_GATE_RC=$?
   fi
 fi
-check_dispatched_receipt() {
-  python3 "$SCRIPT_DIR/review-receipt.py" check --repo "$REPO_DIR" --head "$REVIEWED_HEAD" \
-    --reviewer "$DISPATCH_LANE"
-}
-
 [[ "$REVIEW_GATE_RC" -eq 0 ]] || exit "$REVIEW_GATE_RC"
 check_review_target
-if [[ "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
-  if ! check_dispatched_receipt; then
-    echo "error: no valid Codex receipt after requested review; nothing pushed" >&2
+if [[ "$HAVE_CLAIM" == true || "$HAVE_REPRO" == true ]]; then
+  if [[ ! "${expected_attempt:-}" =~ ^[0-9a-f]{32}$ ]]; then
+    echo "error: the requested review did not report an identifiable attempt" >&2
     exit 1
   fi
-  echo "Requested Codex review passed and receipt verified; nothing pushed."
+  python3 "$SCRIPT_DIR/review-receipt.py" check --repo "$REPO_DIR" --head "$REVIEWED_HEAD" \
+    --reviewer codex --expected-request-id "$request_id" --expected-attempt "$expected_attempt" || exit 1
+  echo "Requested review verified. No push or issue publication was attempted."
   exit 0
 fi
 
@@ -696,6 +745,8 @@ check_destination
 # enforces the ADR-0008 requirement AND additionally requires the gate this run
 # performed to still be approved: a stronger lane that ran and then lost its
 # approval must not be able to ship on a weaker lane's older receipt.
-check_dispatched_receipt
-git push --no-follow-tags "${PUSH_CREATION_LEASE[@]}" -- "$PUSH_URL" "$REVIEWED_HEAD:$BRANCH_REF"
+python3 "$SCRIPT_DIR/review-receipt.py" check --repo "$REPO_DIR" --head "$REVIEWED_HEAD" \
+  --reviewer "$DISPATCH_LANE" || exit 1
+git push --no-follow-tags ${PUSH_CREATION_LEASE[@]+"${PUSH_CREATION_LEASE[@]}"} \
+  -- "$PUSH_URL" "$REVIEWED_HEAD:$BRANCH_REF"
 echo "Pushed."
