@@ -64,16 +64,83 @@ check() {
   rm -rf "$R"
 }
 
+new_topic_repo() {
+  new_repo
+  git -C "$R" symbolic-ref HEAD refs/heads/topic || exit 1
+}
+
+# Check the installed Git rather than claiming an automatic range on a
+# version that cannot distinguish an absent ref from other lookup errors.
+new_topic_repo
+probe_status=0
+git -C "$R" show-ref --exists HEAD >/dev/null 2>&1 || probe_status=$?
+if [ "$probe_status" -eq 129 ]; then
+  check "older Git requests an explicit range" 1 "pass an explicit range" --
+else
+  check "unborn HEAD has no commit to lint" 1 "cannot resolve HEAD to an object ID" --
+
+  new_topic_repo
+  commit "chore: root" || exit 1
+  check "missing default lints one conventional root commit" 0 "OK — 1 commit(s)" --
+
+  new_topic_repo
+  commit "unformatted root subject" || exit 1
+  check "missing default rejects a malformed root subject" 1 "unformatted root subject" --
+
+  new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" branch main || exit 1
+  commit "feat: first" || exit 1
+  commit "fix: second" || exit 1
+  git -C "$R" update-ref refs/heads/refs/remotes/origin/main HEAD || exit 1
+  check "missing remote default falls back to the exact local branch" 0 "OK — 2 commit(s)" --
+
+  new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" update-ref refs/tags/refs/heads/main HEAD || exit 1
+  commit "feat: first" || exit 1
+  commit "fix: second" || exit 1
+  check "a tag cannot stand in for an absent local branch" 0 "OK — 1 commit(s)" --
+
+  new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" update-ref refs/remotes/origin/trunk HEAD || exit 1
+  git -C "$R" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk || exit 1
+  commit "feat: first" || exit 1
+  git -C "$R" branch trunk || exit 1
+  commit "fix: second" || exit 1
+  check "remote selector takes precedence over the corresponding local branch" 0 "OK — 2 commit(s)" --
+
+  new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" branch main || exit 1
+  check "a real default already at HEAD produces an empty range" 0 "nothing to lint" --
+
+  new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" update-ref refs/remotes/origin/HEAD HEAD || exit 1
+  check "an existing direct origin HEAD is invalid" 1 "must be a symbolic ref" --
+
+  # This fault requires a loose ref file.
+  GIT_DEFAULT_REF_FORMAT=files new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" branch main || exit 1
+  mkdir -p "$R/.git/refs/remotes/origin" || exit 1
+  printf 'invalid ref record\n' > "$R/.git/refs/remotes/origin/main" || exit 1
+  check "an unreadable remote branch prevents local fallback" 1 "cannot inspect refs/remotes/origin/main" --
+fi
+
 # --- Case 1: all-conventional range passes ----------------------------------
 new_repo
 commit "chore: init"
 base="$(git -C "$R" rev-parse HEAD)"
 commit "feat: add x"
 commit "fix(scope): y"
+head="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
 # Sanity: base..HEAD must contain exactly the two later commits.
 n="$(git -C "$R" rev-list --count "$base..HEAD")"
 [ "$n" -eq 2 ] || { echo "FAIL - setup: expected 2 commits in range, got $n"; failed=$((failed + 1)); }
-check "good: conventional subjects pass" 0 "conventional" -- "$base" HEAD
+check "good: conventional subjects pass with two commit IDs" 0 "OK — 2 commit(s)" -- "$base" "$head"
 
 # --- Case 2: non-conventional subject fails ---------------------------------
 new_repo
@@ -104,6 +171,69 @@ new_repo
 commit "chore: init"
 check "empty-range: nothing to lint passes" 0 "nothing to lint" -- HEAD HEAD
 
+# Explicit syntax and endpoint semantics are tested against real Git data.
+new_repo || exit 1
+commit "feat: initial" || exit 1
+git -C "$R" tag initial HEAD || exit 1
+check "a search containing two dots is not accepted in single-argument form" \
+  1 "failing closed" -- ':/^feat..initial'
+
+new_repo || exit 1
+commit "feat: initial" || exit 1
+check "two arguments must resolve separately before constructing a range" \
+  1 "failing closed" -- ':/^feat' initial
+
+new_repo || exit 1
+commit "feat: initial" || exit 1
+commit "chore: follow up" || exit 1
+check "an explicitly delimited search endpoint resolves to one commit" \
+  0 "OK — 1 commit(s)" -- ':/^feat..initial' HEAD
+
+new_repo || exit 1
+commit "chore: init" || exit 1
+commit "feat: update" || exit 1
+check "tree is not a commit endpoint" 1 "failing closed" -- HEAD~1 'HEAD^{tree}'
+
+new_repo || exit 1
+printf '%s\n' 'fixture content' > "$R/blob" || exit 1
+git -C "$R" add -- blob || exit 1
+commit "chore: init" || exit 1
+check "blob is not a commit endpoint" 1 "failing closed" -- 'HEAD:blob' HEAD
+
+new_repo || exit 1
+commit "chore: init" || exit 1
+git -C "$R" branch fixture-base || exit 1
+commit "feat: update" || exit 1
+git -C "$R" tag fixture-base HEAD || exit 1
+git -C "$R" config core.warnAmbiguousRefs false || exit 1
+check "branch and tag sharing a short name are ambiguous" \
+  1 "failing closed" -- fixture-base HEAD
+
+new_repo || exit 1
+GIT_AUTHOR_DATE='2025-01-01T00:00:00Z' GIT_COMMITTER_DATE='2025-01-01T00:00:00Z' \
+  commit "chore: init" || exit 1
+base="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
+GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z' \
+  commit "feat: update" || exit 1
+reflog='HEAD@{2025-06-01 00:00:00 +0000}'
+[[ "$(git -C "$R" rev-parse --verify "$reflog")" == "$base" ]] || exit 1
+check "timestamped reflog endpoint resolves before traversal" \
+  0 "OK — 1 commit(s)" -- "$reflog..HEAD"
+
+new_repo || exit 1
+commit "chore: init" || exit 1
+commit "feat: update" || exit 1
+check "a reflog expression that expands to multiple revisions is rejected" \
+  1 "failing closed" -- 'HEAD@{0}^!' HEAD
+
+new_repo || exit 1
+commit "chore: init" || exit 1
+check "single-argument empty interval is valid" 0 "nothing to lint" -- HEAD..HEAD
+
+new_repo || exit 1
+commit "chore: init" || exit 1
+check "omitted interval endpoint is rejected" 1 "failing closed" -- ..HEAD
+
 # --- Case 5: unresolvable base fails closed ---------------------------------
 new_repo
 commit "chore: init"
@@ -124,8 +254,12 @@ base="$(git -C "$R" rev-parse HEAD)" || exit 1
 commit "feat: add fixture" || exit 1
 git -C "$R" update-ref refs/remotes/origin/main "$base" || exit 1
 git -C "$R" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main || exit 1
-GIT_TRACE=1 check "remote default lints exactly one commit with tracing enabled" \
-  0 "OK — 1 commit(s)" --
+if [ "$probe_status" -eq 129 ]; then
+  GIT_TRACE=1 check "traced automatic range on older Git requests explicit endpoints" 1 "pass an explicit range" --
+else
+  GIT_TRACE=1 check "remote default lints exactly one commit with tracing enabled" \
+    0 "OK — 1 commit(s)" --
+fi
 
 new_repo
 commit "chore: init" || exit 1
