@@ -358,6 +358,26 @@ GATE="$stale/codex-review-gate.sh" check "missing instruction classifier blocks 
 assert "missing classifier prevents dispatch" "[ ! -e '$CODEX_FAKE_DIR/invoked' ]"
 rm -rf "$R"
 
+# A failed retry must retire the prior approval for the same commit.
+prior_receipt_valid() {
+  python3 -IB "$SCRIPT_DIR/../review-receipt.py" check --repo "$R" --head "$prior_head" >/dev/null 2>&1
+}
+for retry in --committed --uncommitted --dry-run; do
+  new_repo
+  git -C "$R" checkout -qb feature || exit 1
+  echo committed >> "$R/code.txt"
+  git -C "$R" commit -qam work || exit 1
+  prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+  approve_clean
+  check "seed approval before $retry" 0 "Review receipt recorded" --committed --no-issues --require
+  assert "approval works before $retry" "prior_receipt_valid"
+  rm -f "$CODEX_FAKE_DIR/invoked"
+  GATE="$stale/codex-review-gate.sh" check "missing classifier rejects $retry" 2 "instruction classifier" "$retry" --no-issues --require
+  assert "missing classifier prevents $retry dispatch" "[ ! -e '$CODEX_FAKE_DIR/invoked' ]"
+  assert "missing classifier retires approval on $retry" "! prior_receipt_valid && [ ! -e '$R/.git/review-receipts/codex.json' ]"
+  rm -rf "$R"
+done
+
 # ── clean approve passes; prompt + fenced diff travel on stdin, never argv ──
 new_repo
 echo "SECRET_MARKER_XYZ = changed" >> "$R/code.txt"
@@ -2972,9 +2992,9 @@ assert "every post-review exit claims blocking output first" "[ -z \"\$(post_rev
 # fails its digest check instead of passing on identical bytes, and both
 # approve, so that check is the only thing that could fail them (a blocking
 # verdict exits 2 whether or not its request was intact).
-CONCURRENT_BARRIER="$(mktemp -d)" || exit 1
+CONCURRENT_BARRIER="$(mktemp -d "$SHIM_DIR/barrier.XXXXXX")" || exit 1
 [[ -n "$CONCURRENT_BARRIER" && -d "$CONCURRENT_BARRIER" ]] || exit 1
-CONCURRENT_ROOT="$(mktemp -d)" || exit 1
+CONCURRENT_ROOT="$(mktemp -d "$SHIM_DIR/concurrent.XXXXXX")" || exit 1
 [[ -n "$CONCURRENT_ROOT" && -d "$CONCURRENT_ROOT" ]] || exit 1
 # Checkout names are run names. Compose every checkout path directly so
 # a failed command substitution can never pass an empty -C or cd target (#934).

@@ -417,10 +417,6 @@ RECEIPT_HELPER="$SCRIPT_DIR/review-receipt.py"
 unset -f gate_codex_instruction_surface
 # shellcheck source=gate-lib.sh
 . "$SCRIPT_DIR/gate-lib.sh"
-if ! declare -F gate_codex_instruction_surface >/dev/null; then
-  red "Missing instruction classifier. Update gate-lib.sh alongside the gate."
-  exit 2
-fi
 
 # ─── Args ──────────────────────────────────────────────────────
 BASE=""
@@ -517,6 +513,11 @@ gate_cleanup() {
 
 trap finish_review EXIT
 gate_init_receipt
+# Refuse a partial install only after invalidating this lane's prior approval.
+if ! declare -F gate_codex_instruction_surface >/dev/null; then
+  red "Missing instruction classifier. Update gate-lib.sh alongside the gate."
+  exit 2
+fi
 if [[ "${CODEX_GATE_TIMEOUT+x}" == x ]]; then
   red "✖ CODEX_GATE_TIMEOUT is retired; unset it to use native foreground Codex execution."
   exit 3
