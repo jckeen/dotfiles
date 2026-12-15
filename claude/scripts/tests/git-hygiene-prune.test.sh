@@ -348,14 +348,17 @@ with tempfile.TemporaryDirectory() as tmp:
     git(root, "clone", "-q", "--template=", first, later)
     git(later, "branch", "x")
     git(later, "branch", "y")
-    tips = git(later, "rev-parse", "refs/heads/x", "refs/heads/y")
+    later_tips = git(later, "rev-parse", "refs/heads/x", "refs/heads/y")
     answers = b"n\nn\n"
     if reason == "remote default unavailable":
         git(root, "init", "-q", "--template=", "--bare", "-b", "main", origin)
     elif reason == "x — git branch -D failed":
         git(root, "clone", "-q", "--template=", "--bare", first, origin)
-        for branch in ("x", "y", "z"):
+        branches = ("x", "y", "z")
+        for branch in branches:
             git(first, "branch", branch)
+        first_refs = tuple(f"refs/heads/{branch}" for branch in branches)
+        first_tips = git(first, "show-ref", "--verify", *first_refs)
         # Force a real Git failure. Supply approval for x even when the prompt
         # reads caller input instead of consuming y from the branch list.
         (first / ".git/refs/heads/x.lock").touch()
@@ -370,7 +373,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result.returncode == 1 and message in result.stderr, (result.returncode, output)
     assert "kept" not in output and "z —" not in output, output
     assert "━━━ scanned" not in output and "┌── later" not in output, output
-    assert not report.exists() and git(later, "rev-parse", "refs/heads/x", "refs/heads/y") == tips
+    assert not report.exists()
+    assert git(later, "rev-parse", "refs/heads/x", "refs/heads/y") == later_tips
+    if reason == "x — git branch -D failed":
+        remaining_tips = git(first, "show-ref", "--verify", *first_refs)
+        assert remaining_tips == first_tips, (first_tips, remaining_tips)
 PY
 }
 for mode in clean prune; do
