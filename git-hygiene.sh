@@ -7,7 +7,6 @@ MODE=""
 ROOT=""
 DRY_RUN=false
 GH_CHECK=false
-MIN_AGE_HOURS="${HYGIENE_MIN_AGE_HOURS:-24}"
 
 usage() {
   cat <<'EOF'
@@ -68,7 +67,6 @@ ROOT="${ROOT:-$HOME/dev}"
 # A ROOT that doesn't exist would silently scan zero repos (#196) — fail loudly.
 [[ -d "$ROOT" ]] || { echo "error: no such directory: $ROOT" >&2; usage >&2; exit 1; }
 
-[[ "$MIN_AGE_HOURS" =~ ^[0-9]+$ ]] || { echo "error: HYGIENE_MIN_AGE_HOURS must be an integer: $MIN_AGE_HOURS" >&2; exit 1; }
 if $GH_CHECK && [[ "$MODE" != "prune" ]]; then
   echo "error: --gh only applies to prune" >&2; usage >&2; exit 1
 fi
@@ -118,10 +116,19 @@ def observe(repo):
     if any(not re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})\trefs/heads/[^\x00-\x20]+", line)
            for line in lines):
         raise ValueError("unexpected branch record")
-    print(f"{ascii(repo.name)}: observed local refs (possibly incomplete)")
-    for line in lines:
-        oid, name = line.split(b"\t")
-        print(" ", oid.decode("ascii"), ascii(os.fsdecode(name)))
+    return lines
+
+
+def deliver(text, fd=1):
+    # Write each ASCII record directly. Buffered output could defer a
+    # broken pipe or full disk until after the remaining repositories.
+    data = (text + "\n").encode("ascii")
+    try:
+        if os.write(fd, data) == len(data):
+            return
+    except OSError:
+        pass
+    sys.exit("Cannot write inventory output" if fd == 1 else 1)
 
 
 failed = False
@@ -131,9 +138,16 @@ except OSError:
     sys.exit("Cannot list scan directory")
 for entry in entries:
     try:
-        observe(entry)
+        lines = observe(entry)
     except (OSError, ValueError, subprocess.SubprocessError):
         failed = True
-        print(f"{ascii(entry.name)}: local inventory unavailable", file=sys.stderr)
+        deliver(f"{ascii(entry.name)}: local inventory unavailable", fd=2)
+        continue
+    if lines is None:
+        continue
+    deliver(f"{ascii(entry.name)}: observed local refs (possibly incomplete)")
+    for line in lines:
+        oid, name = line.split(b"\t")
+        deliver(f"  {oid.decode('ascii')} {ascii(os.fsdecode(name))}")
 sys.exit(int(failed))
 PYTHON

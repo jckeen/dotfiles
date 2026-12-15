@@ -1,7 +1,10 @@
 """Exercise git-hygiene and the scheduled wrapper without live services."""
 
+from itertools import product
+import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -120,6 +123,47 @@ class Containment(unittest.TestCase):
                         self.assertEqual(p.stdout.splitlines().count(record), 2, p.stdout)
                     self.assertNotRegex(p.stdout, "would delete|eligible|deleted |safely dead")
 
+    def test_retired_settings(self):
+        for mode in ("audit", "clean", "prune"):
+            for flags in ([], ["--dry-run"]):
+                with self.subTest(mode=mode, flags=flags):
+                    p = self.invoke(mode, *flags, HYGIENE_MIN_AGE_HOURS="unused")
+                    live = mode != "audit" and not flags
+                    self.assertEqual(p.returncode, 2 if live else 0, p.stderr)
+                    if not live:
+                        self.assertIn(self.tip, p.stdout)
+
+    def test_output_failure_stops_scan(self):
+        # Redirect only after the shell banner. The first observation fits
+        # in Python's usual buffer, so waiting for interpreter exit is too late.
+        visits = self.home / "visits"
+        self.tool("git", f'pwd >> {shlex.quote(str(visits))}; echo "{self.tip}\trefs/heads/a"')
+        for sink in ("pipe", "full"):
+            if sink == "full" and not Path("/dev/full").exists():
+                continue
+            with self.subTest(sink=sink):
+                visits.write_text("")
+                self.tool(
+                    "python3",
+                    """exec "$INTERPRETER" -IBS -c '
+import os, sys
+if os.environ["SINK"] == "pipe":
+    reader, fd = os.pipe()
+    os.close(reader)
+else:
+    fd = os.open("/dev/full", os.O_WRONLY)
+os.dup2(fd, 1)
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+' "$@"
+""",
+                )
+                p = self.invoke("audit", INTERPRETER=sys.executable, SINK=sink)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertNotIn("inventory unavailable", p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+                self.assertIn("output", p.stderr)
+                self.assertEqual(visits.read_text(), f"{self.scan / 'linked'}\n")
+
     def test_incomplete_history_and_redirects(self):
         (self.repo / ".git/shallow").write_text(self.tip + "\n")
         (self.repo / ".git/info").mkdir(exist_ok=True)
@@ -178,15 +222,72 @@ class Containment(unittest.TestCase):
 
     @unittest.skipIf(BASH3, "systemd runner uses Bash mapfile")
     def test_timer(self):
-        for value in ("0", "1"):
-            p = self.invoke(cron=True, HYGIENE_DELETE=value, HYGIENE_GH_CHECK="1")
-            self.assertEqual(p.returncode, 0, p.stderr)
-            self.assertIn("deletion paused", (self.log / "cron.log").read_text())
-            self.assertIn(self.tip, (self.log / "cron.log").read_text())
-            self.assertIn("sample", (self.log / "status.json").read_text())
-        self.tool("git", "exit 9")
-        self.assertNotEqual(self.invoke(cron=True).returncode, 0)
-        self.assertIn("inventory failed", (self.log / "cron.log").read_text())
+        helper = self.home / "claude/scripts/worktree-lifecycle.py"
+        helper.parent.mkdir(parents=True)
+        archive = self.log / "worktree-archive"
+        archive.mkdir()
+        recovery = archive / "recovery.json"
+        recovery.write_text("previous recovery")
+        helper.write_text("""
+import json, os, sys
+from pathlib import Path
+
+home = Path.home()
+root = home / "dev"
+archive = home / ".local/state/hygiene/worktree-archive"
+args = sys.argv[1:]
+if args == ["inventory", "--root", str(root)]:
+    folder = root
+elif args == ["expire", "--root", str(root), "--archive-dir", str(archive),
+              "--older-than", "30d", "--trust-process-manager"]:
+    folder = archive
+else:
+    (home / "contact").touch()
+    sys.exit(2)
+print(json.dumps({"run": os.environ["RUN"], "entries": sorted(p.name for p in folder.iterdir())}))
+if args[0] == os.environ["FAIL_REPORT"]:
+    (home / "failed-report").write_text(os.environ["RUN"])
+    sys.exit(1)
+""")
+        reports = {
+            "inventory": (self.log / "worktrees.json", ["linked", "sample"]),
+            "expire": (self.log / "retired-worktrees.json", ["recovery.json"]),
+        }
+        for branch_error in (False, True):
+            if branch_error:
+                self.tool("git", "exit 9")
+            for deletion, failure in product(("0", "1"), ("", "inventory", "expire")):
+                with self.subTest(branch_error=branch_error, deletion=deletion, failure=failure):
+                    run = f"{branch_error}-{deletion}-{failure}"
+                    for path, _ in reports.values():
+                        path.write_text("previous")
+                    log = self.log / "cron.log"
+                    log.write_text("")
+                    (self.log / "status.json").write_text("previous")
+                    p = self.invoke(
+                        cron=True,
+                        HYGIENE_DELETE=deletion,
+                        HYGIENE_GH_CHECK="1",
+                        RUN=run,
+                        FAIL_REPORT=failure,
+                    )
+                    self.assertEqual(p.returncode, int(branch_error), p.stderr)
+                    self.assertIn("deletion paused", log.read_text())
+                    self.assertIn(
+                        "branch inventory failed" if branch_error else self.tip, log.read_text()
+                    )
+                    self.assertEqual(recovery.read_text(), "previous recovery")
+                    self.assertIn("sample", (self.log / "status.json").read_text())
+                    for action, (path, entries) in reports.items():
+                        if action == failure:
+                            self.assertEqual((self.home / "failed-report").read_text(), run)
+                            self.assertEqual(path.read_text(), "previous")
+                            self.assertIn("previous snapshot retained", log.read_text())
+                        else:
+                            self.assertEqual(
+                                json.loads(path.read_text()), {"entries": entries, "run": run}
+                            )
+                        self.assertFalse(Path(str(path) + ".tmp").exists())
 
 
 if __name__ == "__main__":
