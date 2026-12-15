@@ -446,7 +446,7 @@ while [[ $# -gt 0 ]]; do
         --base|--committed|--uncommitted|--clean-worktree|--no-issues|--dry-run|--require|--claim|--repro|-h|--help)
           red "$1 requires a value"; exit 64 ;;
       esac
-      if [[ ! "$value" =~ [^[:space:]] ]]; then
+      if ! gate_has_argument_value "$value"; then
         red "$1 requires a value"; exit 64
       fi
       if [[ "$1" == --claim ]]; then

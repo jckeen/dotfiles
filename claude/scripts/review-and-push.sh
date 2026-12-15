@@ -94,7 +94,7 @@ while [[ $# -gt 0 ]]; do
         --claim|--repro|--base|--committed|--uncommitted|--clean-worktree|--no-issues|--dry-run|--require|--auto-push|--full-auto|--log-dir|--max-turns|-h|--help)
           echo "error: $1 requires a value" >&2; exit 1 ;;
       esac
-      if [[ ! "$value" =~ [^[:space:]] ]]; then
+      if ! gate_has_argument_value "$value"; then
         echo "error: $1 requires a value" >&2; exit 1
       fi
       if [[ "${REVIEW_LANE:-}" != codex ]]; then

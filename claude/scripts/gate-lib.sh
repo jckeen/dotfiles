@@ -965,3 +965,10 @@ _tmo() {
   else shift; "$@"
   fi
 }
+
+# Argument values can contain non-UTF-8 bytes. Match ASCII whitespace without
+# asking the caller's locale to decode bytes we intend to pass through.
+gate_has_argument_value() {
+  local LC_ALL=C
+  [[ "$1" == *[![:space:]]* ]]
+}

@@ -1847,7 +1847,7 @@ assert "#874: a UTF-8 C1 control in the claim is escaped" "! grep -qF \"\$(print
 # A byte that is not valid UTF-8 is quoted too: a lone 0x9b is CSI on an
 # 8-bit terminal.
 check "#874: a claim with a malformed byte still runs the review" 0 "Codex review passed" --uncommitted --no-issues --claim "$LONE_BYTE_CLAIM"
-assert "#874: a malformed byte in the claim is escaped" "! grep -qF \"\$(printf 'w\\x9b')\" <<<\"\$CHECK_OUTPUT\" && grep -qxF \"  Adversarial claim: \$'w\\\\2332K'\" <<<\"\$CHECK_OUTPUT\""
+assert "#874: a malformed byte in the claim is escaped" "! LC_ALL=C grep -qF \"\$(printf 'w\\x9b')\" <<<\"\$CHECK_OUTPUT\" && grep -qxF \"  Adversarial claim: \$'w\\\\2332K'\" <<<\"\$CHECK_OUTPUT\""
 # Printable non-ASCII is quoted as well: the terminal's encoding is unknown
 # (the 0x9b inside "ě" is CSI on an 8-bit terminal), and U+2028 would split
 # the banner in a Unicode-aware viewer.
