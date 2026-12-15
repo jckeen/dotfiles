@@ -55,6 +55,43 @@ printf 'Where they are ENABLED, `/changelog` records changes.\n' >"$ORCH" || exi
 if run && grep -Fq 'skill refs OK' "$T/out"; then ok "a complete mixed-case hedge still covers the following ref"
 else fail "a complete mixed-case hedge still covers the following ref"; cat "$T/out"; fi
 
+for word in skillfully skillet skillset skill2 skill_name; do
+  printf 'Use `bash` %s.\n' "$word" >"$ORCH" || exit 1
+  if run && grep -Fq 'skill refs OK' "$T/out"; then
+    ok "'$word' is not the named-reference keyword"
+  else
+    fail "'$word' is not the named-reference keyword"
+    cat "$T/out"
+  fi
+done
+
+printf '%s\n' 'Use the `bash` skill, then use the `changelog` skill.' >"$ORCH" || exit 1
+rc=0
+run || rc=$?
+if [ "$rc" -eq 1 ] && grep -Fq 'bash — no such skill' "$T/out" \
+  && grep -Fq 'changelog — off in skillOverrides' "$T/out"; then
+  ok "complete named references still flag missing and disabled skills"
+else
+  fail "complete named references still flag missing and disabled skills (exit $rc)"
+  cat "$T/out"
+fi
+
+printf '%s\n' 'Use the `changelog` skill (if available).' >"$ORCH" || exit 1
+if run && grep -Fq 'skill refs OK' "$T/out"; then
+  ok "a hedge immediately after a named reference still exempts it"
+else
+  fail "a hedge immediately after a named reference still exempts it"
+  cat "$T/out"
+fi
+
+printf '%s\n' 'Use Codex'"'"'s `changelog` skill.' >"$ORCH" || exit 1
+if run && grep -Fq 'skill refs OK' "$T/out"; then
+  ok "another runtime's possessive still exempts a complete named reference"
+else
+  fail "another runtime's possessive still exempts a complete named reference"
+  cat "$T/out"
+fi
+
 printf '# x\n\nSee `/home/you/x`, https://code.claude.com/docs/en/hooks, changelog.d/, 3/5 and ~/.claude/skills.\n' >"$ORCH"
 if run; then ok "paths, URLs and fractions are not refs"
 else fail "paths, URLs and fractions are not refs"; cat "$T/out"; fi

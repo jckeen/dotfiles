@@ -136,6 +136,29 @@ entry() { # entry <scope> — one installed_plugins.json install record
 MANIFEST_GLOBAL='# [global]
 typescript-lsp@claude-plugins-official'
 
+# Manifest comments belong to the line, including lines ending in CRLF.
+# Positive scoping controls also catch dropping the annotated IDs entirely.
+for ending in lf crlf; do
+  cr=''
+  if [[ "$ending" == crlf ]]; then cr=$'\r'; fi
+  annotated="# [global]$cr
+first@market # fixture-note about @owner$cr
+# [per-project]$cr
+second@market#fixture-note$cr"
+  registry='{"plugins":{"first@market":[{"scope":"user"}],"second@market":[{"scope":"user"}]}}'
+  run_hook "$annotated" "$registry" \
+    '{"enabledPlugins":{"first@market":true,"second@market":false}}'
+  assert "$ending annotations leave matching installs and scopes silent" \
+    '[ "$rc" -eq 0 ] && [ -z "$out" ]'
+
+  run_hook "$annotated" "$registry" \
+    '{"enabledPlugins":{"first@market":false,"second@market":true}}'
+  assert "$ending annotations preserve both scoping warnings" \
+    '[ "$rc" -eq 0 ] && outgrep "1 [global]" && outgrep "1 [per-project]"'
+  assert "$ending warnings identify only the plugins without their annotations" \
+    'outline "  • first@market" && outline "  • second@market" && ! outgrep "Plugin drift" && ! outgrep "fixture-note"'
+done
+
 # ── reverse drift ignores project-scoped installs ───────────────────────
 # The live regression: render is installed --scope project by the one repo
 # that needs it, and is deliberately absent from the manifest. Reporting it
