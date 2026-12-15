@@ -105,6 +105,7 @@ sys.exit(0 if head == os.environ["VALID_HEAD"] and os.environ.get("RECEIPT_FAIL"
             self.scripts / "codex-review-gate.sh",
             """#!/bin/bash
 printf 'gate\\n' >> "$CALLS"
+printf '%s\\0' "$@" > "$CALLS.gate-args"
 if [ "${SWITCH_BRANCH:-0}" = 1 ]; then git switch -qc another-feature; fi
 if [ "${DIRTY_DURING_REVIEW:-0}" = 1 ]; then echo changed-during-review >> code.txt; fi
 exit "${GATE_RC:-0}"
@@ -297,16 +298,49 @@ exit "${SCAN_RC:-0}"
         self.env["SCAN_RC"] = "1"
         self.assertNotEqual(self.run_hook().returncode, 0)
 
-    def run_wrapper(self, auto=True, stdin=None):
+    def run_wrapper(self, auto=True, stdin=None, options=()):
         return self.command(
             "bash",
             [
                 str(self.scripts / "review-and-push.sh"),
                 str(self.repo),
                 *(["--auto-push"] if auto else []),
+                *options,
             ],
             stdin,
         )
+
+    def test_wrapper_forwards_literal_codex_review_context_without_skipping(self):
+        options = ["--claim", "quotes ' and spaces", "--repro", 'printf "%s" "two words"']
+        for lane in ("any", "antigravity", "codex"):
+            with self.subTest(lane=lane):
+                self.env["LANE_REQUIRED"] = lane
+                self.env["GATE_RC"] = "2"
+                result = self.run_wrapper(options=options)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                capture = self.root / "calls.gate-args"
+                self.assertEqual(
+                    capture.read_text().split("\0")[:-1], ["--require", "--committed", *options]
+                )
+        self.assertNotIn("push", self.events())
+
+    def test_wrapper_rejects_ambiguous_review_context(self):
+        for options in (
+            ["--claim"],
+            ["--claim", "--repro=command"],
+            ["--repro", "--auto-push"],
+            ["--claim", " "],
+            ["--claim", "first", "--claim", "second"],
+            ["--claim", "first", str(self.root)],
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(self.run_wrapper(options=options).returncode, 1)
+        self.env["REVIEW_LANE"] = "auto"
+        self.assertIn(
+            "requires explicit REVIEW_LANE=codex",
+            self.run_wrapper(options=["--claim", "claim"]).stderr,
+        )
+        self.assertEqual(self.events(), [])
 
     def test_common_parser_preserves_repository_path_and_other_options(self):
         for suffix in (" ", "\n"):

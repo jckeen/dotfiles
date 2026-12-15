@@ -325,6 +325,13 @@ assert "review cannot escalate out of the sandbox" "grep -A1 -x -- '-c' '$CODEX_
 assert "review loads no execpolicy rules" "grep -qx -- '--ignore-rules' '$CODEX_FAKE_DIR/argv'"
 rm -rf "$R"
 
+# Explicit review context is not a no-diff exemption.
+new_repo
+approve_clean
+check "empty diff refuses a requested claim" 2 "No reviewable diff" --committed --no-issues --claim "check it"
+assert "empty requested review did not dispatch" "! test -e '$CODEX_FAKE_DIR/invoked'"
+rm -rf "$R"
+
 # ── installed runtime preference and explicit override ─────────────────
 new_repo
 echo "change" >> "$R/code.txt"

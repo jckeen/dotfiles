@@ -42,6 +42,8 @@
 # Usage:
 #   review-and-push.sh /path/to/repo              # interactive (prompts before push)
 #   review-and-push.sh /path/to/repo --auto-push   # push automatically if safe
+#   REVIEW_LANE=codex review-and-push.sh /path/to/repo --claim 'claim' --repro 'check'
+#   Review context flags require the explicit Codex lane and force a full review.
 #
 # Exit status:
 #   0  pushed, or declined at the confirmation prompt
@@ -68,14 +70,60 @@ source "$SCRIPT_DIR/gate-lib.sh"
 
 AUTO_PUSH=false
 
-# Extended parse_args to handle --auto-push
+# Keep review context as literal argv; do not reinterpret it as wrapper options.
 FILTERED_ARGS=()
-for arg in "$@"; do
-  case "$arg" in
+REVIEW_CONTEXT_ARGS=()
+CLAIM_SEEN=false
+REPRO_SEEN=false
+REPO_COUNT=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --auto-push) AUTO_PUSH=true ;;
-    *) FILTERED_ARGS+=("$arg") ;;
+    --full-auto) FILTERED_ARGS+=("$1") ;;
+    --log-dir|--max-turns)
+      case "${2-}" in
+        ""|-*) echo "error: $1 requires a value" >&2; exit 1 ;;
+      esac
+      FILTERED_ARGS+=("$1" "$2")
+      shift
+      ;;
+    --claim|--repro)
+      value="${2-}"
+      case "${value%%=*}" in
+        --claim|--repro|--base|--committed|--uncommitted|--clean-worktree|--no-issues|--dry-run|--require|--auto-push|--full-auto|--log-dir|--max-turns|-h|--help)
+          echo "error: $1 requires a value" >&2; exit 1 ;;
+      esac
+      if [[ ! "$value" =~ [^[:space:]] ]]; then
+        echo "error: $1 requires a value" >&2; exit 1
+      fi
+      if [[ "${REVIEW_LANE:-}" != codex ]]; then
+        echo "error: $1 requires explicit REVIEW_LANE=codex" >&2; exit 1
+      fi
+      if [[ "$1" == --claim ]]; then
+        seen=$CLAIM_SEEN
+        CLAIM_SEEN=true
+      else
+        seen=$REPRO_SEEN
+        REPRO_SEEN=true
+      fi
+      if [[ "$seen" == true ]]; then
+        echo "error: $1 may only be supplied once" >&2; exit 1
+      fi
+      REVIEW_CONTEXT_ARGS+=("$1" "$value")
+      shift
+      ;;
+    -*) echo "error: unknown option $1 (use ./ for dash-prefixed paths)" >&2; exit 1 ;;
+    *)
+      REPO_COUNT=$((REPO_COUNT + 1))
+      FILTERED_ARGS+=("$1")
+      ;;
   esac
+  shift
 done
+if [[ "$REPO_COUNT" -ne 1 ]]; then
+  echo "error: specify exactly one repository path" >&2
+  exit 1
+fi
 parse_args "${FILTERED_ARGS[@]}"
 
 # cd does not override inherited repository/index/object routing. A routed
@@ -508,14 +556,14 @@ fi
 # itself as supplementary, while the receipt check (which recomputes the
 # ordinary classification) still ships it — the forced full pass would be
 # honoured by the gate's message and by nothing else.
-if [[ "${GATE_FORCE_FULL:-0}" == "1" ]]; then
+if [[ "${GATE_FORCE_FULL:-0}" == "1" || "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
   REQUIRED_LANE=codex
 fi
 DISPATCH_LANE=$(gate_select_lane "$REQUIRED_LANE") || exit 1
 
 run_review_gate() {
   case "$1" in
-    codex)       "$SCRIPT_DIR/codex-review-gate.sh" --require --committed ;;
+    codex)       "$SCRIPT_DIR/codex-review-gate.sh" --require --committed ${REVIEW_CONTEXT_ARGS[@]+"${REVIEW_CONTEXT_ARGS[@]}"} ;;
     antigravity) "$SCRIPT_DIR/antigravity-review-gate.sh" --require --committed ;;
     *)           echo "error: unknown review lane '$1'." >&2; return 1 ;;
   esac

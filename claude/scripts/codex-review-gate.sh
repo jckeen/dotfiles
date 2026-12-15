@@ -598,6 +598,10 @@ PYSPACE
   exit 3
 fi
 if [[ "$NONSPACE" == 0 ]]; then
+  if [[ -n "$CLAIM" || -n "$REPRO" ]]; then
+    red "✖ No reviewable diff for the requested claim or repro."
+    exit 2
+  fi
   gate_record_pass no-diff
   green "✓ Diff is empty after lockfile/asset filtering — nothing to review."
   exit 0
