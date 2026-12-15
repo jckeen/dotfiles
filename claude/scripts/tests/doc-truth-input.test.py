@@ -348,9 +348,59 @@ exec(program)
         self.env["PATH"] = str(self.tools)
         self.check(1, b"python3")
 
+    def test_locale_contract_spacing(self):
+        self.doc.write_bytes(b"forbidden")
+        space = "\u2003"
+        for locale in ("C", "C.UTF-8", "en_US.UTF-8"):
+            self.env["LC_ALL"] = locale
+            native = subprocess.run(
+                [self.shell, "-c", '[[ "$1" == [[:space:]] ]]', "space", space],
+                env=self.env,
+                capture_output=True,
+            )
+            self.assertIn(native.returncode, (0, 1))
+            for ending in ("", "\n", "\r\n"):
+                with self.subTest(locale=locale, ending=ending):
+                    self.contract.write_bytes(
+                        f"SOURCE *.md\nBANNED forbidden{space}{ending}".encode()
+                    )
+                    if native.returncode:
+                        self.check(0)
+                    else:
+                        self.check(1, b"matches /forbidden/")
+                        self.contract.write_bytes(
+                            f"{space}# note\nLIVING{space}a.md{space}\nBANNED:LIVING{space}forbidden{space}{ending}".encode()
+                        )
+                        self.check(1, "a.md:1 — banned".encode(), b"1 violation(s)")
+
+    def test_incomplete_character_never_eats_a_record_boundary(self):
+        self.env["LC_ALL"] = "C.UTF-8"
+        for suffix in (b"\xc3", b"\xe2\x80", b"\xf0\x9f\x8c", b"\xff"):
+            with self.subTest(suffix=suffix):
+                self.contract.write_bytes(b"SOURCE unused*" + suffix + b"\nSOURCE *.md")
+                self.check(0)
+                self.doc.write_bytes(b"blocked" + suffix)
+                self.contract.write_bytes(b"SOURCE *.md\nBANNED blocked" + suffix)
+                self.check(1, b"matches /blocked" + suffix + b"/")
+
+    def test_successful_grep_prefix_is_not_a_complete_scan(self):
+        self.doc.write_bytes(b"forbidden\nsafe\nforbidden\nsafe\n")
+        for option, line in (("-niE", 3), ("-nviE", 4)):
+            with self.subTest(option=option):
+                self.tool(
+                    "grep",
+                    f"""if [ "$1" = {option} ]; then
+    head -n 2 | "$REAL_GREP" "$@"
+    exit $?
+fi
+exec "$REAL_GREP" "$@"
+""",
+                )
+                self.check(1, f"a.md — scan-error — incomplete grep output at line {line}".encode())
+
     def test_scan_consumption(self):
         self.doc.write_bytes(b"safe\n" * 8192 + b"forbidden\n")
-        for command in ("exit 2", "exit 1", "kill -KILL $$", 'head -n 1 | "$REAL_GREP" "$@"'):
+        for command in ("exit 2", "exit 1", "kill -KILL $$"):
             with self.subTest(command=command):
                 self.tool(
                     "grep",
