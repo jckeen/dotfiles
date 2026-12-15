@@ -137,6 +137,25 @@ agy_err_literal() {
   fi
 }
 
+# GNU and BSD stat use different flags for the device and inode.
+agy_parent_identity() {
+  local identity
+  identity="$(stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1")" || return 1
+  [[ "$identity" =~ ^-?[0-9]+:[0-9]+$ ]] || return 1
+  [ -d "$1" ] && [ ! -L "$1" ] && [ -x "$1" ] || return 1
+  printf '%s' "$identity"
+}
+
+agy_remove_orphan() {
+  local parent="${1%/*}" before after
+  before="$(agy_parent_identity "$parent")" || return 1
+  rm "$1" || return 1
+  # A replaced or inaccessible parent cannot establish absence. A dangling
+  # symlink already fails -e, so check the link itself too.
+  after="$(agy_parent_identity "$parent")" || return 1
+  [ "$before" = "$after" ] && [ ! -L "$1" ] && [ ! -e "$1" ]
+}
+
 # Reject empty, relative, non-canonical (. / ..), non-directory, unsearchable, or symlinked ancestors/leaf.
 agy_validate_bin_dir() {
   local raw="$1" p="$1" cur="" seg
@@ -332,8 +351,7 @@ else
     if [[ "$target" == "$DOTFILES_DIR"* ]] && [ ! -e "$link" ]; then
       label="${link#"$AGY_DST"/}"
       if [ "$FIX" -eq 1 ]; then
-        # A dangling symlink already fails -e, so check the link itself too.
-        if rm "$link" && [ ! -L "$link" ] && [ ! -e "$link" ]; then
+        if agy_remove_orphan "$link"; then
           green "CLEANED  $label (removed orphaned link -> $target)"
           FIXED=$((FIXED + 1))
         else

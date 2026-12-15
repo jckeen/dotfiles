@@ -271,11 +271,15 @@ class DocumentRetirementTests(unittest.TestCase):
 
 
 class AntigravityCleanupTests(unittest.TestCase):
+    # The existing orphan scan is line-oriented, so keep HOME independent of TMPDIR.
+    @patch.object(tempfile, "tempdir", "/tmp")
     def test_fix_reports_command_and_filesystem_outcomes(self):
         cases = {
             "writable": None,
             "denied": "exit 1",
             "no-op": "exit 0",
+            "inaccessible": 'chmod 000 "${1%/*}"',
+            "redirected": 'dir=${1%/*}; mv "$dir" "$dir.saved" && mkdir "$dir"',
             "replaced": '/bin/rm "$@" && : > "$1"',
             "removed but failed": '/bin/rm "$@"; exit 1',
             "mixed": 'case "$1" in */fable-mode) exit 1 ;; *) exec /bin/rm "$@" ;; esac',
@@ -286,15 +290,23 @@ class AntigravityCleanupTests(unittest.TestCase):
                 if case == "mixed":
                     link_to(home / ".gemini/config/other", repo / "other")
                 expected = snapshot(home)
-                # Keep the executable directory off TMPDIR paths that may contain a colon.
-                with tempfile.TemporaryDirectory(dir="/tmp") as tools:
+                parent = (home / dest).parent
+                mode = parent.stat().st_mode
+                with tempfile.TemporaryDirectory() as tools:
                     if command:
                         fake = Path(tools) / "rm"
                         fake.write_text(f"#!/bin/sh\n{command}\n")
                         fake.chmod(0o755)
                     path = f"{tools}:{os.environ['PATH']}"
-                    with patch.dict(os.environ, {"PATH": path}, clear=True):
-                        result = run("--fix", "--strict")
+                    try:
+                        with patch.dict(os.environ, {"PATH": path}, clear=True):
+                            result = run("--fix", "--strict")
+                    finally:
+                        if case == "inaccessible":
+                            parent.chmod(mode)
+                    if case == "redirected":
+                        parent.rmdir()
+                        parent.with_suffix(".saved").rename(parent)
 
                 records = []
                 if case in ("writable", "removed but failed"):
