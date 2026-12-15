@@ -270,6 +270,124 @@ class DocumentRetirementTests(unittest.TestCase):
             self.assertEqual(list(destination.parent.glob(".retired-skill-*")), [])
 
 
+class AntigravityCleanupTests(unittest.TestCase):
+    # The existing orphan scan is line-oriented, so keep HOME independent of TMPDIR.
+    @patch.object(tempfile, "tempdir", "/tmp")
+    def test_fix_reports_command_and_filesystem_outcomes(self):
+        cases = {
+            "writable": None,
+            "missing python": None,
+            "empty python": None,
+            "shell function": None,
+            "hashed rm": None,
+            "removed then swapped": '/bin/rm "$1" && dir=${1%/*} && mv "$dir" "$dir.saved" && mkdir "$dir"',
+            "missing parent": 'dir=${1%/*}; mv "$dir" "$dir.saved"',
+            "late swap": 'touch "$HOME/attempted"',
+            "denied": "exit 1",
+            "no-op": "exit 0",
+            "inaccessible": 'chmod 000 "${1%/*}"',
+            "redirected": 'dir=${1%/*}; mv "$dir" "$dir.saved" && mkdir "$dir"',
+            "replaced": '/bin/rm "$@" && : > "$1"',
+            "removed but failed": '/bin/rm "$@"; exit 1',
+            "mixed": 'case "$1" in */fable-mode) exit 1 ;; *) exec /bin/rm "$@" ;; esac',
+        }
+        for case, command in cases.items():
+            with self.subTest(case=case), fixture("antigravity") as (repo, home, run):
+                dest, source = LINKS["antigravity"][0]
+                if case == "mixed":
+                    link_to(home / ".gemini/config/other", repo / "other")
+                expected = snapshot(home)
+                parent = (home / dest).parent
+                mode = parent.stat().st_mode
+                with tempfile.TemporaryDirectory() as tools:
+                    if command:
+                        fake = Path(tools) / "rm"
+                        fake.write_text(f"#!/bin/sh\n{command}\n")
+                        fake.chmod(0o755)
+                    env = {"PATH": f"{tools}:{os.environ['PATH']}"}
+                    if case == "missing python":
+                        for name in (
+                            "bash",
+                            "awk",
+                            "dirname",
+                            "find",
+                            "readlink",
+                            "jq",
+                            "stat",
+                            "rm",
+                        ):
+                            (Path(tools) / name).symlink_to(shutil.which(name))
+                        env["PATH"] = tools
+                    elif case == "empty python":
+                        (Path(tools) / "python3").symlink_to(shutil.which("true"))
+                    elif case in ("shell function", "hashed rm"):
+                        startup = Path(tools) / "startup"
+                        startup.write_text(
+                            "hash -p /bin/false rm\n"
+                            if case == "hashed rm"
+                            else "rm() { return 1; }\n"
+                        )
+                        env["BASH_ENV"] = str(startup)
+                    elif case == "late swap":
+                        # The previous verifier sampled the old parent and then
+                        # looked for the leaf through an empty replacement.
+                        fake_stat = Path(tools) / "stat"
+                        fake_stat.write_text("""#!/bin/sh
+/usr/bin/stat "$@" || exit 1
+dir="$HOME/.gemini/config/skills"
+if test -e "$HOME/attempted" && test ! -d "$dir.saved"; then
+    mv "$dir" "$dir.saved" && mkdir "$dir"
+fi
+""")
+                        fake_stat.chmod(0o755)
+                    try:
+                        with patch.dict(os.environ, env, clear=True):
+                            result = run("--fix", "--strict")
+                    finally:
+                        if case == "inaccessible":
+                            parent.chmod(mode)
+                    if case == "late swap":
+                        (home / "attempted").unlink()
+                    saved = parent.with_suffix(".saved")
+                    if case in ("missing parent", "redirected", "removed then swapped"):
+                        self.assertTrue(saved.is_dir())
+                    if saved.is_dir():
+                        if case != "missing parent":
+                            parent.rmdir()
+                        saved.rename(parent)
+
+                records = []
+                if case in ("writable", "removed but failed", "removed then swapped"):
+                    del expected[dest]
+                if case == "replaced":
+                    expected[dest] = ("file", b"")
+                if case == "mixed":
+                    del expected[".gemini/config/other"]
+                    records.append(f"[OK] CLEANED  other (removed orphaned link -> {repo}/other)")
+                if case == "writable":
+                    records.extend(
+                        [
+                            f"[OK] CLEANED  skills/fable-mode (removed orphaned link -> {repo / source})",
+                            "[OK] Cleaned up 1 item(s).",
+                        ]
+                    )
+                else:
+                    records.extend(
+                        [
+                            "[ERR] FAILED  could not confirm removal of skills/fable-mode",
+                            "[ERR] 1 error(s) found.",
+                        ]
+                    )
+                self.assertEqual(result.returncode, 0 if case == "writable" else 1, result.stdout)
+                self.assertEqual(snapshot(home), expected)
+                actual = [
+                    line
+                    for line in result.stdout.split("\n")
+                    if line.startswith(("[ERR]", "[OK] CLEANED", "[OK] Cleaned up"))
+                ]
+                self.assertCountEqual(actual, records)
+
+
 class RetirementTests(unittest.TestCase):
     def test_install_executable_policy_does_not_dirty_helper(self):
         with fixture("claude") as (repo, _, _):

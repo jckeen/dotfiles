@@ -539,6 +539,8 @@ Same pattern for Antigravity (`agy`): the public repo tracks only `antigravity/G
 
 `setup.sh` links public `antigravity/GEMINI.md` into `~/.gemini/config/GEMINI.md`, dir-symlinks the shared workflow skills (`agents/skills/*`, the agent-neutral set) plus the Antigravity-only skills (`antigravity/skills/*`, e.g. `browser-verify`) into `~/.gemini/config/skills/`, links `antigravity/hooks.json` (session-start handoff injection), seeds a local `mcp_config.json` from `antigravity/mcp_config.json.example` (Playwright + GitHub MCP; the GitHub token resolves at launch via `gh auth token`, never stored), and links `GEMINI.local.md` and `MEMORY.md` from the private repo when it exists. `check-antigravity.sh` verifies all of it and warns about local-only runtime state.
 
+`check-antigravity.sh --fix` needs `python3` to verify orphan removal. It keeps the parent directory open while running `rm` and reports an error if it cannot confirm the entry is gone from that directory or the parent path has changed. Run cleanup when other processes are not editing these links.
+
 </details>
 
 ---
