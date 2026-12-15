@@ -412,6 +412,7 @@ for mode in preview unattended combined; do
     [[ -n "$candidate_tip" && "$candidate_after" == "$candidate_tip" ]] && candidate_preserved=true
     assert "${flags[*]} ($reason): candidate tip preserved" "$candidate_preserved"
     assert "${flags[*]} ($reason): warning names skip reason" "outgrep '$reason — skipping repository; branches kept'"
+    assert "${flags[*]} ($reason): no cleanup proposed or performed" "! outgrep 'would delete candidate ' && ! outgrep 'deleted candidate '"
     assert "${flags[*]} ($reason): later repo inspected" "outgrep '┌── z-later' && outgrep '$later_action'"
     assert "${flags[*]} ($reason): scan completes successfully" "[ '$result' -eq 0 ] && outgrep 'scanned 2 repos'"
     rm -rf "$FIX"
