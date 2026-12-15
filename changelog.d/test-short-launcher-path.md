@@ -1,4 +1,4 @@
 ## 2026-12-14 — test: keep launcher project keys short (#978)
 
-- The companion lookup fixture uses a private checkout under `/tmp` so a
-  long temporary home path no longer inflates the project directory names.
+- When a flattened project key would exceed the filename limit, the companion
+  lookup fixture selects a shorter private checkout on an executable mount.
