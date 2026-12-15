@@ -198,91 +198,38 @@ check_cli_stack() {
   done
 }
 
-# user_scoped_plugins — read `claude plugin list` output on stdin, print the
-# `<plugin>@<marketplace>` id of every USER-scope install, one per line.
-#
-# `claude plugin install` takes --scope user|project|local, and `plugin list`
-# reports all three from any directory. The dotfiles plugin manifest is a
-# user-scope install list, so matching a manifest entry against the raw listing
-# would treat someone's project- or local-scoped install as satisfying it and
-# skip the user-scope install the manifest promises. Same rule as
-# PluginDriftCheck.hook.ts and sync-plugins.sh (#437).
-#
-# An incomplete entry can hide a disabled user install. Reject the entire
-# listing so setup never reinstalls a plugin based on a partial inventory.
-user_scoped_plugins() {
-  awk '
-    { sub(/\r$/, "") }
-    /^[[:space:]]*$/ { next }
-    /^(Installed plugins:|Built-in plugins:)$/ {
-      if (empty || name != "" || pending_section) exit 1
-      section = $0
-      pending_section = 1
-      record = 0
-      next
-    }
-    /^No plugins installed[.]?$/ {
-      if (empty || section != "" || record) exit 1
-      empty = 1
-      next
-    }
-    /^[[:space:]]*❯/ {
-      if (empty || name != "" || $1 != "❯" || NF != 2 || $2 !~ /^[^@]+@[^@]+$/) exit 1
-      name = $2
-      if (section == "Built-in plugins:" && name !~ /@builtin$/) exit 1
-      pending_section = 0
-      record = 1
-      next
-    }
-    /^[[:space:]]*Scope:/ {
-      if (section == "Built-in plugins:" || name == "" ||
-          $0 !~ /^[[:space:]]*Scope:[[:space:]]*(user|project|local)[[:space:]]*$/) exit 1
-      if ($0 ~ /user[[:space:]]*$/) print name
-      name = ""
-      next
-    }
-    /^[[:space:]]+(Version|Status):[[:space:]]+[^[:space:]]/ {
-      if (!record) exit 1
-      if (section == "Built-in plugins:" && $1 == "Status:") name = ""
-      next
-    }
-    { exit 1 }
-    END { if (name != "" || pending_section) exit 1 }
+# The CLI returns one JSON array. Only fields used for inventory matching
+# are required, and malformed records invalidate the entire listing.
+parse_plugin_inventory() {
+  jq -ser --arg kind "$1" '
+    def name: type == "string" and length > 0 and (test("[^!-~]") | not) and (contains("@") | not);
+    def plugin_id: type == "string" and (split("@") | length == 2 and all(.[]; name));
+    if length != 1 or (.[0] | type) != "array" then
+      error("expected one inventory array")
+    else .[0] end
+    | if $kind == "plugins" then
+        if all(.[]; type == "object" and (.id | plugin_id) and
+          (.scope == "user" or .scope == "project" or .scope == "local"))
+        then [.[] | select(.scope == "user") | .id]
+        else error("invalid plugin inventory record") end
+      else
+        if all(.[]; type == "object" and (.name | name))
+        then map(.name)
+        else error("invalid marketplace inventory record") end
+      end
+    | join("\n")
   '
 }
 
-listed_marketplaces() {
-  awk '
-    { sub(/\r$/, "") }
-    /^[[:space:]]*$/ { next }
-    /^Configured marketplaces:$/ {
-      if (heading || empty || records) exit 1
-      heading = 1
-      next
-    }
-    /^No marketplaces configured[.]?$/ {
-      if (heading || empty || records) exit 1
-      empty = 1
-      next
-    }
-    /^[[:space:]]*❯/ {
-      if (empty || $1 != "❯" || NF != 2) exit 1
-      records++
-      print $2
-      next
-    }
-    /^[[:space:]]+Source:[[:space:]]+[^[:space:]]/ { if (!records) exit 1; next }
-    { exit 1 }
-    END { if (heading && !records) exit 1 }
-  '
-}
-
-# Exact line membership without a short-reading pipe or a temporary file.
+# Delimit both inputs for exact line matching. An inherited nocasematch
+# setting is disabled only in the comparison subshell.
 plugin_list_contains() {
-  case $'\n'"$1"$'\n' in
-    *$'\n'"$2"$'\n'*) return 0 ;;
-    *) return 1 ;;
-  esac
+  local listing=$'\n'"$1"$'\n' entry=$'\n'"$2"$'\n'
+  if shopt -q nocasematch; then
+    (shopt -u nocasematch && [[ "$listing" == *"$entry"* ]])
+  else
+    [[ "$listing" == *"$entry"* ]]
+  fi
 }
 
 # manifest_per_project_plugins — read a plugins.txt manifest on stdin, print the
@@ -318,22 +265,33 @@ configure_claude_plugins() {
   local INSTALLED_PLUGINS PER_PROJECT_PLUGINS line plugin per_project
   # Finish reading both inventories before changing any marketplace or plugin.
   # A partial listing can omit disabled plugins that installation would enable.
-  if ! INSTALLED_PLUGINS="$(set -o pipefail; claude plugin list 2>/dev/null | user_scoped_plugins)" ||
-     ! PER_PROJECT_PLUGINS="$(manifest_per_project_plugins < "$PLUGIN_LIST")"; then
+  # The completion marker distinguishes successful empty output from a
+  # command substitution that failed to start or capture its output.
+  local complete=$'\n.'
+  if ! INSTALLED_PLUGINS="$(set -o pipefail; claude plugin list --json 2>/dev/null |
+       parse_plugin_inventory plugins && printf '%s' "$complete")" ||
+     [[ "$INSTALLED_PLUGINS" != *"$complete" ]] ||
+     ! PER_PROJECT_PLUGINS="$(manifest_per_project_plugins < "$PLUGIN_LIST" && printf '%s' "$complete")" ||
+     [[ "$PER_PROJECT_PLUGINS" != *"$complete" ]]; then
     echo "  -> Skipping plugin changes because the plugin list or scopes could not be read." >&2
     return 0
   fi
+  INSTALLED_PLUGINS="${INSTALLED_PLUGINS%"$complete"}"
+  PER_PROJECT_PLUGINS="${PER_PROJECT_PLUGINS%"$complete"}"
 
-  # Collect marketplaces referenced by the plugin list.
-  # Trim leading/trailing whitespace per line BEFORE awk so trailing spaces
-  # on plugins.txt entries don't end up in the marketplace name (M12).
+  # Trim surrounding whitespace before extracting marketplace names.
   if ! MARKETPLACES="$(set -o pipefail; sed 's/[[:space:]]*$//; s/^[[:space:]]*//' "$PLUGIN_LIST" \
     | awk -F'@' '/^[^#[:space:]]/ && NF==2 {print $2}' \
-    | sort -u)" ||
-     ! MARKETPLACE_LIST="$(set -o pipefail; claude plugin marketplace list 2>/dev/null | listed_marketplaces)"; then
+    | sort -u && printf '%s' "$complete")" ||
+     [[ "$MARKETPLACES" != *"$complete" ]] ||
+     ! MARKETPLACE_LIST="$(set -o pipefail; claude plugin marketplace list --json 2>/dev/null |
+       parse_plugin_inventory marketplaces && printf '%s' "$complete")" ||
+     [[ "$MARKETPLACE_LIST" != *"$complete" ]]; then
     echo "  -> Skipping plugin changes because the marketplace list could not be read." >&2
     return 0
   fi
+  MARKETPLACES="${MARKETPLACES%"$complete"}"
+  MARKETPLACE_LIST="${MARKETPLACE_LIST%"$complete"}"
   for mp in $MARKETPLACES; do
     # The openai-codex marketplace carries the Codex plugin, which drives the
     # Codex CLI: skip it when Codex is not a selected service rather than
