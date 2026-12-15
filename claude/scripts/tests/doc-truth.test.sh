@@ -112,8 +112,6 @@ fi
 CHECKER_BASH=""
 if [[ -n "$BASH3" && -n "$BASH3_VER" ]]; then
   CHECKER_BASH="$BASH3"
-  PATH="$(dirname "$BASH3"):$PATH"
-  export PATH
   echo "  (every fixture runs the checker under $("$BASH3" --version | head -n 1))"
 else
   echo "  (fixtures run the checker under its shebang; set DOC_TRUTH_BASH3 for a bash 3.2 pass)"

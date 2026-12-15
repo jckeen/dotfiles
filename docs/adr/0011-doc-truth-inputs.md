@@ -15,7 +15,9 @@ file than the first. Bash string variables cannot preserve NUL bytes.
 We amend the runtime and distribution requirements of ADR 0005. The checker
 remains a standalone Bash script. It embeds a Python standard-library program
 and requires Python 3.9 or newer alongside Bash, Git and grep. Its header and
-runtime check specify the interpreter floor. Bash matches tier globs. The
+runtime check specify the interpreter floor. The checker restores the
+caller’s locale and checks the Bash version before matching tier globs.
+It streams NUL-delimited patterns and verifies the record count. The
 system grep evaluates BANNED expressions as case-insensitive extended regular
 expressions in the C locale.
 
@@ -24,7 +26,10 @@ nonblocking and verify the open descriptor is regular. Follow symlinks to
 regular files. Reject a failed read, NUL bytes, excess size, inconsistent
 length, missing EOF or changed identity, size or timestamps during the read.
 The input limit is defined by `MAX_INPUT` in the checker. Each rule consumes
-the same bytes for that input. Matching and inverse grep results must account
+the same bytes for that input. Each BANNED expression must also fit within
+`MAX_GUARD` so a single grep argument stays within platform limits. A rejected
+expression fails the run without suppressing other checks.
+Matching and inverse grep results must account
 for every original line in order, including blank lines.
 
 ## Distribution
@@ -47,7 +52,8 @@ reviewed for a deliberate limit change.
 
 The checker compares a name listing with a separate staged listing. It
 trusts Git to report the index faithfully. Matching omissions in both
-streams cannot be detected. The result describes individual observed inputs. It does not provide a
+streams cannot be detected. The result describes individual observed inputs.
+It does not provide a
 tree-wide transaction or protect against later worktree edits. Nonblocking
 open prevents a FIFO wait. A stalled filesystem can still delay pathname
 resolution or I/O. A runner requiring a wall-clock bound must enforce its

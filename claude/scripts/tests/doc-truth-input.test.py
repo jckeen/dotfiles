@@ -48,7 +48,7 @@ class InputTests(unittest.TestCase):
         target.chmod(0o700)
         self.assertTrue(os.access(target, os.X_OK), "fixture needs executable storage")
 
-    def check(self, rc, *diagnostics):
+    def check(self, rc, *diagnostics, timeout=5):
         with subprocess.Popen(
             [self.shell, "./checker"],
             env=self.env,
@@ -58,7 +58,7 @@ class InputTests(unittest.TestCase):
             stderr=subprocess.PIPE,
         ) as child:
             try:
-                out, err = child.communicate(timeout=5)
+                out, err = child.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.communicate()
@@ -129,6 +129,54 @@ class InputTests(unittest.TestCase):
         self.doc.write_bytes(b"forbidden")
         self.contract.write_bytes(b"SOURCE *.md\nBANNED forbidden")
         self.check(1, "a.md:1 — banned".encode())
+
+    def test_pattern_locale_matches_the_invoking_shell(self):
+        self.git("mv", "a.md", "é.md")
+        (self.repo / "é.md").write_bytes(b"[x](missing)")
+        self.contract.write_bytes(b"SOURCE ?.md\nLIVING *.md")
+        self.env.pop("LC_ALL")
+        self.env["LANG"] = "C"
+        for ctype in (None, "", "C", "C.UTF-8", "en_US.UTF-8"):
+            with self.subTest(ctype=ctype):
+                if ctype is None:
+                    self.env.pop("LC_CTYPE", None)
+                else:
+                    self.env["LC_CTYPE"] = ctype
+                matched = subprocess.run(
+                    [self.shell, "-c", '[[ "$1" == ?.md ]]', "probe", "é.md"],
+                    env=self.env,
+                    capture_output=True,
+                )
+                self.assertIn(matched.returncode, (0, 1))
+                if matched.returncode:
+                    self.check(1, b"dead-ref")
+                else:
+                    self.check(0)
+
+    def test_nested_matcher_runs_the_selected_bash(self):
+        selected = self.tools / "selected-bash"
+        selected.symlink_to(Path(self.shell).resolve())
+        self.shell = str(selected)
+        self.tool("bash", "exit 46")
+        self.doc.write_bytes(b"forbidden")
+        self.check(1, "a.md:1 — banned".encode())
+
+    def test_oversized_guard_preserves_other_diagnostics(self):
+        self.contract.write_bytes(b"LIVING *.md\nBANNED " + b"a" * 150000)
+        self.doc.write_bytes(b"[broken](missing)")
+        self.check(1, b"BANNED expression exceeds", b"dead-ref")
+
+    def test_globs_larger_than_argument_space(self):
+        self.contract.write_bytes(
+            b"SOURCE docs/missing/*.md\n" * 100000 + b"LIVING *.md\nSOURCE *.md"
+        )
+        self.doc.write_bytes(b"[x](missing)")
+        self.check(1, b"dead-ref", timeout=30)
+
+    def test_many_unterminated_openers(self):
+        self.contract.write_bytes(b"LIVING *.md")
+        self.doc.write_bytes(b"](" * 100000 + b"\n[link](missing)\n")
+        self.check(1, "a.md:2 — dead-ref".encode())
 
     def test_binary_input(self):
         for body in (b"histor\0ical point-in-time", b"[r\0]: existing", b"[x](existing\0missing)"):

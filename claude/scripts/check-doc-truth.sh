@@ -11,7 +11,7 @@ fi
 # Pass the program as one argument. A truncated here-document could end
 # before the call to main and leave the interpreter reporting success.
 # shellcheck disable=SC2016  # The embedded Bash program expands its own argv.
-exec python3 -IBS -c '
+python3 -IBS -c '
 import io
 import os
 import re
@@ -23,8 +23,43 @@ if sys.version_info < (3, 9):
     sys.exit("doc-truth: python3 3.9 or newer required")
 
 MAX_INPUT = 32 * 1024 * 1024
+MAX_GUARD = 64 * 1024
 TIERS = (b"LIVING", b"GENERATED", b"SOURCE", b"HISTORICAL")
-CONTRACT = os.fsencode(sys.argv[1] if len(sys.argv) > 1 else ".doc-contract")
+VERSION, wrapper, ctype_set, ctype = sys.argv[1:5]
+CONTRACT = os.fsencode(sys.argv[5] if len(sys.argv) > 5 else ".doc-contract")
+
+# Python may coerce the C locale on startup. Restore the exact incoming
+# LC_CTYPE before starting any child, including the tier matcher.
+if ctype_set:
+    os.environ["LC_CTYPE"] = ctype
+else:
+    os.environ.pop("LC_CTYPE", None)
+
+# The wrapper remains our parent. Prefer its live executable over the
+# mutable BASH variable, even for a Bash installed under an alternate name.
+def wrapper_shell():
+    live = f"/proc/{os.getppid()}/exe"
+    if os.path.isfile(live):
+        return live
+    # Without procfs, startup files may have reassigned BASH. In that
+    # case use a normally installed Bash only if its version matches.
+    candidates = ["bash", "/bin/bash"]
+    if wrapper and not os.environ.get("BASH_ENV"):
+        candidates.insert(0, os.path.abspath(wrapper))
+    for candidate in candidates:
+        try:
+            probe = subprocess.run(
+                [candidate, "-p", "-c", "printf %s \"$BASH_VERSION\""],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            continue
+        if probe.returncode == 0 and probe.stdout == os.fsencode(VERSION):
+            return candidate
+    sys.exit(f"doc-truth: cannot locate Bash {VERSION} for tier matching")
+
+
+SHELL = wrapper_shell()
 
 
 def error(message):
@@ -102,6 +137,9 @@ def parse_contract(data):
         if any(name not in TIERS for name in scope):
             failures += error(where + "unknown BANNED scope " + os.fsdecode(keyword))
             continue
+        if len(args[0]) > MAX_GUARD:
+            failures += error(where + f"BANNED expression exceeds {MAX_GUARD} bytes")
+            continue
         try:
             grep("-iE", args[0], b"")
         except (OSError, ValueError) as exc:
@@ -111,33 +149,52 @@ def parse_contract(data):
     return tiers, guards, failures
 
 
-# Keep the Bash glob engine and locale. Patterns are data in argv,
-# never shell code. Require an explicit index even for an unmatched path.
+# Privileged mode ignores startup files and exported functions. Check both
+# the shell version and the number of complete NUL-delimited input records.
 TIER_MATCH = r"""
+[[ "$BASH_VERSION" == "$1" ]] || exit 2
 shopt -u nocasematch || exit 1
-file=$1
-shift
-index=0
-for pattern do
-    if [[ "$file" == $pattern ]]; then break; fi
-    index=$((index + 1))
+count=0
+match=
+while IFS= read -r -d "" pattern; do
+    if [[ -z "$match" && "$2" == $pattern ]]; then match=$count; fi
+    count=$((count + 1))
 done
-printf "%s" "$index"
+printf "%s:%s" "$count" "${match:-$count}"
 """
 
 
-def tier_of(path, tiers):
-    # Privileged mode ignores startup files, exported functions and shell options.
+def tier_of(path, tiers, patterns):
     result = subprocess.run(
-        ["bash", "-p", "-c", TIER_MATCH, "tier", path, *(glob for _, glob in tiers)],
-        stdout=subprocess.PIPE,
+        [SHELL, "-p", "-c", TIER_MATCH, "tier", VERSION, path],
+        input=patterns, stdout=subprocess.PIPE,
     )
-    if result.returncode or not result.stdout.isdigit():
-        raise ValueError("Bash tier match failed")
-    index = int(result.stdout)
+    count, _, selection = result.stdout.partition(b":")
+    if result.returncode or count != str(len(tiers)).encode() or not selection.isdigit():
+        raise ValueError(f"Bash {VERSION} tier match failed or incomplete")
+    index = int(selection)
     if index > len(tiers):
         raise ValueError("invalid tier index")
     return None if index == len(tiers) else tiers[index][0]
+
+
+def link_targets(line):
+    # Each opener consumes the first closer. If there is none, later
+    # openers cannot close either. Never rescan an unterminated suffix.
+    start = 0
+    while True:
+        opener = line.find(b"](", start)
+        if opener < 0:
+            break
+        end = line.find(b")", opener + 2)
+        if end < 0:
+            break
+        if end > opener + 2:
+            yield line[opener + 2:end]
+        start = end + 1
+    reference = re.match(rb"^\s{0,3}\[[^\]^][^\]]*\]:\s*(<[^>]*>|\S+)", line)
+    if reference:
+        yield reference[1]
 
 
 def check_links(path, data):
@@ -150,21 +207,17 @@ def check_links(path, data):
         if fenced:
             continue
         line = re.sub(rb"`[^`]*`", b"", line)
-        inline = re.finditer(rb"\]\(([^)]+)\)", line)
-        reference = re.finditer(rb"^\s{0,3}\[[^\]^][^\]]*\]:\s*(<[^>]*>|\S+)", line)
-        for matches in (inline, reference):
-            for match in matches:
-                target = match[1]
-                if target.startswith(b"<"):
-                    target = target[1:].partition(b">")[0]
-                else:
-                    target = re.split(rb""" ["\x27(]""", target, 1)[0]
-                target = target.partition(b"#")[0].replace(b"%20", b" ")
-                if not target or target.startswith((b"http://", b"https://", b"mailto:", b"/")):
-                    continue
-                if not os.path.exists(os.path.join(os.path.dirname(path), target)):
-                    failures += error(f"{os.fsdecode(path)}:{number} — dead-ref — "
-                                      f"link target \x27{os.fsdecode(target)}\x27 not found")
+        for target in link_targets(line):
+            if target.startswith(b"<"):
+                target = target[1:].partition(b">")[0]
+            else:
+                target = re.split(rb""" ["\x27(]""", target, 1)[0]
+            target = target.partition(b"#")[0].replace(b"%20", b" ")
+            if not target or target.startswith((b"http://", b"https://", b"mailto:", b"/")):
+                continue
+            if not os.path.exists(os.path.join(os.path.dirname(path), target)):
+                failures += error(f"{os.fsdecode(path)}:{number} — dead-ref — "
+                                  f"link target \x27{os.fsdecode(target)}\x27 not found")
     return failures
 
 
@@ -188,12 +241,17 @@ def banned_lines(data, regex):
         raise ValueError("unexpected extra grep output")
 
 
-def check_document(path, tiers, guards):
+def check_document(path, tiers, patterns, guards):
     name = os.fsdecode(path)
-    tier = tier_of(path, tiers)
     failures = 0
-    if tier is None:
-        failures += error(f"{name} — coverage — not declared in {os.fsdecode(CONTRACT)}")
+    try:
+        tier = tier_of(path, tiers, patterns)
+    except (OSError, ValueError) as exc:
+        tier = None
+        failures += error(f"{name} — scan-error — {exc}")
+    else:
+        if tier is None:
+            failures += error(f"{name} — coverage — not declared in {os.fsdecode(CONTRACT)}")
     try:
         data = read_input(path)
     except (ValueError, OSError) as exc:
@@ -252,8 +310,9 @@ def main():
             failures += error(f"{os.fsdecode(CONTRACT)} — stale-entry — "
                               f"\x27{os.fsdecode(tier)} {os.fsdecode(pattern)}\x27 matches no tracked file")
     docs = sorted(path for path in paths if path.endswith((b".md", b".MD", b".markdown")))
+    patterns = b"".join(glob + b"\0" for _, glob in tiers)
     for path in docs:
-        failures += check_document(path, tiers, guards)
+        failures += check_document(path, tiers, patterns, guards)
     if failures:
         return error(f"doc-truth: FAILED — {failures} violation(s). Fix the doc or update {os.fsdecode(CONTRACT)}.")
     print(f"doc-truth: OK — {len(docs)} markdown files conform to {os.fsdecode(CONTRACT)}")
@@ -264,4 +323,5 @@ try:
     sys.exit(main())
 except (ValueError, OSError) as exc:
     sys.exit(f"doc-truth: scan-error — {exc}")
-' "$@"
+' "$BASH_VERSION" "${BASH-}" "${LC_CTYPE+x}" "${LC_CTYPE-}" "$@" || exit $?
+exit 0
