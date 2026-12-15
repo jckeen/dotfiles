@@ -24,6 +24,7 @@ new_repo() {
     # A fresh mktemp directory is empty, including hidden entries.
     set +f
     builtin unset GLOBIGNORE || exit 1
+    shopt -u failglob || exit 1
     shopt -s dotglob nullglob || exit 1
     set -- "$allocated"/*
     [ "$#" -eq 0 ]

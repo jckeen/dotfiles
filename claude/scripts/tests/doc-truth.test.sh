@@ -153,39 +153,39 @@ check_fixture_init() {
       readonly) readonly R=/nonexistent ;;
       integer) declare -i R=1 ;;
       closed-stderr) exec 2>&- ;;
+      failglob) shopt -s failglob ;;
     esac
     new_repo
     printf "CONTINUED %q\n" "$R"
   ' fixture "$SCRIPT_DIR/doc-truth-fixture.bash" "$scenario" "$path" 2>&1)" || rc=$?
 
-  local success=false
+  local success=false events=$'\n'"$out"$'\n'
+  local git_event=$'\nGIT-INIT ' continued_event=$'\nCONTINUED '
   case "$scenario" in
-    failed-allocation)
+    failed-allocation|unsuitable|nonempty)
       [[ "$rc" -eq 1 && "$out" == *"allocator reported $quoted"* &&
-        "$out" != *GIT-INIT* && "$out" != *CONTINUED* ]] && success=true ;;
+        "$events" != *"$git_event"* && "$events" != *"$continued_event"* ]] && success=true ;;
     empty)
       [[ "$rc" -eq 1 && "$out" == *'cannot allocate doc-truth fixture'* &&
-        "$out" != *GIT-INIT* && "$out" != *CONTINUED* ]] && success=true ;;
-    unsuitable|nonempty)
-      [[ "$rc" -eq 1 && "$out" == *"allocator reported $quoted"* &&
-        "$out" != *GIT-INIT* && "$out" != *CONTINUED* ]] && success=true ;;
+        "$events" != *"$git_event"* && "$events" != *"$continued_event"* ]] && success=true ;;
     failed-init)
-      [[ "$rc" -eq 1 && "$out" == *"GIT-INIT $quoted"* &&
+      [[ "$rc" -eq 1 && "$events" == *"$git_event$quoted"$'\n'* &&
         "$out" == *"cannot initialize doc-truth fixture at $quoted"* &&
-        "$out" != *CONTINUED* ]] && success=true ;;
+        "$events" != *"$continued_event"* ]] && success=true ;;
     closed-stderr)
-      [[ "$rc" -eq 1 && "$out" == *"GIT-INIT $quoted"* &&
-        "$out" != *CONTINUED* ]] && success=true ;;
+      [[ "$rc" -eq 1 && "$events" == *"$git_event$quoted"$'\n'* &&
+        "$events" != *"$continued_event"* ]] && success=true ;;
     readonly)
       [[ "$rc" -eq 1 && "$out" == *'cannot reset the doc-truth fixture path variable'* &&
-        "$out" != *ALLOCATOR* && "$out" != *GIT-INIT* && "$out" != *CONTINUED* ]] && success=true ;;
+        "$events" != *$'\nALLOCATOR\n'* && "$events" != *"$git_event"* &&
+        "$events" != *"$continued_event"* ]] && success=true ;;
     nameref)
       [[ "$rc" -eq 1 && "$out" == *'cannot reset the doc-truth fixture path variable'* &&
-        "$out" == *'REFERENT preserved'* && "$out" != *ALLOCATOR* &&
-        "$out" != *GIT-INIT* && "$out" != *CONTINUED* ]] && success=true ;;
-    integer|healthy)
-      [[ "$rc" -eq 0 && "$out" == *"GIT-INIT $quoted"* &&
-        "$out" == *"CONTINUED $quoted"* ]] && success=true ;;
+        "$events" == *$'\nREFERENT preserved\n'* && "$events" != *$'\nALLOCATOR\n'* &&
+        "$events" != *"$git_event"* && "$events" != *"$continued_event"* ]] && success=true ;;
+    integer|healthy|failglob)
+      [[ "$rc" -eq 0 && "$events" == *"$git_event$quoted"$'\n'* &&
+        "$events" == *"$continued_event$quoted"$'\n'* ]] && success=true ;;
   esac
   if "$success"; then
     printf '✓ fixture initialization %s (%s)\n' "$scenario" "$bash_path"
@@ -197,11 +197,11 @@ check_fixture_init() {
 }
 
 probe_fixture_init() {
-  local probe_path="$R/"$'fixture [path]\n' fixture_shell fixture_scenario
+  local probe_path="$R/"$'fixture [GIT-INIT CONTINUED ALLOCATOR]\n' fixture_shell fixture_scenario
   mkdir -- "$probe_path" || exit 1
   for fixture_shell in "$BASH" "$CHECKER_BASH"; do
     [ -n "$fixture_shell" ] || continue
-    for fixture_scenario in failed-allocation empty unsuitable failed-init closed-stderr readonly integer healthy; do
+    for fixture_scenario in failed-allocation empty unsuitable failed-init closed-stderr readonly integer healthy failglob; do
       check_fixture_init "$fixture_shell" "$fixture_scenario" "$probe_path"
     done
     check_fixture_init "$fixture_shell" nonempty "$R"
