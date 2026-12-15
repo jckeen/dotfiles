@@ -1602,7 +1602,7 @@ for protected_prompt in claude/scripts/codex-review-gate.sh claude/scripts/antig
     set +e
     check "$scope edit to $protected_prompt alone blocks review" 2 "Diff touches the Codex reviewer's own instruction surface" "--$scope" --require --no-issues
     assert "$protected_prompt cannot dispatch or issue approval" "[ ! -e '$CODEX_FAKE_DIR/invoked' ] && [ ! -e '$R/.git/review-receipts/codex.json' ]"
-    rm -rf "$R"
+    rm -rf -- "$R" "$CODEX_FAKE_DIR" || exit 1
   done
 done
 
