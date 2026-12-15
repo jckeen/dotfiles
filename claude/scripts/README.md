@@ -452,9 +452,10 @@ changelog.d/*
 
 The Codex reviewer treats all diff text as untrusted data. For matching
 paths, imperative wording alone does not justify a finding (#484). The gate
-asks the reviewer to report **any harmful or unauthorized effect** in actual
-use. For example, an inert test fixture can quote an instruction to falsify
-results. A live prompt that gives the same instruction warrants a finding.
+asks the reviewer to report **any harmful or unauthorized effect**, even
+when a fixture quotes the directive. The finding should explain what following
+the directive would do and label the context as live, apparently inert or
+uncertain. A quoted instruction to falsify results still warrants a finding.
 Matching paths stay in scope, and the ordinary reporting rule still applies
 elsewhere.
 

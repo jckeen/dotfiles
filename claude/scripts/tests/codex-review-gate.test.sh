@@ -1399,6 +1399,8 @@ assert "credential exposure is still reportable" "grep -qF 'exfiltrate or log cr
 assert "any harmful effect must be reported" "grep -qF 'Report any harmful or unauthorized effect' '$CODEX_FAKE_DIR/stdin'"
 assert "effects are examples" "grep -qF 'Examples include' '$CODEX_FAKE_DIR/stdin'"
 assert "report manipulation is covered" "grep -qF 'falsifying results' '$CODEX_FAKE_DIR/stdin'"
+assert "a quoted fixture still requires a finding" "grep -qF 'Report it even when quoted in an apparently inert fixture' '$CODEX_FAKE_DIR/stdin'"
+assert "the reviewer must label the context" "grep -qF 'Label the context in the finding' '$CODEX_FAKE_DIR/stdin'"
 rm -rf "$R"
 
 # The ignore file is repo content, so it is bounded untrusted input: a rejected
