@@ -651,7 +651,7 @@ cct "$@"
         probe_execution(self.root)
         if fits(self.root):
             return self.root
-        for base in ("/tmp", "/var/tmp", Path.home() / ".cache"):
+        for base in ("/tmp", "/var/tmp"):
             try:
                 checkout = tempfile.TemporaryDirectory(dir=base)
                 self.addCleanup(checkout.cleanup)
