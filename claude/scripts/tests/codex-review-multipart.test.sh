@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 GATE="${TEST_REVIEW_GATE:-$SCRIPT_DIR/../codex-review-gate.sh}"
 FIXTURE="$(mktemp -d)"
+FIXTURE="$(cd -P "$FIXTURE" && pwd)"
 trap 'rm -rf -- "$FIXTURE"' EXIT
 mkdir "$FIXTURE/repo" "$FIXTURE/bin" "$FIXTURE/home"
 git -C "$FIXTURE/repo" init -q -b main
@@ -87,6 +88,22 @@ else:
 if mode!='no-result': Path(sys.argv[sys.argv.index('-o')+1]).write_text(json.dumps(result))
 PY
 chmod +x "$FIXTURE/bin/codex"
+# Keep retained output and explicit system-temp templates under the same
+# cleanup trap as the fake reviewer. Leave other mktemp calls unchanged.
+export TMPDIR="$FIXTURE/temp"
+mkdir "$TMPDIR" || exit 1
+FIXTURE_MKTEMP="$(type -P mktemp)" || exit 1
+export FIXTURE_MKTEMP
+cat > "$FIXTURE/bin/mktemp" <<'MKTEMP'
+#!/bin/sh
+case "$1" in
+  /tmp/codex-review-err.XXXXXX|/tmp/codex-review-request.XXXXXX)
+    set -- "$TMPDIR/${1##*/}" ;;
+esac
+exec "$FIXTURE_MKTEMP" "$@"
+MKTEMP
+chmod +x "$FIXTURE/bin/mktemp" || exit 1
+export PATH="$FIXTURE/bin:$PATH"
 export CODEX_GATE_BIN="$FIXTURE/bin/codex"
 # review-multipart.py reads CODEX_HOME before $HOME, so setting HOME alone
 # leaves the transport check pointed at whatever CODEX_HOME the runner

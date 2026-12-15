@@ -482,6 +482,12 @@ surface that blocks the review.
 
 ### Review of reviewer instructions and gates
 
+Update `codex-review-gate.sh`, `gate-lib.sh` and `review-receipt.py` together.
+For an in-repository review, the Codex gate retires its previous approval
+before loading the library. A missing or incomplete library stops review.
+Retirement requires Python 3, a working receipt helper and a writable receipt
+store. If retirement fails, the gate stops and the previous approval may remain.
+
 The Codex and Antigravity gates refuse changes to their own instruction
 surfaces, the shared skill bundles installed from `agents/skills`, and the
 shared review machinery before dispatch or exemptions. Supporting files in

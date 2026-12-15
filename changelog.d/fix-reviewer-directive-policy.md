@@ -7,3 +7,6 @@
 - The Codex prompt asks reviewers to report any harmful or unauthorized effect
   even in apparent fixtures and label the context in the finding. Existing
   declarations still apply only to imperative wording. This change adds no exemptions.
+- The Codex gate retires its previous approval before loading the shared
+  policy library and stops if either step fails. Update the gate, library
+  and receipt helper together.

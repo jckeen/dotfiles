@@ -400,23 +400,10 @@ finish_review() {
 trap finish_review EXIT
 trap cancel_review INT TERM HUP QUIT TSTP
 
-# The schema and gate-lib.sh ship beside this script in BOTH install locations
-# (the repo's claude/scripts/ and the ~/.claude/scripts symlink farm), so a
-# plain dirname is sufficient and portable — no readlink -f (absent on stock
-# macOS).
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}" && printf .)" || exit 2
-SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
-SCRIPT_DIR="$(cd -- "$SCRIPT_DIR" && pwd && printf .)" || exit 2
-SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
-SCHEMA="$SCRIPT_DIR/codex-review-schema.json"
-RECEIPT_HELPER="$SCRIPT_DIR/review-receipt.py"
-
-# Shared gate plumbing: colors, base resolution, diff-target selection, diff
-# extraction/filtering, hash fencing (#200).
-# Clear any inherited function so an old library cannot borrow the classifier.
-unset -f gate_codex_instruction_surface
-# shellcheck source=gate-lib.sh
-. "$SCRIPT_DIR/gate-lib.sh"
+# Argument errors and outside-repository warnings precede library loading.
+# The library supplies the colored versions during a review.
+red() { printf '%s\n' "$*"; }
+yellow() { printf '%s\n' "$*"; }
 
 # ─── Args ──────────────────────────────────────────────────────
 BASE=""
@@ -443,7 +430,7 @@ while [[ $# -gt 0 ]]; do
     --require)        REQUIRED=1; shift ;;
     --claim)          CLAIM="$2"; shift 2 ;;
     --repro)          REPRO="$2"; shift 2 ;;
-    -h|--help)        sed -n '2,71p' "$0"; exit 0 ;;
+    -h|--help)        sed -n '2,71p' "${BASH_SOURCE[0]}" || exit 3; exit 0 ;;
     *)                red "Unknown arg: $1 (try --help)"; exit 64 ;;
   esac
 done
@@ -499,6 +486,49 @@ GATE_REVIEWER=codex GATE_CLI=codex
 GATE_MODEL_EVIDENCE="Codex CLI configuration default; actual model unobserved"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || degrade "not inside a git work tree."
 
+# The schema and gate-lib.sh ship beside this script in BOTH install locations
+# (the repo's claude/scripts/ and the ~/.claude/scripts symlink farm), so a
+# plain dirname is sufficient and portable — no readlink -f (absent on stock
+# macOS).
+SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}" && printf .)" || exit 2
+SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
+SCRIPT_DIR="$(cd -- "$SCRIPT_DIR" && pwd && printf .)" || exit 2
+SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
+SCHEMA="$SCRIPT_DIR/codex-review-schema.json"
+RECEIPT_HELPER="$SCRIPT_DIR/review-receipt.py"
+
+# Retire this lane before loading policy. A partial install must not leave
+# a previous approval usable. The receipt helper owns the lock and layout.
+if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$RECEIPT_HELPER" ]] ||
+   ! python3 "$RECEIPT_HELPER" invalidate --repo . --reviewer codex; then
+  red "Could not invalidate the Codex receipt. Check Python 3 and $RECEIPT_HELPER."
+  exit 3
+fi
+
+# No attempt or output to clean up yet. Bash 3.2 can exit successfully
+# during a failed source. Normalize every premature exit here, including
+# cancellation, without invalidating a newer attempt in the EXIT handler.
+library_failure() {
+  trap '' PIPE
+  printf 'Cannot load the complete review library: %s/gate-lib.sh\n' "$SCRIPT_DIR" >&2 || :
+  exit 3
+}
+trap library_failure EXIT
+trap 'exit 3' INT TERM HUP QUIT TSTP
+unset GATE_LIBRARY_READY
+unset -f gate_codex_instruction_surface
+[[ -f "$SCRIPT_DIR/gate-lib.sh" && -r "$SCRIPT_DIR/gate-lib.sh" ]] || exit 3
+# Keep errexit active inside the library. Only its final line confirms load.
+# shellcheck source=gate-lib.sh
+. "$SCRIPT_DIR/gate-lib.sh"
+[[ "${GATE_LIBRARY_READY:-}" == 1 ]] || exit 3
+trap finish_review EXIT
+trap cancel_review INT TERM HUP QUIT TSTP
+if ! declare -F gate_codex_instruction_surface >/dev/null; then
+  red "Missing instruction classifier. Update gate-lib.sh alongside the gate."
+  exit 2
+fi
+
 # finish_review (the EXIT trap) runs gate_cleanup on every exit, including
 # exemption paths. Keep owned review files in that same cleanup contract.
 gate_cleanup() {
@@ -511,13 +541,6 @@ gate_cleanup() {
   [[ -z "${GATE_RUN_DIR:-}" ]] || rm -rf -- "$GATE_RUN_DIR"
 }
 
-trap finish_review EXIT
-gate_init_receipt
-# Refuse a partial install only after invalidating this lane's prior approval.
-if ! declare -F gate_codex_instruction_surface >/dev/null; then
-  red "Missing instruction classifier. Update gate-lib.sh alongside the gate."
-  exit 2
-fi
 if [[ "${CODEX_GATE_TIMEOUT+x}" == x ]]; then
   red "✖ CODEX_GATE_TIMEOUT is retired; unset it to use native foreground Codex execution."
   exit 3

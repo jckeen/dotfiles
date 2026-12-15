@@ -36,6 +36,23 @@ SHIM_DIR="$(mktemp -d)" || exit 1
 # The gate records canonical executable paths, including TMPDIR ancestors.
 SHIM_DIR="$(cd -P "$SHIM_DIR" && pwd)" || exit 1
 [[ -n "$SHIM_DIR" && -d "$SHIM_DIR" ]] || exit 1
+trap 'rm -rf -- "$SHIM_DIR"' EXIT
+# Keep retained output and explicit system-temp templates under the same
+# cleanup trap as the fake reviewer. Leave other mktemp calls unchanged.
+export TMPDIR="$SHIM_DIR/temp"
+mkdir "$TMPDIR" || exit 1
+FIXTURE_MKTEMP="$(type -P mktemp)" || exit 1
+export FIXTURE_MKTEMP
+cat > "$SHIM_DIR/mktemp" <<'MKTEMP'
+#!/bin/sh
+case "$1" in
+  /tmp/codex-review-err.XXXXXX|/tmp/codex-review-request.XXXXXX)
+    set -- "$TMPDIR/${1##*/}" ;;
+esac
+exec "$FIXTURE_MKTEMP" "$@"
+MKTEMP
+chmod +x "$SHIM_DIR/mktemp" || exit 1
+
 cat > "$SHIM_DIR/codex" <<'EOF'
 #!/usr/bin/env bash
 # The native multipart transport (#572): the model catalog, and every
@@ -75,7 +92,7 @@ chmod +x "$SHIM_DIR/codex"
 #   mp-mutate-request  rewrite the gate's complete request file mid-run
 # It appends each part index to mp-parts, so a case can prove it went multipart.
 cat > "$SHIM_DIR/codex-multipart.py" <<'EOF'
-import glob, hashlib, json, os, re, sqlite3, subprocess, sys
+import hashlib, json, os, re, sqlite3, subprocess, sys
 from pathlib import Path
 
 fake = Path(os.environ["CODEX_FAKE_DIR"])
@@ -125,9 +142,8 @@ else:
     assert hashlib.sha256(data.encode()).hexdigest() == packet, "incomplete request"
     if (fake / "mp-mutate-request").exists():
         # The gate's request file is the whole packet: find it by its digest.
-        # /tmp is shared, so skip another user's file and one removed mid-scan.
         hits = []
-        for path in glob.glob("/tmp/codex-review-request.*"):
+        for path in Path(os.environ["TMPDIR"]).glob("codex-review-request.*"):
             try:
                 if (os.lstat(path).st_uid == os.getuid()
                         and hashlib.sha256(Path(path).read_bytes()).hexdigest() == packet):
@@ -237,7 +253,6 @@ TEST_HOME="$SHIM_DIR/home"
 mkdir -p "$TEST_HOME"
 CHECK_OUTPUT=""
 CHECK_DIAGNOSTIC=""
-trap 'rm -f -- "$CHECK_DIAGNOSTIC"; rm -rf -- "$SHIM_DIR"' EXIT
 unset CODEX_GATE_REQUIRED
 unset CODEX_GATE_ALLOW_INSTRUCTION_DIFF
 unset GATE_FORCE_FULL
@@ -277,7 +292,6 @@ check() {
   local name="$1" want="$2" frag="${3:-}"
   shift 3 || shift $#
   local out rc
-  rm -f -- "$CHECK_DIAGNOSTIC"
   out="$(cd "$R" && env HOME="$TEST_HOME" "$GATE" "$@" 2>&1)"
   rc=$?
   # shellcheck disable=SC2034  # Read by assert's evaluated conditions.
@@ -378,6 +392,61 @@ for retry in --committed --uncommitted --dry-run; do
   rm -rf "$R"
 done
 
+bash_gate_help() {
+  local text
+  text="$(cd "$R" && PATH="$stale:$PATH" bash codex-review-gate.sh --help)" || return 1
+  [[ "$text" == *"Usage:"* ]]
+}
+# Partial installs must fail before any reviewer starts, even if a sourced
+# file exits successfully. Bound FIFO regressions so they cannot hang CI.
+for defect in missing unreadable directory fifo empty truncated error exit syntax; do
+  new_repo
+  git -C "$R" checkout -qb feature || exit 1
+  echo committed >> "$R/code.txt"
+  git -C "$R" commit -qam work || exit 1
+  prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+  approve_clean
+  check "seed approval before $defect library" 0 "Review receipt recorded" --committed --no-issues --require
+  assert "approval works before $defect library" "prior_receipt_valid"
+  rm -f "$CODEX_FAKE_DIR/invoked"
+  lib="$stale/gate-lib.sh"
+  rm -rf -- "$lib"
+  case "$defect" in
+    missing)
+      GATE="$stale/codex-review-gate.sh" check "help needs no library" 0 "Usage:" --help
+      assert "bash finds help through PATH" "bash_gate_help"
+      assert "help preserves approval" "prior_receipt_valid" ;;
+    unreadable)
+      cp "$SCRIPT_DIR/../gate-lib.sh" "$lib" && chmod 000 "$lib" || exit 1
+      if [[ -r "$lib" ]]; then rm -rf "$R"; continue; fi ;;
+    directory) mkdir "$lib" || exit 1 ;;
+    fifo) mkfifo "$lib" || exit 1 ;;
+    empty) : > "$lib" ;;
+    truncated) printf 'gate_codex_instruction_surface() { return 1; }\n' > "$lib" ;;
+    error) { printf 'false\n'; cat "$SCRIPT_DIR/../gate-lib.sh"; } > "$lib" || exit 1 ;;
+    exit) printf 'exit 0\n' > "$lib" ;;
+    syntax) printf 'bad() {\n' > "$lib" ;;
+  esac
+  printf 'gate_codex_instruction_surface() { return 1; }\nGATE_LIBRARY_READY=1\n' > "$stale/inherited"
+  python3 -IB - "$stale" "$R" "$TEST_HOME" "$defect" <<'PY' || failed=$((failed + 1))
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+stale, repo, home, defect = sys.argv[1:]
+result = subprocess.run(
+    [Path(stale) / "codex-review-gate.sh", "--committed", "--no-issues", "--require", "--claim", "--help"],
+    cwd=repo, env=dict(os.environ, HOME=home, BASH_ENV=stale + "/inherited"),
+    capture_output=True, timeout=10,
+)
+assert result.returncode == 3, (defect, result)
+PY
+  assert "$defect library prevents dispatch" "[ ! -e '$CODEX_FAKE_DIR/invoked' ]"
+  assert "$defect library retires approval" "! prior_receipt_valid && [ ! -e '$R/.git/review-receipts/codex.json' ]"
+  rm -rf "$R"
+done
+
 # ── clean approve passes; prompt + fenced diff travel on stdin, never argv ──
 new_repo
 echo "SECRET_MARKER_XYZ = changed" >> "$R/code.txt"
@@ -465,6 +534,8 @@ Path(sys.argv[1]).write_text('PRIVATE_PROMPT_MARKER' * 2000 + '\nERROR: The conf
 PYERR
 check "runtime failure explains incompatible CLI" 3 "requires a newer Codex CLI" --uncommitted --no-issues
 assert "failure output never dumps stderr secrets" "[[ \$CHECK_OUTPUT != *PRIVATE_PROMPT_MARKER* && \$CHECK_OUTPUT != *PRIVATE_TOKEN_MARKER* ]]"
+diagnostic_owned() { [[ "$CHECK_DIAGNOSTIC" == "$TMPDIR"/codex-review-err.* ]]; }
+assert "private diagnostic stays in fixture" "diagnostic_owned"
 assert "private diagnostic retains bounded error details" "python3 -c 'from pathlib import Path; import sys; p=Path(sys.argv[1]); assert p.is_file() and 0 < p.stat().st_size <= 16384; assert p.stat().st_mode & 0o777 == 0o600; assert b\"PRIVATE_TOKEN_MARKER\" in p.read_bytes()' \"\$CHECK_DIAGNOSTIC\""
 assert "failed runtime cannot issue a receipt" "[ ! -e '$R/.git/review-receipts/codex.json' ]"
 : > "$CODEX_FAKE_DIR/output"
@@ -480,8 +551,8 @@ new_repo
 echo "change" >> "$R/code.txt"
 approve_clean
 export CODEX_TEST_REAL_MKTEMP
-CODEX_TEST_REAL_MKTEMP="$(type -P mktemp)"
-cat > "$SHIM_DIR/mktemp" <<'PYMKTEMP'
+CODEX_TEST_REAL_MKTEMP="$FIXTURE_MKTEMP"
+cat > "$SHIM_DIR/bsd-mktemp" <<'PYMKTEMP'
 #!/usr/bin/env python3
 import ctypes
 import os
@@ -498,12 +569,13 @@ if len(args) == 1 and args[0].startswith('/'):
 else:
     os.execv(os.environ['CODEX_TEST_REAL_MKTEMP'], ['mktemp', *args])
 PYMKTEMP
-chmod +x "$SHIM_DIR/mktemp"
+chmod +x "$SHIM_DIR/bsd-mktemp"
+FIXTURE_MKTEMP="$SHIM_DIR/bsd-mktemp"
 check "BSD explicit tempfile templates permit a clean review" 0 "Codex review passed" --uncommitted --no-issues
 echo 1 > "$CODEX_FAKE_DIR/rc"
 echo 'private diagnostic' > "$CODEX_FAKE_DIR/stderr"
 check "BSD explicit tempfile templates retain failure diagnostics" 3 "Private Codex diagnostic:" --uncommitted --no-issues
-rm -f "$SHIM_DIR/mktemp"
+FIXTURE_MKTEMP="$CODEX_TEST_REAL_MKTEMP"
 unset CODEX_TEST_REAL_MKTEMP
 rm -rf "$R"
 
@@ -2797,12 +2869,7 @@ import sys
 # limit, under its default line cap, and split by review-multipart.py.
 open(sys.argv[1], "a").write(("multipart😀" * 160 + "\n") * 1000)
 PY
-# A per-run nonce makes this run's request bytes unique (#680, #679). The
-# mid-run mutation finds the gate's request file under the shared /tmp by its
-# digest. Without the nonce, every concurrent run of this suite (other agents'
-# review-and-push test steps) built a byte-identical request, the stub found
-# two files, its `len(hits) == 1` assertion failed, codex exited 1 and the case
-# degraded to rc 3. That was a collision between runs, not a timing race.
+# Give each run unique request bytes for the digest mutation test (#680, #679).
 printf 'run nonce %s\n' "$R" >> "$R/code.txt"
 git -C "$R" commit -qam "large ahead"
 blocking_output() {
@@ -3076,9 +3143,6 @@ done
 wait "${concurrent_pids[@]}"
 for run in "${concurrent_runs[@]}"; do
   fake="$CONCURRENT_ROOT/fake-$run"
-  # A failed run keeps its private diagnostic outside the run's directories.
-  diagnostic="$(sed -n 's/^  Private Codex diagnostic: //p' "$fake/gate-log" 2>/dev/null)"
-  [[ -z "$diagnostic" ]] || rm -f -- "$diagnostic"
   case "$run" in *-block) want=2 ;; *) want=0 ;; esac
   assert "concurrent $run: every run was in review at once" \
     "[ -e '$CONCURRENT_BARRIER/$run' ] && [ ! -e '$fake/barrier-timeout' ]"
@@ -3286,6 +3350,12 @@ ln -s "$CODEX_FAKE_DIR" "$R/.git/review-receipts/reviews"
 closed_run "" --committed --require --no-issues
 assert "closed output, retention refused: not a pass" "[ \"$CLOSED_RC\" -ne 0 ]"
 assert "closed output, retention refused: the verdict is on record" "verdict_on_record"
+fallback_owned() {
+  local file
+  file="$(awk '/^-o$/ { getline; print; exit }' "$CODEX_FAKE_DIR/argv")"
+  [[ "$file" == "$SHIM_DIR"/* ]] && cmp -s "$file" "$CODEX_FAKE_DIR/output"
+}
+assert "closed output, retention refused: complete fallback stays in fixture" "fallback_owned"
 rm -rf "$R"
 
 # A reviewer that fails after writing its findings.

@@ -984,3 +984,7 @@ _tmo() {
   else shift; "$@"
   fi
 }
+
+# Keep this last. The Codex gate rejects a partially loaded library.
+# shellcheck disable=SC2034  # Read by the sourcing gate.
+GATE_LIBRARY_READY=1
