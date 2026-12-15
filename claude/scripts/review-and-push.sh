@@ -650,10 +650,19 @@ else
     run_review_gate codex || REVIEW_GATE_RC=$?
   fi
 fi
+check_dispatched_receipt() {
+  python3 "$SCRIPT_DIR/review-receipt.py" check --repo "$REPO_DIR" --head "$REVIEWED_HEAD" \
+    --reviewer "$DISPATCH_LANE"
+}
+
 [[ "$REVIEW_GATE_RC" -eq 0 ]] || exit "$REVIEW_GATE_RC"
 check_review_target
 if [[ "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
-  echo "Requested Codex review passed and recorded its receipt; nothing pushed."
+  if ! check_dispatched_receipt; then
+    echo "error: no valid Codex receipt after requested review; nothing pushed" >&2
+    exit 1
+  fi
+  echo "Requested Codex review passed and receipt verified; nothing pushed."
   exit 0
 fi
 
@@ -687,7 +696,6 @@ check_destination
 # enforces the ADR-0008 requirement AND additionally requires the gate this run
 # performed to still be approved: a stronger lane that ran and then lost its
 # approval must not be able to ship on a weaker lane's older receipt.
-python3 "$SCRIPT_DIR/review-receipt.py" check --repo "$REPO_DIR" --head "$REVIEWED_HEAD" \
-  --reviewer "$DISPATCH_LANE"
+check_dispatched_receipt
 git push --no-follow-tags "${PUSH_CREATION_LEASE[@]}" -- "$PUSH_URL" "$REVIEWED_HEAD:$BRANCH_REF"
 echo "Pushed."

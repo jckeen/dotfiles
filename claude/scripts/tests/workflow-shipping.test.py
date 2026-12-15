@@ -329,11 +329,19 @@ exit "${SCAN_RC:-0}"
     def test_requested_review_does_not_push_even_with_confirmation_input(self):
         result = self.run_wrapper(auto=False, stdin="Y\n", options=["--claim", "check"])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("recorded its receipt; nothing pushed", result.stdout)
+        self.assertIn("receipt verified; nothing pushed", result.stdout)
         self.assertNotIn("push", self.events())
         rejected = self.run_wrapper(options=["--claim", "check"])
         self.assertEqual(rejected.returncode, 1)
         self.assertIn("do not combine with --auto-push", rejected.stderr)
+        self.assertNotIn("push", self.events())
+
+    def test_requested_review_requires_valid_receipt_even_when_gate_exits_zero(self):
+        self.env["RECEIPT_FAIL"] = "1"
+        result = self.run_wrapper(auto=False, options=["--repro", "check"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no valid Codex receipt", result.stderr)
+        self.assertNotIn("receipt verified", result.stdout)
         self.assertNotIn("push", self.events())
 
     def test_wrapper_rejects_ambiguous_review_context(self):
