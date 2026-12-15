@@ -471,6 +471,18 @@ class RetirementTests(unittest.TestCase):
                     else:
                         self.assertNotEqual(result.returncode, 0, result.stdout)
 
+    def test_codex_fix_preserves_custom_top_level_targets(self):
+        with fixture("codex") as (repo, home, run):
+            for dest, _ in LINKS["codex"]:
+                (home / dest).unlink()
+            for name in ("AGENTS.local.md", "MEMORY.md"):
+                target = repo.parent / "no-memory" / name
+                link_to(home / ".codex" / name, str(target) + "\n")
+            before = snapshot(home)
+            result = run("--fix", "--strict")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(snapshot(home), before)
+
     def test_codex_reports_managed_skill_links_with_newline_names(self):
         with fixture("codex") as (repo, home, run):
             for dest, _ in LINKS["codex"]:
