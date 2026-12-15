@@ -9,7 +9,7 @@
  * <system-reminder> warning at SessionStart pointing at sync-plugins.sh.
  * Both drift directions are measured against USER-scope installs only:
  * `--scope project` and `--scope local` plugins belong to a checkout, not to
- * the manifest, and are intentionally absent from it (see readInstalled).
+ * the manifest, and are intentionally absent from it (see userInstalled).
  *
  * The manifest is split into `# [global]` and `# [per-project]` sections
  * (issue #214). Both sections must be INSTALLED; only [global] plugins should
@@ -148,15 +148,18 @@ type JsonRead =
 // directory or an oversized file is `bad` without being read, and a swap
 // between check and read cannot slip one past. `absent` means nothing is
 // there at all; a dangling symlink is `bad`.
-function readJsonFile(path: string): JsonRead {
-  watch(path);
+function readJsonFile(path: string, scope: 'mod' | 'session' = 'mod'): JsonRead {
+  // Session-only inputs do not participate in prompt-time mod rescans.
+  if (scope === 'mod') watch(path);
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-  } catch {
-    return present(path) ? { state: 'bad' } : { state: 'absent' };
+  } catch (err) {
+    const absent = scope === 'mod' ? !present(path) : missingSessionFile(path, err);
+    return absent ? { state: 'absent' } : { state: 'bad' };
   }
   try {
+    if (scope === 'session') return readSessionJson(fd, path);
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_JSON_BYTES) return { state: 'bad' };
     const buf = Buffer.alloc(stat.size + 1);
@@ -168,6 +171,54 @@ function readJsonFile(path: string): JsonRead {
   } finally {
     closeSync(fd);
   }
+}
+
+// ENOENT may mean a dangling link anywhere in the path. Only a missing
+// entry below a real directory is the ordinary fresh-install case.
+function missingSessionFile(path: string, err: unknown): boolean {
+  if (!isRecord(err) || err.code !== 'ENOENT') return false;
+  try {
+    let entry = path;
+    while (!lstatSync(entry, { bigint: true, throwIfNoEntry: false })) {
+      const parent = dirname(entry);
+      if (parent === entry) return false;
+      entry = parent;
+    }
+    return entry !== path && statSync(entry, { bigint: true }).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Even one full read can span a rewrite. Compare two bounded snapshots
+// and their file metadata as a best-effort check, without assuming atomicity.
+function readSessionJson(fd: number, path: string): JsonRead {
+  const before = fstatSync(fd, { bigint: true });
+  if (!before.isFile() || before.size < 0n || before.size > BigInt(MAX_JSON_BYTES))
+    return { state: 'bad' };
+  const expected = Number(before.size);
+  function snapshot() {
+    const buf = Buffer.alloc(expected + 1); // Probe one byte past the expected end.
+    let size = 0;
+    while (size < buf.length) {
+      const n = readSync(fd, buf, size, buf.length - size, size);
+      if (!n) break;
+      size += n;
+    }
+    return buf.subarray(0, size);
+  }
+  const first = snapshot();
+  if (first.length !== expected || !first.equals(snapshot())) return { state: 'bad' };
+  // Keep exact inode and timestamp values. Reading can move atime.
+  const fields = [
+    'dev', 'ino', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'size', 'blksize',
+    'blocks', 'mtimeMs', 'ctimeMs', 'birthtimeMs', 'mtimeNs', 'ctimeNs', 'birthtimeNs',
+  ] as const;
+  for (const after of [fstatSync(fd, { bigint: true }), statSync(path, { bigint: true })]) {
+    if (fields.some((k) => after[k] !== before[k])) return { state: 'bad' };
+  }
+  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  return { state: 'ok', value: JSON.parse(utf8.decode(first)) };
 }
 
 // Every path a full scan reads or lists, with its signature taken BEFORE the
@@ -359,41 +410,30 @@ function readManifest(): Manifest {
 // than silently satisfying the manifest. Records whose shape we don't
 // recognise (non-array value, or no string `scope`) are still kept, so an
 // older installed_plugins.json parses as before.
-function readInstalled(): Set<string> {
-  if (!existsSync(INSTALLED)) return new Set();
-  try {
-    const data = JSON.parse(readFileSync(INSTALLED, 'utf-8'));
-    const plugins: Record<string, unknown> = data.plugins ?? {};
-    const userScoped = new Set<string>();
-    for (const [name, records] of Object.entries(plugins)) {
-      if (!Array.isArray(records)) {
-        userScoped.add(name);
-        continue;
-      }
-      // `some` on an empty array is false, so a plugin with no install
-      // records is treated as not installed — which it isn't.
-      const hasUserInstall = records.some((r) => {
-        const scope = (r as { scope?: unknown } | null)?.scope;
-        return scope === 'user' || typeof scope !== 'string';
-      });
-      if (hasUserInstall) userScoped.add(name);
-    }
-    return userScoped;
-  } catch {
-    return new Set();
-  }
+function userInstalled(records: unknown): boolean {
+  return !Array.isArray(records) || records.some((r: unknown) => {
+    const scope = isRecord(r) ? r.scope : undefined;
+    return scope === 'user' || typeof scope !== 'string';
+  });
 }
 
-// Globally-enabled plugin map, or null when settings can't be read — in that
-// case the scoping checks are skipped (warn-only philosophy: never guess).
-function readGloballyEnabled(): Record<string, unknown> | null {
-  if (!existsSync(SETTINGS)) return null;
+type PluginMap =
+  | { state: 'absent' }
+  | { state: 'bad' }
+  | { state: 'ok'; entries: Record<string, unknown> };
+
+function readPluginMap(field: 'plugins' | 'enabledPlugins'): PluginMap {
   try {
-    const data = JSON.parse(readFileSync(SETTINGS, 'utf-8'));
-    const enabled = data.enabledPlugins;
-    return typeof enabled === 'object' && enabled !== null ? enabled : {};
+    const input = readJsonFile(field === 'plugins' ? INSTALLED : SETTINGS, 'session');
+    if (input.state !== 'ok') return input;
+    if (!isRecord(input.value)) return { state: 'bad' };
+    const entries = input.value[field];
+    if (field === 'enabledPlugins' && entries === undefined)
+      return { state: 'ok', entries: {} };
+    return isRecord(entries) ? { state: 'ok', entries } : { state: 'bad' };
   } catch {
-    return null;
+    // A close error also invalidates only this file.
+    return { state: 'bad' };
   }
 }
 
@@ -844,15 +884,29 @@ function driftWarning(manifest: Manifest): string {
   const wantedGlobal = manifest.global.filter(managed);
   const wantedPerProject = manifest.perProject.filter(managed);
 
-  const installed = readInstalled();
-  const missing = wanted.filter((p) => !installed.has(p));
-  const undeclared = [...installed].filter((p) => !desired.includes(p));
+  const registry = readPluginMap('plugins');
+  const settings = readPluginMap('enabledPlugins');
+  if (registry.state === 'bad')
+    warning += '⚠️  Plugin drift: cannot verify ~/.claude/plugins/installed_plugins.json. Skipping install checks.\n';
+  if (settings.state === 'bad')
+    warning += '⚠️  Plugin drift: cannot verify ~/.claude/settings.json. Skipping scoping checks.\n';
+
+  // A missing registry is an empty installation. A damaged one supports
+  // neither missing nor undeclared plugin claims.
+  const installed = registry.state === 'bad' ? null : new Set(
+    Object.entries(registry.state === 'ok' ? registry.entries : {})
+      .filter(([, records]) => userInstalled(records))
+      .map(([name]) => name),
+  );
+  const missing = installed ? wanted.filter((p) => !installed.has(p)) : [];
+  const undeclared = installed ? [...installed].filter((p) => !desired.includes(p)) : [];
   if (missing.length > 0) {
     const list = bullets(missing);
     warning +=
       `⚠️  Plugin drift: ${missing.length} of ${wanted.length} plugins from ` +
-      `${shown(MANIFEST)} are not installed:\n${list}\n\n` +
-      `Run \`~/.claude/scripts/sync-plugins.sh\` to install them, then restart Claude Code.\n`;
+      `${shown(MANIFEST)} are not installed:\n${list}\n\n`;
+    if (settings.state !== 'bad')
+      warning += `Run \`~/.claude/scripts/sync-plugins.sh\` to install them, then restart Claude Code.\n`;
   }
   if (undeclared.length > 0) {
     const list = bullets(undeclared);
@@ -864,9 +918,18 @@ function driftWarning(manifest: Manifest): string {
       : `Confirm the original manifest path before making changes. The displayed path is ${shown(MANIFEST)} (sanitized).\n`;
   }
 
-  const enabled = readGloballyEnabled();
-  if (enabled !== null) {
-    const notEnabled = wantedGlobal.filter((p) => enabled[p] !== true);
+  if (settings.state === 'ok') {
+    const enabled = settings.entries;
+    // An array-valued setting doesn't establish boolean enablement. Keep
+    // checking unrelated keys instead of declaring the entire map disabled.
+    const uncertain = wanted.filter((p) =>
+      Object.hasOwn(enabled, p) && typeof enabled[p] !== 'boolean',
+    );
+    if (uncertain.length)
+      warning += '⚠️  Plugin scoping: cannot verify non-boolean entries in ~/.claude/settings.json.\n';
+    const notEnabled = wantedGlobal.filter((p) =>
+      !Object.hasOwn(enabled, p) || enabled[p] === false,
+    );
     const overScoped = wantedPerProject.filter((p) => enabled[p] === true);
     if (notEnabled.length > 0) {
       const list = bullets(notEnabled);
