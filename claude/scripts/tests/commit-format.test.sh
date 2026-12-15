@@ -190,8 +190,12 @@ base="$(git -C "$R" rev-parse HEAD)" || exit 1
 commit "feat: add fixture" || exit 1
 git -C "$R" update-ref refs/remotes/origin/main "$base" || exit 1
 git -C "$R" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main || exit 1
-GIT_TRACE=1 check "remote default lints exactly one commit with tracing enabled" \
-  0 "OK — 1 commit(s)" --
+if [ "$probe_status" -eq 129 ]; then
+  GIT_TRACE=1 check "traced automatic range on older Git requests explicit endpoints" 1 "pass an explicit range" --
+else
+  GIT_TRACE=1 check "remote default lints exactly one commit with tracing enabled" \
+    0 "OK — 1 commit(s)" --
+fi
 
 new_repo
 commit "chore: init" || exit 1
