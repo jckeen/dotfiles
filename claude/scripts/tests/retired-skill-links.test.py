@@ -387,7 +387,14 @@ class RetirementTests(unittest.TestCase):
                 before = snapshot(home)
                 result = run("--strict")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("ORPHAN", result.stdout)
+                if runtime == "codex":
+                    for dest, _ in LINKS[runtime]:
+                        label = dest.removeprefix(".codex/")
+                        if label.startswith(".agents/skills/"):
+                            label = label.replace(".agents/skills/", "user-skills/", 1)
+                        self.assertIn(f"ORPHAN  {label} ->", result.stdout)
+                else:
+                    self.assertIn("ORPHAN", result.stdout)
                 self.assertEqual(snapshot(home), before)
 
     def test_heal_removes_exact_retired_links_and_is_idempotent(self):
@@ -455,7 +462,29 @@ class RetirementTests(unittest.TestCase):
                     before = snapshot(home)
                     result = run("--heal", "--strict")
                     self.assertEqual(snapshot(home), before)
-                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    if runtime == "codex":
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertNotIn("ORPHAN", result.stdout)
+                        fixed = run("--fix", "--strict")
+                        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+                        self.assertEqual(snapshot(home), before)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_codex_reports_managed_skill_links_with_newline_names(self):
+        with fixture("codex") as (repo, home, run):
+            for dest, _ in LINKS["codex"]:
+                (home / dest).unlink()
+            for dest, source in [
+                (".codex/skills/custom/SKILL.md", "agents/skills/custom/SKILL.md"),
+                (".agents/skills/custom", "agents/skills/custom"),
+            ]:
+                link_to(home / (dest + "\n"), str(repo / source) + "\n")
+            before = snapshot(home)
+            result = run("--heal", "--strict")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.count("ORPHAN  "), 2, result.stdout)
+            self.assertEqual(snapshot(home), before)
 
     def test_failed_readlink_cannot_authorize_retirement(self):
         with fixture("claude") as (repo, home, _):

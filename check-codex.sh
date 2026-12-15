@@ -27,6 +27,16 @@ for arg in "$@"; do
   esac
 done
 
+# Keep target newlines by trimming only readlink's terminator and our sentinel.
+read_skill_target() {
+  if ! target="$(readlink "$1" && printf .)"; then
+    red "FAILED  unable to read skill link $1"
+    ERRORS=$((ERRORS + 1))
+    return 1
+  fi
+  target=${target%$'\n.'}
+}
+
 report_orphan() {
   local link="$1" label="$2" target
   target="$(readlink "$link")"
@@ -243,7 +253,7 @@ else
     elif find "$CODEX_DST/skills" -type l -print0 > "$skill_link_list"; then
       while IFS= read -r -d '' link; do
         label="${link#"$CODEX_DST"/}"
-        target="$(readlink "$link")"
+        read_skill_target "$link" || continue
         destination_rel="${link#"$CODEX_DST/skills/"}"
         destination_skill="${destination_rel%%/*}"
         if [ -d "$SKILLS_SRC/$destination_skill" ] && [ -d "$link" ]; then
@@ -269,9 +279,9 @@ else
   if [ "$AGENT_SKILLS_UNSAFE" -eq 0 ] && [ -d "$AGENT_SKILLS_DST" ]; then
     for link in "$AGENT_SKILLS_DST"/*; do
       [ -L "$link" ] || continue
-      target="$(readlink "$link")"
+      read_skill_target "$link" || continue
       if [[ "$target" == "$SKILLS_SRC/"* ]] && [ ! -e "$link" ]; then
-        expected="$SKILLS_SRC/$(basename "$link")"
+        expected="$SKILLS_SRC/${link##*/}"
         if [ "$target" = "$expected" ]; then
           report_orphan "$link" "user-skills/$(basename "$link")"
         fi
