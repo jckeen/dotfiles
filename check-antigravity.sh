@@ -1,5 +1,6 @@
 #!/bin/bash
 # Verify public-safe Antigravity (agy) dotfiles and warn about private state.
+# --fix needs python3 to verify orphan removal against an open parent directory.
 # Run from anywhere: ~/dev/dotfiles/check-antigravity.sh
 #
 # The global customization root is ~/.gemini/config/ (GEMINI.md rules, skills/).
@@ -137,23 +138,54 @@ agy_err_literal() {
   fi
 }
 
-# GNU and BSD stat use different flags for the device and inode.
-agy_parent_identity() {
-  local identity
-  identity="$(stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1")" || return 1
-  [[ "$identity" =~ ^-?[0-9]+:[0-9]+$ ]] || return 1
-  [ -d "$1" ] && [ ! -L "$1" ] && [ -x "$1" ] || return 1
-  printf '%s' "$identity"
-}
-
+# Keep the parent open across rm. A negative shell file test cannot distinguish
+# a missing link from a lookup error or a different parent at the same path.
 agy_remove_orphan() {
-  local parent="${1%/*}" before after
-  before="$(agy_parent_identity "$parent")" || return 1
-  rm "$1" || return 1
-  # A replaced or inaccessible parent cannot establish absence. A dangling
-  # symlink already fails -e, so check the link itself too.
-  after="$(agy_parent_identity "$parent")" || return 1
-  [ "$before" = "$after" ] && [ ! -L "$1" ] && [ ! -e "$1" ]
+  local result remover
+  [ "$(type -t rm)" = file ] && [ "$(type -t python3)" = file ] || return 1
+  # Honor Bash's command hash. Python doing a fresh PATH search could
+  # silently bypass a configured rm executable.
+  remover="$(type -p rm && printf .)" || return 1
+  remover=${remover%$'\n.'}
+  [[ "$remover" == */* ]] || return 1
+  result="$(python3 -IBS -c '
+import os
+import subprocess
+import sys
+
+path, target, remover = sys.argv[1:]
+parent, name = os.path.split(path)
+try:
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        pinned = os.fstat(fd)
+        if not os.path.samestat(pinned, os.lstat(parent)):
+            sys.exit(1)
+        if os.readlink(name, dir_fd=fd) != target:
+            sys.exit(1)
+        try:
+            os.stat(name, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        else:
+            sys.exit(1)
+        subprocess.run(["rm", path], executable=remover, check=True, stdout=sys.stderr)
+        try:
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            sys.exit(1)
+        if not os.path.samestat(pinned, os.lstat(parent)):
+            sys.exit(1)
+    finally:
+        os.close(fd)
+except (OSError, subprocess.CalledProcessError):
+    sys.exit(1)
+print("removal verified")
+' "$1" "$2" "$remover")" || return 1
+  # A missing or nonfunctional interpreter cannot confirm a removal.
+  [ "$result" = "removal verified" ]
 }
 
 # Reject empty, relative, non-canonical (. / ..), non-directory, unsearchable, or symlinked ancestors/leaf.
@@ -351,7 +383,7 @@ else
     if [[ "$target" == "$DOTFILES_DIR"* ]] && [ ! -e "$link" ]; then
       label="${link#"$AGY_DST"/}"
       if [ "$FIX" -eq 1 ]; then
-        if agy_remove_orphan "$link"; then
+        if agy_remove_orphan "$link" "$target"; then
           green "CLEANED  $label (removed orphaned link -> $target)"
           FIXED=$((FIXED + 1))
         else

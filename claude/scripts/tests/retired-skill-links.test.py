@@ -276,6 +276,13 @@ class AntigravityCleanupTests(unittest.TestCase):
     def test_fix_reports_command_and_filesystem_outcomes(self):
         cases = {
             "writable": None,
+            "missing python": None,
+            "empty python": None,
+            "shell function": None,
+            "hashed rm": None,
+            "removed then swapped": '/bin/rm "$1" && dir=${1%/*} && mv "$dir" "$dir.saved" && mkdir "$dir"',
+            "missing parent": 'dir=${1%/*}; mv "$dir" "$dir.saved"',
+            "late swap": 'touch "$HOME/attempted"',
             "denied": "exit 1",
             "no-op": "exit 0",
             "inaccessible": 'chmod 000 "${1%/*}"',
@@ -297,19 +304,60 @@ class AntigravityCleanupTests(unittest.TestCase):
                         fake = Path(tools) / "rm"
                         fake.write_text(f"#!/bin/sh\n{command}\n")
                         fake.chmod(0o755)
-                    path = f"{tools}:{os.environ['PATH']}"
+                    env = {"PATH": f"{tools}:{os.environ['PATH']}"}
+                    if case == "missing python":
+                        for name in (
+                            "bash",
+                            "awk",
+                            "dirname",
+                            "find",
+                            "readlink",
+                            "jq",
+                            "stat",
+                            "rm",
+                        ):
+                            (Path(tools) / name).symlink_to(shutil.which(name))
+                        env["PATH"] = tools
+                    elif case == "empty python":
+                        (Path(tools) / "python3").symlink_to(shutil.which("true"))
+                    elif case in ("shell function", "hashed rm"):
+                        startup = Path(tools) / "startup"
+                        startup.write_text(
+                            "hash -p /bin/false rm\n"
+                            if case == "hashed rm"
+                            else "rm() { return 1; }\n"
+                        )
+                        env["BASH_ENV"] = str(startup)
+                    elif case == "late swap":
+                        # The previous verifier sampled the old parent and then
+                        # looked for the leaf through an empty replacement.
+                        fake_stat = Path(tools) / "stat"
+                        fake_stat.write_text("""#!/bin/sh
+/usr/bin/stat "$@" || exit 1
+dir="$HOME/.gemini/config/skills"
+if test -e "$HOME/attempted" && test ! -d "$dir.saved"; then
+    mv "$dir" "$dir.saved" && mkdir "$dir"
+fi
+""")
+                        fake_stat.chmod(0o755)
                     try:
-                        with patch.dict(os.environ, {"PATH": path}, clear=True):
+                        with patch.dict(os.environ, env, clear=True):
                             result = run("--fix", "--strict")
                     finally:
                         if case == "inaccessible":
                             parent.chmod(mode)
-                    if case == "redirected":
-                        parent.rmdir()
-                        parent.with_suffix(".saved").rename(parent)
+                    if case == "late swap":
+                        (home / "attempted").unlink()
+                    saved = parent.with_suffix(".saved")
+                    if case in ("missing parent", "redirected", "removed then swapped"):
+                        self.assertTrue(saved.is_dir())
+                    if saved.is_dir():
+                        if case != "missing parent":
+                            parent.rmdir()
+                        saved.rename(parent)
 
                 records = []
-                if case in ("writable", "removed but failed"):
+                if case in ("writable", "removed but failed", "removed then swapped"):
                     del expected[dest]
                 if case == "replaced":
                     expected[dest] = ("file", b"")
