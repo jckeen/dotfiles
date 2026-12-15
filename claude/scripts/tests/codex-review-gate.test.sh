@@ -1584,20 +1584,23 @@ for scope in committed uncommitted; do
 done
 GATE="$original_gate"
 
-# The transport helper is executed before a verdict and is itself gate machinery.
-for scope in committed uncommitted; do
-  new_repo
-  mkdir -p "$R/claude/scripts"
-  cp "$SCRIPT_DIR/../review-multipart.py" "$R/claude/scripts/"
-  git -C "$R" add claude/scripts
-  git -C "$R" commit -qm 'baseline transport helper'
-  git -C "$R" checkout -qb feature
-  printf '\n# modified transport\n' >> "$R/claude/scripts/review-multipart.py"
-  if [[ "$scope" == committed ]]; then git -C "$R" commit -qam 'change transport'; fi
-  approve_clean
-  check "$scope transport helper cannot authorize review" 2 "instruction surface" "--$scope" --require --no-issues
-  assert "transport edit cannot dispatch or issue approval" "[ ! -e '$CODEX_FAKE_DIR/invoked' ] && [ ! -e '$R/.git/review-receipts/codex.json' ]"
-  rm -rf "$R"
+# Each protected prompt must trigger the guard on its own (#913).
+for protected_prompt in claude/scripts/codex-review-gate.sh claude/scripts/antigravity-review-gate.sh \
+                        claude/scripts/review-multipart.py codex/AGENTS.md; do
+  for scope in committed uncommitted; do
+    new_repo
+    mkdir -p "$R/${protected_prompt%/*}"
+    cp "$SCRIPT_DIR/../../../$protected_prompt" "$R/$protected_prompt" || exit 1
+    git -C "$R" add "$protected_prompt"
+    git -C "$R" commit -qm 'baseline prompt'
+    git -C "$R" checkout -qb feature
+    printf '\n# modified prompt\n' >> "$R/$protected_prompt"
+    if [[ "$scope" == committed ]]; then git -C "$R" commit -qam 'change prompt'; fi
+    approve_clean
+    check "$scope edit to $protected_prompt alone blocks review" 2 "instruction surface" "--$scope" --require --no-issues
+    assert "$protected_prompt cannot dispatch or issue approval" "[ ! -e '$CODEX_FAKE_DIR/invoked' ] && [ ! -e '$R/.git/review-receipts/codex.json' ]"
+    rm -rf "$R"
+  done
 done
 
 # Gate ancestor symlinks also redirect the installed helper symlink farm.
