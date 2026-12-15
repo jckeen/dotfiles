@@ -1588,16 +1588,19 @@ GATE="$original_gate"
 for protected_prompt in claude/scripts/codex-review-gate.sh claude/scripts/antigravity-review-gate.sh \
                         claude/scripts/review-multipart.py codex/AGENTS.md; do
   for scope in committed uncommitted; do
+    # A dirty prompt after a failed commit would stop capture before the guard.
+    set -e
     new_repo
     mkdir -p "$R/${protected_prompt%/*}"
-    cp "$SCRIPT_DIR/../../../$protected_prompt" "$R/$protected_prompt" || exit 1
+    cp "$SCRIPT_DIR/../../../$protected_prompt" "$R/$protected_prompt"
     git -C "$R" add "$protected_prompt"
     git -C "$R" commit -qm 'baseline prompt'
     git -C "$R" checkout -qb feature
     printf '\n# modified prompt\n' >> "$R/$protected_prompt"
     if [[ "$scope" == committed ]]; then git -C "$R" commit -qam 'change prompt'; fi
     approve_clean
-    check "$scope edit to $protected_prompt alone blocks review" 2 "instruction surface" "--$scope" --require --no-issues
+    set +e
+    check "$scope edit to $protected_prompt alone blocks review" 2 "Diff touches the Codex reviewer's own instruction surface" "--$scope" --require --no-issues
     assert "$protected_prompt cannot dispatch or issue approval" "[ ! -e '$CODEX_FAKE_DIR/invoked' ] && [ ! -e '$R/.git/review-receipts/codex.json' ]"
     rm -rf "$R"
   done
