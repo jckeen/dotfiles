@@ -2913,6 +2913,8 @@ CONCURRENT_BARRIER="$(mktemp -d)" || exit 1
 [[ -n "$CONCURRENT_BARRIER" && -d "$CONCURRENT_BARRIER" ]] || exit 1
 CONCURRENT_ROOT="$(mktemp -d)" || exit 1
 [[ -n "$CONCURRENT_ROOT" && -d "$CONCURRENT_ROOT" ]] || exit 1
+# Checkout names are run names. Compose every checkout path directly so
+# a failed command substitution can never pass an empty -C or cd target (#934).
 concurrent_runs=(mp-one mp-two primary wt-approve wt-block)
 concurrent_repo() {
   git -C "$1" init -q -b main
@@ -2938,22 +2940,6 @@ done
 [ "\$(ls '$CONCURRENT_BARRIER' | wc -l)" -ge ${#concurrent_runs[@]} ] || touch '$fake/barrier-timeout'
 EOF
 }
-concurrent_dir() {
-  case "$1" in
-    mp-*) printf '%s\n' "$CONCURRENT_ROOT/repo-$1" ;;
-    primary) printf '%s\n' "$CONCURRENT_ROOT/shared" ;;
-    wt-*) printf '%s\n' "$CONCURRENT_ROOT/worktree-$1" ;;
-  esac
-}
-concurrent_receipts() {
-  git -C "$(concurrent_dir "$1")" rev-parse --path-format=absolute --git-path review-receipts
-}
-concurrent_ships() {
-  local dir
-  dir="$(concurrent_dir "$1")"
-  python3 "$SCRIPT_DIR/../review-receipt.py" check --repo "$dir" \
-    --head "$(git -C "$dir" rev-parse HEAD)" >/dev/null 2>&1
-}
 concurrent_multipart() {
   local parts="$CONCURRENT_ROOT/fake-$1/mp-parts" total
   total="$(sed -n '1s@^1/@@p' "$parts" 2>/dev/null)"
@@ -2962,15 +2948,14 @@ concurrent_multipart() {
 APPROVE_JSON='{"verdict":"approve","summary":"looks fine","findings":[],"next_steps":[],"coverage":{"status":"complete","examined":["code.txt"],"limitations":[]}}'
 BLOCK_JSON='{"verdict":"needs-attention","summary":"a bug","findings":[{"severity":"high","title":"bug","file":"code.txt","line_start":1,"line_end":1,"confidence":0.9,"body":"broken","category":"nit","recommendation":"fix it","supporting_locations":[]}],"next_steps":[],"coverage":{"status":"complete","examined":["code.txt"],"limitations":[]}}'
 for run in mp-one mp-two; do
-  dir="$(concurrent_dir "$run")"
-  mkdir -p "$dir"
-  concurrent_repo "$dir"
-  git -C "$dir" checkout -qb feature
-  python3 - "$dir/code.txt" "$run" <<'PY'
+  mkdir -p "$CONCURRENT_ROOT/$run"
+  concurrent_repo "$CONCURRENT_ROOT/$run"
+  git -C "$CONCURRENT_ROOT/$run" checkout -qb feature
+  python3 - "$CONCURRENT_ROOT/$run/code.txt" "$run" <<'PY'
 import sys
 open(sys.argv[1], "a").write(("multipart😀" * 160 + sys.argv[2] + "\n") * 1000)
 PY
-  git -C "$dir" commit -qam "large ahead"
+  git -C "$CONCURRENT_ROOT/$run" commit -qam "large ahead"
 done
 concurrent_fake mp-one "$APPROVE_JSON" mp-final-hook
 concurrent_fake mp-two "$APPROVE_JSON" mp-final-hook
@@ -2980,16 +2965,15 @@ for run in mp-one mp-two; do
   printf '%s\n' "cat '$CONCURRENT_ROOT/fake-$run/mp-fragments'/* | grep -qF '😀$run' || touch '$CONCURRENT_ROOT/fake-$run/foreign-request'" \
     >> "$CONCURRENT_ROOT/fake-$run/mp-final-hook"
 done
-shared="$(concurrent_dir primary)"
-mkdir -p "$shared"
-concurrent_repo "$shared"
+mkdir -p "$CONCURRENT_ROOT/primary"
+concurrent_repo "$CONCURRENT_ROOT/primary"
 for run in wt-approve wt-block; do
-  git -C "$shared" worktree add -q -b "$run" "$(concurrent_dir "$run")" main
+  git -C "$CONCURRENT_ROOT/primary" worktree add -q -b "$run" "$CONCURRENT_ROOT/$run" main
 done
-git -C "$shared" checkout -qb primary
+git -C "$CONCURRENT_ROOT/primary" checkout -qb primary
 for run in primary wt-approve wt-block; do
-  echo "change from $run" >> "$(concurrent_dir "$run")/code.txt"
-  git -C "$(concurrent_dir "$run")" commit -qam "$run work"
+  echo "change from $run" >> "$CONCURRENT_ROOT/$run/code.txt"
+  git -C "$CONCURRENT_ROOT/$run" commit -qam "$run work"
 done
 concurrent_fake primary "$APPROVE_JSON" mutate
 concurrent_fake wt-approve "$APPROVE_JSON" mutate
@@ -2999,7 +2983,7 @@ concurrent_pids=()
 for run in "${concurrent_runs[@]}"; do
   fake="$CONCURRENT_ROOT/fake-$run"
   (
-    cd "$(concurrent_dir "$run")" || exit 1
+    cd "$CONCURRENT_ROOT/$run" || exit 1
     env HOME="$TEST_HOME" CODEX_FAKE_DIR="$fake" CODEX_HOME="$fake/codex-home" \
       "$GATE" --committed --require --no-issues > "$fake/gate-log" 2>&1
     echo $? > "$fake/gate-rc"
@@ -3017,41 +3001,87 @@ for run in "${concurrent_runs[@]}"; do
     "[ -e '$CONCURRENT_BARRIER/$run' ] && [ ! -e '$fake/barrier-timeout' ]"
   assert "concurrent $run: its own verdict (rc $want)" \
     "[ \"\$(cat '$fake/gate-rc')\" = $want ] || { cat '$fake/gate-log'; false; }"
-  if [[ "$want" == 0 ]]; then
-    assert "concurrent $run: its own receipt ships" "concurrent_ships $run"
-  else
-    assert "concurrent $run: no receipt ships" "! concurrent_ships $run"
-  fi
 done
 assert "both concurrent multipart runs went multipart" \
   "concurrent_multipart mp-one && concurrent_multipart mp-two"
 assert "each concurrent multipart reviewer got its own repo's request" \
   "[ ! -e '$CONCURRENT_ROOT/fake-mp-one/foreign-request' ] && [ ! -e '$CONCURRENT_ROOT/fake-mp-two/foreign-request' ]"
-assert "the primary and both worktrees keep separate receipt stores" \
-  "[ \"\$( { concurrent_receipts primary; concurrent_receipts wt-approve; concurrent_receipts wt-block; } | sort -u | wc -l)\" -eq 3 ]"
-# A receipt from one run is never accepted for another: another repo's
-# approval over a worktree's own, and a sibling worktree's over a blocked one.
-cp "$(concurrent_receipts mp-one)/codex.json" "$(concurrent_receipts wt-approve)/codex.json"
-assert "another repo's receipt does not ship a worktree's artifact" "! concurrent_ships wt-approve"
-cp "$(concurrent_receipts primary)/codex.json" "$(concurrent_receipts wt-block)/codex.json"
-assert "a sibling worktree's receipt does not ship a blocked worktree" "! concurrent_ships wt-block"
-assert "the primary checkout's own receipt still ships" "concurrent_ships primary"
-# The same commit checked out elsewhere: only the receipt's repository and Git
-# directory tell the copy apart, so the HEAD comparison cannot refuse it first.
-# A whole-repo copy carries mp-one's receipt and attempt token along with it,
-# and a twin worktree at the primary's HEAD gets the primary's pair.
-cp -a "$(concurrent_dir mp-one)" "$(concurrent_dir mp-one-copy)"
-assert "a copied repo at the same HEAD holds the original's receipt" \
-  "[ \"\$(git -C '$(concurrent_dir mp-one-copy)' rev-parse HEAD)\" = \"\$(jq -r .artifact.head '$(concurrent_receipts mp-one)/codex.json')\" ] && [ -e '$(concurrent_dir mp-one-copy)/.git/review-receipts/codex.json' ]"
-assert "another repo's receipt for the same commit does not ship" "! concurrent_ships mp-one-copy"
-git -C "$shared" worktree add -q --detach "$(concurrent_dir wt-twin)" primary
-twin_receipts="$(concurrent_receipts wt-twin)"
-mkdir -m 700 "$twin_receipts"
-cp "$(concurrent_receipts primary)/codex.json" "$(concurrent_receipts primary)/codex.attempt.json" "$twin_receipts/"
-assert "a twin worktree at the primary's HEAD holds the primary's receipt" \
-  "[ \"\$(git -C '$(concurrent_dir wt-twin)' rev-parse HEAD)\" = \"\$(jq -r .artifact.head '$twin_receipts/codex.json')\" ]"
-assert "a sibling worktree's receipt for the same commit does not ship" "! concurrent_ships wt-twin"
-assert "the original repo's receipt still ships" "concurrent_ships mp-one"
+# Keep receipt paths and HEADs out of shell substitutions too. A failed
+# lookup must fail this case, never count as rejection of a foreign receipt.
+python3 -IB - "$CONCURRENT_ROOT" "$SCRIPT_DIR/../review-receipt.py" <<'PY' || failed=$((failed + 1))
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+root = Path(sys.argv[1]).resolve(strict=True)
+checker = sys.argv[2]
+
+def git(name, *args):
+    return subprocess.check_output(["git", "-C", root / name, *args]).removesuffix(b"\n")
+
+def store(name):
+    raw = git(name, "rev-parse", "--path-format=absolute", "--git-path", "review-receipts")
+    path = Path(os.fsdecode(raw))
+    assert path.name == "review-receipts" and root in path.parents
+    assert path.resolve() == path
+    return path
+
+def check(name, expected="approved"):
+    head = git(name, "rev-parse", "--verify", "HEAD")
+    assert head
+    result = subprocess.run(
+        [sys.executable, checker, "check", "--repo", root / name, "--head", head],
+        capture_output=True,
+    )
+    if expected == "approved":
+        assert result.returncode == 0, result.stderr
+    else:
+        path = store(name)
+        assert not os.path.lexists(path / "antigravity.json")
+        if expected == "missing":
+            assert not os.path.lexists(path / "codex.json")
+        missing = "missing or unsafe receipt: "
+        reason = (missing + str(path / "codex.json") if expected == "missing"
+                  else "receipt identity, scope, or completion does not match")
+        error = (f"review-receipt: no valid committed review receipt; codex: {reason}; "
+                 f"antigravity: {missing}{path / 'antigravity.json'}\n")
+        assert result.returncode == 2 and result.stderr == os.fsencode(error), result
+    print(f"ok   - concurrent {name}: {expected} receipt")
+
+def copy_receipt(source, target, filename="codex.json"):
+    src, dst = store(source) / filename, store(target) / filename
+    assert src.is_file() and not src.is_symlink()
+    if target == "wt-approve":
+        assert dst.is_file() and not dst.is_symlink()
+        dst.unlink()
+    with dst.open("xb") as out:
+        out.write(src.read_bytes())
+
+for name in ("mp-one", "mp-two", "primary", "wt-approve"):
+    check(name)
+check("wt-block", "missing")
+assert len({store(name) for name in ("primary", "wt-approve", "wt-block")}) == 3
+copy_receipt("mp-one", "wt-approve")
+check("wt-approve", "foreign")
+copy_receipt("primary", "wt-block")
+check("wt-block", "foreign")
+check("primary")
+
+# At the same HEAD only repository and Git directory distinguish the pair.
+shutil.copytree(root / "mp-one", root / "mp-one-copy", symlinks=True)
+git("primary", "worktree", "add", "-q", "--detach", root / "wt-twin", "primary")
+store("wt-twin").mkdir(mode=0o700)
+copy_receipt("primary", "wt-twin")
+copy_receipt("primary", "wt-twin", "codex.attempt.json")
+for name in ("mp-one-copy", "wt-twin"):
+    receipt = json.loads((store(name) / "codex.json").read_bytes())
+    assert receipt["artifact"]["head"].encode() == git(name, "rev-parse", "HEAD")
+    check(name, "foreign")
+check("mp-one")
+PY
 rm -rf "$CONCURRENT_BARRIER" "$CONCURRENT_ROOT"
 
 # ── completeness rule (#787) ────────────────────────────────────────────
