@@ -920,4 +920,5 @@ clean_lane_repo
 
 rm -rf "$FAKE_HOME"
 echo "$pass passed, $failed failed"
-[ "$failed" -eq 0 ]
+[ "$failed" -eq 0 ] || exit 1
+python3 -IB "$SCRIPT_DIR/review-fixture-failures.py" "$BASH"
