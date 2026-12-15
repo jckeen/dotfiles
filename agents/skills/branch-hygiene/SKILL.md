@@ -1,6 +1,6 @@
 ---
 name: branch-hygiene
-description: Inspect and clean stale branches across multiple repositories using the dotfiles git-hygiene + gh-bootstrap toolchain. Use when the user asks about branch state, stale local branches, or "no ref was fetched" errors.
+description: Inspect local branch tips across multiple repositories using the dotfiles git-hygiene + gh-bootstrap toolchain. Use when the user asks about branch state, stale local branches, or "no ref was fetched" errors.
 ---
 
 # Branch Hygiene
@@ -13,17 +13,11 @@ The user has a three-layer auto-hygiene system in `~/dev/dotfiles/`:
    `delete_branch_on_merge=true`, `allow_auto_merge=true` (Git Pro),
    `allow_update_branch=true`, and a squash-only merge policy with
    `squash_merge_commit_title=PR_TITLE` / `squash_merge_commit_message=PR_BODY`.
-2. **Daily systemd timer** (`git-hygiene.timer`, fires 09:30 local) — runs
+2. **Daily systemd timer** (`git-hygiene.timer`) runs
    `gh-bootstrap.sh --check --all ~/dev`, writes drift state to
-   `~/.local/state/hygiene/status.json`, then runs
-   `git-hygiene.sh prune ~/dev --yes --gh` to delete safely-dead local
-   branches (class below). Every deletion is logged with its SHA to
-   `~/.local/state/hygiene/cron.log` and `deletions.tsv` (recover with
-   `git branch <name> <sha>`); an ntfy summary is pushed only when something
-   was deleted, and it carries counts plus the log path only — repo and
-   branch names never leave the local log (ntfy topics are effectively
-   public). `NTFY_SERVER` overrides the default `https://ntfy.sh`.
-   `HYGIENE_DELETE=0` in the unit's environment disables the prune.
+   `~/.local/state/hygiene/status.json`, and records local branch observations
+   in `~/.local/state/hygiene/cron.log`. Previous recovery entries in
+   `last-prune.tsv` and `deletions.tsv` remain available in that directory.
 3. **Shell `gh` wrapper** in `.bash_aliases` — when the user runs
    `gh repo create` or `gh repo clone` from their shell, the wrapper auto-runs
    `gh-bootstrap.sh` on the new repo. Note: this only fires from the user's
@@ -38,11 +32,8 @@ When the user asks about hygiene state:
    `--text` for a full readout. This is read-only and instant.
 2. If the user wants a fresh check, run
    `~/dev/dotfiles/gh-bootstrap.sh --check --all ~/dev`.
-3. To clean stale local branches now: `~/dev/dotfiles/git-hygiene.sh prune
-   ~/dev --yes --gh` (what the timer runs; add `--dry-run` to preview — it
-   writes nothing: no deletions, no `fetch --prune`, no `remote set-head`), or
-   the compatibility command `~/dev/dotfiles/git-hygiene.sh clean ~/dev --yes`,
-   which uses the same conservative local proof rules.
+3. To inspect local branch tips, run
+   `~/dev/dotfiles/git-hygiene.sh audit ~/dev` with Python 3 and Git.
 4. To bootstrap a new or drifted repo:
    `~/dev/dotfiles/gh-bootstrap.sh <owner/repo>` or `--all <dir>`.
 
@@ -53,17 +44,14 @@ the shell wrapper does not fire — your `gh` invocation goes directly to the
 binary. **Run `~/dev/dotfiles/gh-bootstrap.sh <owner/repo>` immediately
 after** any successful create/clone you do, so the new repo doesn't drift.
 
-## What "safely deletable" means here
+## Local branch deletion is paused
 
-Both `clean` and `prune` require current remote evidence, known branch activity,
-and proof that no unique merges or patches remain. Dirty working trees,
-current branch, and worktree-checked-out branches are always skipped.
-`HYGIENE_MIN_AGE_HOURS` in `git-hygiene.sh` controls the activity window.
-
-`prune --gh` can also verify a squash-merged PR into the default branch when
-its head SHA matches the local tip or a fetched descendant. A name or commit
-subject match never authorizes deletion. Failed remote refresh, unknown
-activity, unique merge commits and unavailable GitHub evidence preserve work.
+A concurrent checkout or repository replacement can invalidate evidence
+before branch removal. Until exclusive access can be established, `clean`
+and `prune` refuse live requests even with `--yes` or `--gh`. Audit and
+dry runs display only local observations. Git may omit invalid refs.
+These reports cannot establish eligibility, refresh remote tracking refs
+or update `origin/HEAD`. Do not substitute manual deletion for a refused run.
 
 For task worktrees, inspect `hygiene-status.sh --worktrees` or run
 `python3 ~/dev/dotfiles/claude/scripts/worktree-lifecycle.py inventory --repo /path/to/repo`.

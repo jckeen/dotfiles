@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily branch-hygiene check + safe local-branch prune (jckeen/dotfiles)
+Description=Daily branch-hygiene check + local branch inventory (jckeen/dotfiles)
 Documentation=https://github.com/jckeen/dotfiles
 After=network-online.target
 Wants=network-online.target
@@ -22,16 +22,9 @@ ProtectSystem=strict
 # NOTE: ProtectHome=tmpfs would break this service — it reads scripts from $HOME/dev/dotfiles
 # and writes state under $HOME/.local/state/hygiene/. Using read-only + explicit ReadWritePaths.
 ProtectHome=read-only
-# Writable paths:
-#   - %h/.local/state/hygiene — status.json + cron.log
-#   - %h/dev                  — the daily `git-hygiene prune ~/dev --yes --gh`
-#                                needs to update git refs, delete branches, and
-#                                acquire index locks across every repo under
-#                                ~/dev/. Without this, the prune silently fails.
-# Set `Environment=HYGIENE_DELETE=0` in a drop-in to keep the audit and stop
-# the prune (hygiene-cron.sh documents the other knobs).
-ReadWritePaths=%h/.local/state/hygiene %h/dev
-# Drop AF_NETLINK, AF_PACKET, raw sockets — keep only UNIX + IPv4/IPv6 (gh API + git fetch).
+# Branch inventory has no reason to write to source repositories.
+ReadWritePaths=%h/.local/state/hygiene
+# Drop AF_NETLINK, AF_PACKET, raw sockets — keep only UNIX + IPv4/IPv6 (gh API).
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 # Forbid creating new user/mount/net/uts/ipc/pid/cgroup namespaces.
 RestrictNamespaces=true
