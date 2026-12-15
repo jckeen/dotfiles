@@ -132,10 +132,10 @@ fi
 
 # --- Case 1: all-conventional range passes ----------------------------------
 new_repo
-commit "chore: init"
-base="$(git -C "$R" rev-parse HEAD)"
-commit "feat: add x"
-commit "fix(scope): y"
+commit "chore: init" || exit 1
+base="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
+commit "feat: add x" || exit 1
+commit "fix(scope): y" || exit 1
 head="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
 # Sanity: base..HEAD must contain exactly the two later commits.
 n="$(git -C "$R" rev-list --count "$base..HEAD")"
@@ -144,15 +144,17 @@ check "good: conventional subjects pass with two commit IDs" 0 "OK — 2 commit(
 
 # --- Case 2: non-conventional subject fails ---------------------------------
 new_repo
-commit "chore: init"
-base="$(git -C "$R" rev-parse HEAD)"
-commit "added stuff"
+commit "chore: init" || exit 1
+base="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
+commit "added stuff" || exit 1
+offender="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
+[[ "$offender" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || exit 1
 n="$(git -C "$R" rev-list --count "$base..HEAD")"
 [ "$n" -eq 1 ] || { echo "FAIL - setup: expected 1 commit in range, got $n"; failed=$((failed + 1)); }
 # A two-dot range is not a rebase upstream.
 status=0
 advice="$(cd "$R" && "$REAL_CHECKER" "$base..HEAD" 2>&1)" || status=$?
-if [[ "$status" -ne 1 || "$advice" != *"added stuff"* ||
+if [[ "$status" -ne 1 || "$advice" != *$'\n'"  ${offender:0:9}  added stuff"$'\n'* ||
       "$advice" != *"Reword the listed commits"* || "$advice" == *"git rebase -i"* ]]; then
   printf 'FAIL - expected rewording advice for the listed commit, got:\n%s\n' "$advice"
   failed=$((failed + 1))
@@ -161,14 +163,14 @@ check "bad: non-conventional subject fails" 1 "Non-conventional" -- "$base" HEAD
 
 # --- Case 3: revert auto-message is skipped ---------------------------------
 new_repo
-commit "chore: init"
-base="$(git -C "$R" rev-parse HEAD)"
-commit 'Revert "feat: x"'
-check "skip-revert: revert auto-message passes" 0 "" -- "$base" HEAD
+commit "chore: init" || exit 1
+base="$(git -C "$R" rev-parse --verify HEAD)" || exit 1
+commit 'Revert "feat: x"' || exit 1
+check "skip-revert: revert auto-message passes" 0 "OK — 1 commit(s)" -- "$base" HEAD
 
 # --- Case 4: empty range is a clean pass ------------------------------------
 new_repo
-commit "chore: init"
+commit "chore: init" || exit 1
 check "empty-range: nothing to lint passes" 0 "nothing to lint" -- HEAD HEAD
 
 # Explicit syntax and endpoint semantics are tested against real Git data.
@@ -236,7 +238,7 @@ check "omitted interval endpoint is rejected" 1 "failing closed" -- ..HEAD
 
 # --- Case 5: unresolvable base fails closed ---------------------------------
 new_repo
-commit "chore: init"
+commit "chore: init" || exit 1
 check "fail-closed: bogus base SHA fails" 1 "failing closed" \
   -- deadbeefdeadbeefdeadbeefdeadbeefdeadbeef HEAD
 
