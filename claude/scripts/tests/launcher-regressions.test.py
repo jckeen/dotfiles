@@ -631,8 +631,41 @@ cct "$@"
             self.assertTrue(destination.is_symlink())
             self.assertEqual(destination.resolve(), setup_repo / ".tmux.conf")
 
+    def companion_checkout_parent(self):
+        # The absolute project path becomes one filename under HOME. Keep
+        # TMPDIR when it fits and probe fallback mounts for script execution.
+        limit = os.pathconf(self.root, "PC_NAME_MAX")
+
+        def fits(parent):
+            longest = parent / "installed-dev" / "dotfiles"
+            return limit == -1 or len(os.fsencode(longest)) <= limit
+
+        def probe_execution(parent):
+            probe = parent / "probe"
+            probe.write_text("#!/bin/sh\nexit 0\n")
+            probe.chmod(0o700)
+            subprocess.run([probe], check=True)
+
+        # HOME also holds executable stand-ins. Stop before setup if these
+        # would be skipped during PATH lookup.
+        probe_execution(self.root)
+        if fits(self.root):
+            return self.root
+        for base in ("/tmp", "/var/tmp"):
+            try:
+                checkout = tempfile.TemporaryDirectory(dir=base)
+                self.addCleanup(checkout.cleanup)
+                parent = Path(checkout.name).resolve()
+                if not fits(parent):
+                    continue
+                probe_execution(parent)
+                return parent
+            except (OSError, subprocess.CalledProcessError):
+                continue
+        self.fail("No executable temporary directory fits the project keys")
+
     def test_dotfiles_dev_dir_override_preserves_launcher_health_and_companion_lookup(self):
-        installed_dev = self.root / "installed-dev"
+        installed_dev = self.companion_checkout_parent() / "installed-dev"
         setup_repo = self.copy_setup_repo(installed_dev / "dotfiles", include_launchers=True)
         # check-skill-refs.sh is an advisory `|| true` scanner covered by its own
         # suite and adds ~11s per check-claude.sh invocation once settings.json exists.
