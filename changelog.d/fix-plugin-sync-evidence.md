@@ -1,0 +1,7 @@
+## 2026-12-15 — fix(plugins): verify user state before sync (#894)
+
+- Sync reports pending removals it cannot evaluate and fails when it cannot
+  verify selected per-project settings. Inaccessible directories and broken
+  links no longer count as absent files.
+- Python 3 is required for these checks, including on a fresh machine.
+  Global-only installs retain the fallback to the Claude CLI.

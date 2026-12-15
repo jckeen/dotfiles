@@ -1,0 +1,181 @@
+"""Exercise sync through the real shell with disposable plugin state and a recording CLI."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SYNC = Path(__file__).resolve().parents[1] / "sync-plugins.sh"
+REMOVALS = "# removed: old@m\n# removed: other@m\n"
+PROJECT = "# [per-project]\nfirst@m\nsecond@m\n"
+
+
+class SyncTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.manifest = self.root / "claude/plugins.txt"
+        self.manifest.parent.mkdir()
+        self.manifest.write_text(REMOVALS + PROJECT)
+        self.profile = self.root / ".claude"
+        self.registry = self.profile / "plugins/installed_plugins.json"
+        self.registry.parent.mkdir(parents=True)
+        self.registry.write_text(
+            json.dumps({"plugins": {name: [{"scope": "user"}] for name in ("first@m", "second@m")}})
+        )
+        self.settings = self.profile / "settings.json"
+        self.settings.write_text("{}")
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        self.calls = self.root / "calls"
+        self.cli = self.tools / "claude"
+        self.cli.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/calls"\n')
+        self.cli.chmod(0o700)
+        for name in ("bash", "env", "dirname", "cat", "grep", "awk", "tail", "tr", "readlink"):
+            (self.tools / name).symlink_to(shutil.which(name))
+        self.python = self.tools / "python3"
+        self.python.symlink_to(sys.executable)
+
+    def check(self, *warnings, calls=(), success=False):
+        self.calls.write_text("")
+        result = subprocess.run(
+            [self.tools / "bash", SYNC],
+            cwd=self.root,
+            env=dict(HOME=str(self.root), DOTFILES_DIR=str(self.root), PATH=str(self.tools)),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            stdin=subprocess.DEVNULL,
+        )
+        self.assertEqual(result.returncode, 0 if success else 1, result)
+        for text in warnings:
+            self.assertIn(text, result.stderr, result)
+        self.assertEqual(self.calls.read_text().splitlines(), list(calls), result)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can bypass directory permissions")
+    def test_denied_ancestor(self):
+        for directory in (self.profile, self.registry.parent):
+            self.manifest.write_text(REMOVALS)
+            directory.chmod(0)
+            try:
+                self.check("old@m", "other@m")
+                self.manifest.write_text(REMOVALS + PROJECT)
+                if directory == self.profile:
+                    self.check("old@m", "other@m", "settings.json")
+                else:
+                    self.cli.unlink()
+                    self.check("old@m", "other@m", "CLI")
+            finally:
+                directory.chmod(0o700)
+
+    def test_independent_failures(self):
+        self.registry.write_text("{")
+        self.settings.write_text("[]")
+        self.check("old@m", "other@m", "settings.json")
+        self.settings.write_text('{"enabledPlugins":{"first@m":true}}')
+        with self.cli.open("a") as file:
+            file.write("exit 2\n")
+        self.check("old@m", "other@m", calls=["plugin disable --scope user first@m"])
+
+    def test_invalid_settings(self):
+        for data in (
+            b"[]",
+            b'{"enabledPlugins":null}',
+            b'{"enabledPlugins":{"first@m":1}}',
+            b'{"other":NaN}',
+            "{}".encode("utf-16"),
+            b"\xef\xbb\xbf{}",
+            b" " * (1024 * 1024) + b"{}",
+        ):
+            with self.subTest(prefix=data[:40]):
+                self.settings.write_bytes(data)
+                self.check("settings.json")
+        self.settings.unlink()
+        self.settings.symlink_to("missing")
+        self.check("settings.json")
+
+    def test_missing_python(self):
+        self.python.unlink()
+        self.registry.unlink()
+        self.settings.unlink()
+        self.check("old@m", "other@m", "python3", "settings.json")
+        self.manifest.write_text("global@m")
+        self.check(calls=["plugin install global@m"], success=True)
+
+    def test_failed_interpreter(self):
+        self.python.unlink()
+        for command in (
+            "exit 0",
+            "printf K1100:K00",
+            "printf K110:K00:end",
+            "printf K1100:K0:end",
+            f'"{sys.executable}" "$@"; exit 8',
+            f'"{sys.executable}" "$@"; kill -TERM $$',
+        ):
+            with self.subTest(command=command):
+                self.python.write_text("#!/bin/sh\n" + command + "\n")
+                self.python.chmod(0o700)
+                self.check("old@m", "other@m", "settings.json")
+
+    def test_symlink_and_unrelated_keys(self):
+        self.registry.write_text(
+            json.dumps(
+                {"plugins": {name: [{}] for name in ("first@m", "second@m", "unrelated\nold@m")}}
+            )
+        )
+        self.settings.unlink()
+        target = self.root / "linked"
+        self.settings.symlink_to(target)
+        target.write_text(
+            json.dumps(
+                {"enabledPlugins": {"elsewhere": None, "other\nsecond@m": True, "first@m": True}}
+            )
+        )
+        self.check(calls=["plugin disable --scope user first@m"], success=True)
+
+    def test_pending_removals_survive_settings_and_cli_failures(self):
+        self.registry.write_text('{"plugins":{"old@m":[{}],"other@m":[{}]}}')
+        self.settings.write_text("null")
+        self.check("old@m", "other@m", "settings.json")
+        self.settings.write_text("{}")
+        self.cli.unlink()
+        self.check("old@m", "other@m", "CLI")
+
+    def test_profile_changes_while_registry_opens(self):
+        # Replace the profile after the helper has opened the cache directory.
+        # The replacement contains neither pending removal nor settings.
+        self.python.unlink()
+        launcher = self.root / "launch.py"
+        launcher.write_text("""
+import os, runpy, sys
+def swap(event, args):
+    if event == "open" and args[0] == "installed_plugins.json":
+        os.rename(".claude", "original")
+        os.mkdir(".claude")
+sys.addaudithook(swap)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+""")
+        self.python.write_text(f'#!/bin/sh\nshift\nexec "{sys.executable}" -IBS launch.py "$@"\n')
+        self.python.chmod(0o700)
+        self.check("old@m", "other@m", "settings.json")
+        self.assertTrue((self.root / "original/plugins/installed_plugins.json").is_file())
+
+    def test_absent_or_unusable_ancestor(self):
+        self.profile.rename(self.root / "saved")
+        self.manifest.write_text(REMOVALS)
+        self.check(success=True)
+        self.profile.symlink_to("missing")
+        self.check("old@m", "other@m")
+        self.profile.unlink()
+        self.profile.write_text("not a directory")
+        self.check("old@m", "other@m")
+
+
+if __name__ == "__main__":
+    unittest.main()
