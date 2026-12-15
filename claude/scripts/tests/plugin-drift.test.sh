@@ -72,16 +72,27 @@ die() {
   exit 1
 }
 
-# run_hook <manifest-body> <installed-json> [settings-json]
+# run_hook <manifest-body> <installed-json> [settings-json] [layout]
 # Builds a throwaway DOTFILES_DIR + HOME and captures the hook's stdout and rc.
 # HOOK_SERVICES, when set, is written as the saved agent-service selection
 # under a throwaway XDG_CONFIG_HOME; unset means no saved selection.
 run_hook() {
-  local manifest="$1" installed="$2" settings="${3:-}"
-  local D H P
-  D="$(mktemp -d)" || die "mktemp -d for DOTFILES_DIR"
+  local manifest="$1" installed="$2" settings="${3:-}" layout="${4:-absolute}"
+  local D H P dotfiles_dir
   H="$(mktemp -d)" || die "mktemp -d for HOME"
   P="$(mktemp -d)" || die "mktemp -d for the project dir"
+  # Relative paths keep display assertions independent of the caller's TMPDIR.
+  case "$layout" in
+    absolute)
+      D="$(mktemp -d)" || die "mktemp -d for DOTFILES_DIR"
+      dotfiles_dir="$D"
+      ;;
+    plain) dotfiles_dir=checkout ;;
+    spaced) dotfiles_dir='a b' ;;
+    long-spaced) dotfiles_dir="checkout-$(printf '%090d' 0)/a b" ;;
+    *) die "unknown manifest layout" ;;
+  esac
+  [[ "$layout" == absolute ]] || D="$P/$dotfiles_dir"
   mkdir -p "$D/claude" "$H/.claude/plugins" "$H/.config/dotfiles" \
     || die "mkdir fixture dirs"
   printf '%s\n' "$manifest" > "$D/claude/plugins.txt" || die "write plugins.txt"
@@ -98,7 +109,7 @@ run_hook() {
   fi
   # The hook scans the project's .claude/skills, so it never runs from (or
   # points at) a real checkout.
-  out="$(cd "$P" && HOME="$H" XDG_CONFIG_HOME="$H/.config" DOTFILES_DIR="$D" \
+  out="$(cd "$P" && HOME="$H" XDG_CONFIG_HOME="$H/.config" DOTFILES_DIR="$dotfiles_dir" \
     CLAUDE_PROJECT_DIR="$P" bun "$HOOK" 2>&1 </dev/null)"
   rc=$?
   rm -rf "$D" "$H" "$P"
@@ -189,14 +200,27 @@ run_hook "$MANIFEST_GLOBAL" "{\"version\":2,\"plugins\":{
 assert "unknown scope does not satisfy the manifest" 'outgrep "are not installed"'
 
 # ── reverse drift still fires for user-scoped installs ──────────────────
-run_hook "$MANIFEST_GLOBAL" "{\"version\":2,\"plugins\":{
+reverse_installed="{\"version\":2,\"plugins\":{
   \"typescript-lsp@claude-plugins-official\":[$(entry user)],
   \"sentry@claude-plugins-official\":[$(entry user)]
 }}"
+run_hook "$MANIFEST_GLOBAL" "$reverse_installed" "" plain
 assert "user-scoped undeclared plugin is reverse drift" \
   'outgrep "Plugin drift (reverse)"'
 assert "the undeclared user-scoped plugin is named" \
   'outgrep "sentry@claude-plugins-official"'
+assert "reverse drift gives the exact plain manifest path as the edit target" \
+  '[ "$rc" -eq 0 ] && outline "Add them to checkout/claude/plugins.txt (or uninstall them) to resolve."'
+
+run_hook "$MANIFEST_GLOBAL" "$reverse_installed" "" spaced
+assert "reverse drift labels the rewritten spaced path and withholds edit advice" \
+  '[ "$rc" -eq 0 ] && outline "  • sentry@claude-plugins-official" &&
+   outgrep "a_b/claude/plugins.txt (sanitized)" && ! outgrep "Add them to"'
+
+run_hook "$MANIFEST_GLOBAL" "$reverse_installed" "" long-spaced
+assert "reverse drift labels the truncated path and withholds edit advice" \
+  '[ "$rc" -eq 0 ] && outline "  • sentry@claude-plugins-official" &&
+   outgrep "checkout-$(printf "%090d" 0)/... (sanitized)" && ! outgrep "Add them to"'
 
 # ── a plugin installed at BOTH scopes counts as installed ───────────────
 run_hook "$MANIFEST_GLOBAL" "{\"version\":2,\"plugins\":{
@@ -404,6 +428,11 @@ assert "a skills-dir mod is named by its manifest name" 'outline "  • skillmod
 assert "a plugin without \"modules\" is not named" '! outgrep "plain@mkt"'
 # The unverifiable section, for assertions an install-drift line could fake.
 unverifiable_section() { sed -n "/Plugin mods (unverifiable)/,/^\$/p" <<<"$out"; }
+# Start at the confirmed count because the rescan preamble also says "Plugin mods:".
+confirmed_mod() {
+  sed -n '/^⚠️  Plugin mods: [0-9][0-9]* installed plugin(s) ship a mod /,/^$/p' <<<"$out" |
+    grep -qxF -- "  • $1"
+}
 assert "an installed plugin's malformed hooks.json is unverifiable" \
   'grep -qxF "  • broken@mkt" <<<"$(unverifiable_section)"'
 assert "a cached hooks.json over the size cap is unverifiable, not dropped" \
@@ -752,11 +781,17 @@ printf '%s\n' '{"hooks":{}}' > "$PH/.claude/plugins/cache/mkt/turncoat/1.0.0/hoo
   || die "write turncoat"
 hook_event UserPromptSubmit
 assert "rescan: a plain plugin is not reported" '[ -z "$out" ]'
+printf '%s\n' '{"modules":' > "$PH/.claude/plugins/cache/mkt/turncoat/1.0.0/hooks/hooks.json" \
+  || die "write malformed turncoat hooks"
+hook_event UserPromptSubmit
+assert "rescan: malformed hooks are unverifiable and do not confirm a mod" \
+  '[ "$rc" -eq 0 ] && ! confirmed_mod turncoat@mkt &&
+   unverifiable_section | grep -qxF "  • turncoat@mkt"'
 printf '%s\n' '{"modules":["./register.js"],"hooks":{}}' \
   > "$PH/.claude/plugins/cache/mkt/turncoat/1.0.0/hooks/hooks.json" || die "rewrite turncoat"
 hook_event UserPromptSubmit
 assert "rescan: a hooks.json edited in place to add a mod is named" \
-  'outline "  • turncoat@mkt"'
+  '[ "$rc" -eq 0 ] && confirmed_mod turncoat@mkt'
 # Another session keeps its own state: s2 never ran SessionStart, so its
 # first prompt is a full rescan that reports everything (rule 2).
 hook_event UserPromptSubmit s2

@@ -336,6 +336,28 @@ w .doc-contract 'LIVING README.md' 'BANNED workgraph install'
 w README.md 'run `workgraph install` to start'
 check "banned still sees inline code spans" 1 "banned"
 
+# Invalid UTF-8 bytes are ordinary input to Markdown content scans.
+new_repo
+w .doc-contract 'LIVING README.md'
+w README.md '# Links' $'see [x](miss\377ing.md)'
+check "inline link keeps invalid UTF-8 target byte" 1 $'README.md:2 — dead-ref — link target \'miss\377ing.md\' not found'
+
+new_repo
+w .doc-contract 'LIVING README.md'
+w hello 'real file at the truncated name'
+w README.md '# Links' $'[r]: hello\377world.md'
+check "reference definition keeps the entire target" 1 $'README.md:2 — dead-ref — link target \'hello\377world.md\' not found'
+
+new_repo
+w .doc-contract 'LIVING README.md'
+w README.md $'example `raw\377 [x](missing.md)`'
+check "code span containing invalid UTF-8 is stripped" 0 "doc-truth: OK"
+
+new_repo
+w .doc-contract 'LIVING README.md' 'BANNED ^name.end$'
+w README.md '# Text' $'NAME\377END'
+check "banned dot matches invalid UTF-8 byte with case folding" 1 "README.md:2 — banned"
+
 new_repo
 w .doc-contract 'BANNED old-name'
 check "repo with no tracked markdown runs clean" 0 "0 markdown files"

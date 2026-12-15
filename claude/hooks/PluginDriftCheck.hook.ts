@@ -830,8 +830,10 @@ function driftWarning(manifest: Manifest): string {
     const list = bullets(undeclared);
     warning +=
       `⚠️  Plugin drift (reverse): ${undeclared.length} installed plugin(s) missing from ` +
-      `the manifest — a fresh-clone setup would drop them:\n${list}\n\n` +
-      `Add them to ${shown(MANIFEST)} (or uninstall them) to resolve.\n`;
+      `the manifest — a fresh-clone setup would drop them:\n${list}\n\n`;
+    warning += verbatim(MANIFEST)
+      ? `Add them to ${MANIFEST} (or uninstall them) to resolve.\n`
+      : `Confirm the original manifest path before making changes. The displayed path is ${shown(MANIFEST)} (sanitized).\n`;
   }
 
   const enabled = readGloballyEnabled();

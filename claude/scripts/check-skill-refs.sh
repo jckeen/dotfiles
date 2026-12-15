@@ -82,9 +82,9 @@ for rel in claude/skills/orchestrate/SKILL.md claude/CLAUDE.md CLAUDE-GUIDE.md c
     # A slash ref is not preceded by a word char, '.', '~', ':' or '/' (paths,
     # URLs, "3/5", "changelog.d/") and not followed by '/' or a word char.
     # Every separator byte is doubled so the trailing char one match consumes
-    # cannot hide the next ref ("/orchestrate,/nosuch" keeps both). Refs (R),
-    # hedges (H) and another runtime's possessive (T) are listed with their
-    # byte offsets and walked in order: a hedge covers the ref right before it
+    # cannot hide the next ref ("/orchestrate,/nosuch" keeps both).
+    # Walk slash refs (R), named ref candidates (N), hedges (H) and other
+    # runtimes' possessives (T) in byte order. A hedge covers the ref before it
     # ("/x (if available)", "/x where enabled") or, with no ref before it in
     # the sentence, the next one ("If available, run /x"); a possessive covers
     # only the ref inside its own match ("Codex's /x"). Each covers one
@@ -97,7 +97,7 @@ for rel in claude/skills/orchestrate/SKILL.md claude/CLAUDE.md CLAUDE-GUIDE.md c
     names="$( { grep -obE '(^|[^A-Za-z0-9_./~:-])/[a-z][a-z0-9-]*([^A-Za-z0-9_/.-]|\.([^A-Za-z0-9_/-]|$)|$)' <<<"$doubled" \
           | awk '{ off = $0; sub(/:.*/, "", off); m = $0; sub(/^[0-9]+:/, "", m); nm = m; sub(/^[^\/]*\//, "", nm); sub(/[^a-z0-9-].*/, "", nm); print off " R " nm " " off + length(m) }'
         grep -obE "${BT}+[a-z][a-z0-9-]+${BT}+ +skill" <<<"$doubled" \
-          | awk -v bt="$BT" '{ off = $0; sub(/:.*/, "", off); m = $0; sub(/^[0-9]+:/, "", m); nm = m; gsub(bt, "", nm); sub(/ .*/, "", nm); print off " R " nm " " off + length(m) }'
+          | awk -v bt="$BT" '{ off = $0; sub(/:.*/, "", off); m = $0; sub(/^[0-9]+:/, "", m); nm = m; gsub(bt, "", nm); sub(/ .*/, "", nm); print off " N " nm " " off + length(m) }'
         grep -obiE "(if|where) +(it +is +|they +are +)?(available|enabled)" <<<"$doubled" \
           | awk '{ off = $0; sub(/:.*/, "", off); m = $0; sub(/^[0-9]+:/, "", m); print off " H - " off + length(m) }'
         grep -obiE "(codex|antigravity)'+s +(the +)?${BT}*/?[a-z][a-z0-9-]*" <<<"$doubled" \
@@ -128,7 +128,10 @@ for rel in claude/skills/orchestrate/SKILL.md claude/CLAUDE.md CLAUDE-GUIDE.md c
                   word = "(run|use|call|invoke|try|then|also|the|with)"
                   forward = "^,*[ ]*(" word "[ ]+)?(" word "[ ]+)?[ " bt "*]*$" }
           function between(a, b) { return substr(text, a + 1, b - a) }
-          $2 == "R" { n++; name[n] = $3; cov[n] = 0; rend[n] = $4
+          # A named ref ends on the complete keyword, keeping punctuation
+          # available for the gap checks.
+          $2 == "N" && substr(text, $4 + 1, 1) ~ /[A-Za-z0-9_]/ { next }
+          $2 == "R" || $2 == "N" { n++; name[n] = $3; cov[n] = 0; rend[n] = $4
                       if (t_end > 0 && $1 < t_end && $3 == t_name) { cov[n] = 1; t_end = 0 }
                       else if (h_end > 0 && between(h_end, $1) ~ forward) { cov[n] = 1 }
                       h_end = 0; last = n; next }
