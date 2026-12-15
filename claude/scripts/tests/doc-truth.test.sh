@@ -131,6 +131,36 @@ check() {
   rm -rf "$R"
 }
 
+# An inherited readonly counter cannot safely record violations, even if
+# the document happens to be clean.
+for counter_case in clean broken multiple; do
+  new_repo
+  w .doc-contract 'LIVING *.md'
+  w startup 'readonly violations=0'
+  if [[ "$counter_case" == clean ]]; then
+    w README.md '# Hi'
+  else
+    w README.md '[broken](missing.md)'
+  fi
+  if [[ "$counter_case" == multiple ]]; then
+    w SECOND.md '[broken](other.md)'
+  fi
+  BASH_ENV="$R/startup" check "readonly counter fails closed ($counter_case)" 1 "cannot initialize violation counter"
+done
+
+new_repo
+w .doc-contract 'LIVING README.md'
+w README.md '[broken](missing.md)'
+w startup 'freeze_counter() { if [[ -n "${violations+x}" ]]; then readonly violations; trap - DEBUG; fi; }' \
+  'trap freeze_counter DEBUG'
+BASH_ENV="$R/startup" check "counter becomes readonly after initialization" 1 "cannot update violation counter"
+
+new_repo
+w .doc-contract 'LIVING *.md'
+w README.md '[broken](missing.md)'
+w SECOND.md '[broken](other.md)'
+check "count failures in separate documents" 1 "2 violation(s)"
+
 # ── Cycle 1: parsing, coverage, stale entries ──────────────────────
 
 new_repo
