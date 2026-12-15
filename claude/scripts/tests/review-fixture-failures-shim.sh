@@ -64,10 +64,20 @@ case "${0##*/}" in
               lane=$(fixture_root "$((count - 2))")
               seed=$(fixture_root "$((count - 1))")
               extra=$(< "$PROBE_STATE/extra")
-              kind=plain
+              kind=$(< "$PROBE_STATE/phase")
+              if [[ "$kind" == after-services ]]; then
+                # The inherited-worktree sentinel is allocated immediately
+                # before the lane's three roots and already contains keep.txt.
+                candidate=$(fixture_root "$((count - 3))")
+                if [[ -f "$candidate/keep.txt" && ! -L "$candidate/keep.txt" ]]; then
+                  extra=$candidate
+                  kind=sentinel
+                  printf '%s\n' "$extra" > "$PROBE_STATE/extra"
+                  printf '%s\n' "$kind" > "$PROBE_STATE/phase"
+                fi
+              fi
               roots=("$lane" "$seed" "$path")
               if [[ -n "$extra" ]]; then
-                kind=extra
                 roots+=("$extra")
               fi
               printf '%s\0' "$kind" "$lane" "$seed" "$path" "$extra" > "$PROBE_STATE/lane"
@@ -98,16 +108,22 @@ case "${0##*/}" in
     esac
     ;;
   mkdir)
+    services_home=
     for path in "$@"; do
       [[ "$path" == -p ]] && continue
       private_path "$path"
       case "${path##*/}" in
         repo) fail_if_selected sibling-mkdir "${path%/*}" ;;
         $'repo\n') fail_if_selected newline-mkdir "${path%/*}" ;;
-        dotfiles) printf '%s\n' "${path%/*}" > "$PROBE_STATE/extra" ;;
+        dotfiles) services_home="${path%/*}" ;;
       esac
     done
     "$PROBE_MKDIR" "$@"
+    if [[ -n "$services_home" ]]; then
+      [[ $(< "$PROBE_STATE/phase") == plain ]] || exit 96
+      printf '%s\n' "$services_home" > "$PROBE_STATE/extra"
+      printf 'services\n' > "$PROBE_STATE/phase"
+    fi
     ;;
   rm)
     printf '%s\0' "$@" >> "$PROBE_STATE/removals"
@@ -117,6 +133,15 @@ case "${0##*/}" in
       private_path "$2"
       [[ ! -L "$2" && -f "$2" ]] || exit 96
       "$PROBE_RM" -f -- "$2"
+    fi
+    # Record exact optional-root cleanup requests without deleting the roots.
+    if [[ "$#" == 2 && "$1" == -rf && "$2" == "$(< "$PROBE_STATE/extra")" ]]; then
+      case "$(< "$PROBE_STATE/phase")" in
+        services) printf 'after-services\n' > "$PROBE_STATE/phase" ;;
+        sentinel) printf 'after-sentinel\n' > "$PROBE_STATE/phase" ;;
+        *) exit 96 ;;
+      esac
+      : > "$PROBE_STATE/extra"
     fi
     : > "$PROBE_STATE/ordinary"
     : > "$PROBE_STATE/lane"

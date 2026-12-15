@@ -19,12 +19,10 @@ POINTS = (
     "sibling-init",
     "newline-mkdir",
     "newline-init",
-    "plain-bare",
-    "plain-seed",
-    "plain-remote",
-    "extra-bare",
-    "extra-seed",
-    "extra-remote",
+) + tuple(
+    f"{phase}-{step}"
+    for phase in ("plain", "services", "after-services", "sentinel", "after-sentinel")
+    for step in ("bare", "seed", "remote")
 )
 
 
@@ -80,7 +78,13 @@ def make_probe(parent, bash):
 
     state = parent / "state"
     state.mkdir()
-    for name, body in (("count", "0\n"), ("ordinary", ""), ("lane", ""), ("extra", "")):
+    for name, body in (
+        ("count", "0\n"),
+        ("ordinary", ""),
+        ("lane", ""),
+        ("extra", ""),
+        ("phase", "plain\n"),
+    ):
         (state / name).write_text(body)
     roots = parent / "fixtures"
     roots.mkdir()
@@ -285,8 +289,8 @@ def main():
     for mode in ("normal", "timeout", "interrupt", "terminate"):
         probe_descendant_lifetime(bash, mode)
     for point in POINTS:
-        probe(bash, point, newline_parent=(point == "extra-remote"))
-    probe(bash, "extra-remote", closed_stderr=True)
+        probe(bash, point, newline_parent=(point in {"services-remote", "sentinel-remote"}))
+    probe(bash, "sentinel-remote", closed_stderr=True)
     print(f"ok   - {len(POINTS) + 1} isolated fixture setup failures and descendant cleanup")
 
 
