@@ -289,7 +289,8 @@ gate_codex_instruction_surface() {
   local pattern
   pattern='(^|/)AGENTS(\.local)?\.md$|(^|/)\.?codex(/|$)|(^|/)\.?agents(/skills(/|$)|$)|(^|/)\.?claude(/scripts)?$|(^|/)(gate-lib\.sh|review-receipt\.py|review-multipart\.py|codex-review-schema\.json)$|(^|/)(codex|antigravity)-review-gate\.sh$|(^|/)\.codex-review-ignore$|(^|/)(claude|antigravity)/skills(/|$)'
   pattern+='|(^|/)\.?antigravity(/GEMINI\.md)?$'
-  pattern+='|(^|/)\.?claude/(CLAUDE\.md|AgentPack\.md|AGENTPACK\.yaml)$'
+  pattern+='|(^|/)\.?agents/canon(/|$)'
+  pattern+='|(^|/)\.?claude/(CLAUDE\.md|MULTI-AGENT\.md|AgentPack\.md|AGENTPACK\.yaml|agentpack-meta\.json)$'
   pattern+='|(^|/)\.?claude/scripts/(common|full-review|health-check|test-coverage|fix-issues)\.sh$'
   pattern+='|(^|/)\.?claude/agents/(agent-native-review|backend-architect|code-simplifier|content-reviewer|dependency-doctor'
   pattern+='|frontend-architect|growth-strategist|launch-operator|package-scout|perf-accessibility|product-strategist|qa-lead'

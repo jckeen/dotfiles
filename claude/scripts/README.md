@@ -461,7 +461,8 @@ elsewhere.
 
 The Codex self-review guard operates independently of these declarations.
 `gate_codex_instruction_surface` in `gate-lib.sh` protects the named agent
-definitions, runtime briefs, AgentPack files and scripts carrying prompts.
+definitions, runtime briefs, `agents/canon/`, `claude/MULTI-AGENT.md`,
+the AgentPack guide, manifest and metadata, and scripts carrying prompts.
 The harvester uses the same rule to label findings for human review.
 Receipt checks cover a wider set of inputs. For example, a change to a
 nested note under `claude/agents/` or `antigravity/` can receive a full

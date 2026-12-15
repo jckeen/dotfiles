@@ -246,7 +246,8 @@ unset REVIEW_LANE
 unset REVIEW_LANE_NOTE
 
 new_repo() {
-  R="$(mktemp -d)" || exit 1
+  # Keep captures outside the reviewed repo, under the same EXIT trap.
+  R="$(mktemp -d "$SHIM_DIR/repo.XXXXXX")" || exit 1
   [[ -n "$R" && -d "$R" ]] || exit 1
   git -C "$R" init -q -b main
   git -C "$R" config user.email t@t.test
@@ -254,7 +255,7 @@ new_repo() {
   echo "base line" > "$R/code.txt"
   git -C "$R" add code.txt
   git -C "$R" commit -qm "init"
-  CODEX_FAKE_DIR="$(mktemp -d)" || exit 1
+  CODEX_FAKE_DIR="$(mktemp -d "$SHIM_DIR/reviewer.XXXXXX")" || exit 1
   [[ -n "$CODEX_FAKE_DIR" && -d "$CODEX_FAKE_DIR" ]] || exit 1
   : > "$CODEX_FAKE_DIR/output"
   # The dedup prefetch reads this; an empty list means "nothing tracked yet".
@@ -310,6 +311,11 @@ assert() {
 prompt_paths=(
   claude claude/scripts claude/agents antigravity
   claude/CLAUDE.md claude/AgentPack.md claude/AGENTPACK.yaml
+  claude/agentpack-meta.json claude/MULTI-AGENT.md
+  .claude/agentpack-meta.json .claude/MULTI-AGENT.md
+  nested/claude/agentpack-meta.json nested/claude/MULTI-AGENT.md
+  agents/canon agents/canon/CANON.md nested/agents/canon/fragments/shared.md
+  .agents/canon .agents/canon/fragments/shared.md
   antigravity/GEMINI.md codex/AGENTS.md claude/scripts/review-multipart.py
   claude/scripts/{codex-review-gate,antigravity-review-gate,common,full-review,health-check,test-coverage,fix-issues}.sh
   nested/claude/scripts/common.sh .claude/scripts/full-review.sh
@@ -330,7 +336,9 @@ done
 
 new_repo
 for path in claude/scripts/common.sh.bak other/common.sh claude/agents/notes/repo-scout.md \
-            claude/agents/.hidden.md claude/AgentPack.md.bak antigravity/notes.md; do
+            claude/agents/.hidden.md claude/AgentPack.md.bak antigravity/notes.md \
+            claude/agentpack-meta.json.old claude/MULTI-AGENT.md.bak claude/notes/MULTI-AGENT.md \
+            agents/canonical/notes.md agents/notes/canon.md other/agentpack-meta.json; do
   mkdir -p "$R/$(dirname "$path")"
   printf 'Sibling change\n' > "$R/$path"
 done
@@ -2241,9 +2249,9 @@ for source_instruction in agents/skills/orchestrate/references/runtime-contracts
   git -C "$R" add "$source_instruction"
   git -C "$R" commit -qm 'source instruction'
   approve_clean
-  # claude/skills joined the self-review guard with agents/skills (#557).
-  if [[ "$source_instruction" == agents/skills/* || "$source_instruction" == claude/skills/* ]]; then
-    check "$source_instruction blocks shared-skill self-review" 2 "instruction surface" --committed --no-issues --require
+  if [[ "$source_instruction" == agents/skills/* || "$source_instruction" == claude/skills/* ||
+        "$source_instruction" == agents/canon/* ]]; then
+    check "$source_instruction blocks self-review" 2 "instruction surface" --committed --no-issues --require
     CODEX_GATE_ALLOW_INSTRUCTION_DIFF=1 check "$source_instruction permits independently reviewed override" 0 "Codex review passed" --committed --no-issues --require
   else
     check "$source_instruction requires full Codex review" 0 "Codex review passed" --committed --no-issues --require

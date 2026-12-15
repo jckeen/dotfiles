@@ -2496,6 +2496,14 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         for name in (
             "agents/skills/orchestrate/references/runtime-contracts.md",
             "agents/canon/fragments/shared.md",
+            "agents/canon",
+            "nested/agents/canon/CANON.md",
+            ".agents/canon",
+            ".agents/canon/fragments/shared.md",
+            "claude/MULTI-AGENT.md",
+            ".claude/MULTI-AGENT.md",
+            ".claude/agentpack-meta.json",
+            "nested/claude/agentpack-meta.json",
             "claude/skills/example/reference.md",
             "claude/agents/reviewer.md",
             "claude/AgentPack.md",
@@ -2637,7 +2645,13 @@ with patch('datetime.datetime', wraps=datetime) as clock:
                 path.unlink()
 
     def test_unrelated_source_documentation_keeps_docs_exemption(self):
-        for name in ("agents/README.md", "claude/chrome/README.md", "docs/agents/skills-guide.md"):
+        for name in (
+            "agents/README.md",
+            "claude/chrome/README.md",
+            "docs/agents/skills-guide.md",
+            "agents/canonical/notes.md",
+            "agents/notes/canon.md",
+        ):
             with self.subTest(path=name):
                 self.git("reset", "--hard", "main")
                 path = self.repo / name
