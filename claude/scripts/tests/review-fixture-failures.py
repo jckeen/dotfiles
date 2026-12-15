@@ -2,7 +2,9 @@
 
 import os
 from pathlib import Path
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -101,6 +103,52 @@ def require(condition, detail):
         raise RuntimeError(detail)
 
 
+def run_fixture(command, *, cwd, env, timeout):
+    with subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    ) as process:
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # The runner, fixture and heartbeat belong to this private group.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, output)
+
+
+def probe_timeout(bash):
+    with tempfile.TemporaryDirectory(prefix="review-fixture-timeout-") as directory:
+        lease = Path(directory) / "descendant"
+        os.mkfifo(lease, 0o600)
+        # This separate pipe stays open only while the descendant is alive.
+        with os.fdopen(os.open(lease, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader:
+            command = [
+                bash,
+                "-c",
+                '( exec 3>"$1"; echo "descendant ready"; exec "$2" 5 >/dev/null 2>&1 ) & wait',
+                "probe",
+                str(lease),
+                required_tool("sleep"),
+            ]
+            try:
+                run_fixture(command, cwd=directory, env={}, timeout=1)
+            except subprocess.TimeoutExpired as exc:
+                require(b"descendant ready" in (exc.output or b""), "descendant did not start")
+                ready, _, _ = select.select([reader], [], [], 1)
+                require(ready and reader.read(1) == b"", "descendant survived fixture timeout")
+            else:
+                raise RuntimeError("fixture timeout did not fire")
+
+
 def probe(bash, point, closed_stderr=False, newline_parent=False):
     prefix = "review-fixture\n-" if newline_parent else "review-fixture-"
     with tempfile.TemporaryDirectory(prefix=prefix) as directory:
@@ -113,14 +161,10 @@ def probe(bash, point, closed_stderr=False, newline_parent=False):
             command = [bash, "-c", 'exec 2>&-; exec "$@"', "probe", bash, str(suite)]
         else:
             command = [bash, str(scripts / "run-tests.sh"), SUITE]
-        result = subprocess.run(
-            command,
-            cwd=parent,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=20,
-        )
+        try:
+            result = run_fixture(command, cwd=parent, env=env, timeout=20)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"{point}: fixture timed out after {exc.timeout}s") from exc
         state = Path(env["PROBE_STATE"])
         try:
             require(result.returncode == 1, f"exit {result.returncode}, expected 1")
@@ -168,10 +212,11 @@ def probe(bash, point, closed_stderr=False, newline_parent=False):
 
 def main():
     bash = str(Path(sys.argv[1]).resolve(strict=True))
+    probe_timeout(bash)
     for point in POINTS:
         probe(bash, point, newline_parent=(point == "extra-remote"))
     probe(bash, "extra-remote", closed_stderr=True)
-    print(f"ok   - {len(POINTS) + 1} isolated fixture setup failures")
+    print(f"ok   - {len(POINTS) + 1} isolated fixture setup failures and timeout cleanup")
 
 
 if __name__ == "__main__":
