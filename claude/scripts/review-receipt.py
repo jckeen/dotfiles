@@ -3227,6 +3227,19 @@ def complete(args):
         assert_attempt(record, claimed=True)
         assert_not_blocked(receipts, record)
         persisted = build_clean_worktree_receipt(repo, record, patch) if clean else record
+        request_id = getattr(args, "request_id", None)
+        if request_id is not None:
+            if (
+                args.outcome != "passed"
+                or persisted["reviewer"]["name"] != "codex"
+                or persisted["artifact"]["scope"] != "committed"
+            ):
+                raise ValueError(
+                    "review request identifier requires a passing committed Codex review"
+                )
+            if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+                raise ValueError("invalid review request identifier")
+            persisted["completion"]["request_id"] = request_id
         atomic_json(receipts / (persisted["reviewer"]["name"] + ".json"), persisted)
     # The ledger records what the artifact actually is, not what the snapshot
     # claims: a tampered stored classification stays in the receipt for `check`
@@ -3343,6 +3356,19 @@ def check(args):
                 if read_json(receipts / (lane_name + ".json")) != record:
                     raise ValueError("receipt changed during check; rerun the gate")
                 assert_not_blocked(receipts, record)
+                if args.expected_attempt is not None and (
+                    record["attempt"] != args.expected_attempt
+                    or record["completion"]["outcome"] != "passed"
+                ):
+                    raise ValueError("the requested review did not pass or was superseded")
+                expected_request = getattr(args, "expected_request_id", None)
+                if expected_request is not None and (
+                    not re.fullmatch(r"[0-9a-f]{32}", expected_request)
+                    or lane_name != "codex"
+                    or record["completion"].get("request_id") != expected_request
+                    or record["completion"]["outcome"] != "passed"
+                ):
+                    raise ValueError("the requested review did not pass or was superseded")
             print(
                 "Valid "
                 + lane_name
@@ -3383,6 +3409,8 @@ def main():
             sub.add_argument("--tier1-max-bytes", default=TIER1_MAX_BYTES)
         if name == "check":
             sub.add_argument("--head", required=True)
+            sub.add_argument("--expected-attempt")
+            sub.add_argument("--expected-request-id")
     for name in ("claim", "verify", "classify", "block"):
         sub = commands.add_parser(name)
         sub.add_argument("--snapshot", required=True)
@@ -3411,6 +3439,7 @@ def main():
     sub.add_argument("--requested-model")
     sub.add_argument("--observed-model")
     sub.add_argument("--model-evidence")
+    sub.add_argument("--request-id")
     args = parser.parse_args()
     try:
         if args.command == "invalidate":

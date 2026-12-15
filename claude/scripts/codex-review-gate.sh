@@ -61,6 +61,8 @@
 # Usage:
 #   codex-review-gate.sh [--base <branch>] [--committed|--uncommitted] [--clean-worktree]
 #                        [--no-issues] [--dry-run] [--require] [--claim <text>] [--repro <cmd>]
+#                        [--receipt-request-id <32 hex characters>]
+# A request identifier binds a successful committed review to its calling wrapper.
 #
 # Exit codes:
 #   0  clean, or only low findings (filed as issues)
@@ -429,39 +431,56 @@ MAX_ISSUES="${CODEX_GATE_MAX_ISSUES:-10}"
 MAX_DIFF_LINES="${CODEX_GATE_MAX_LINES:-5000}"
 CLAIM=""
 REPRO=""
+GATE_RECEIPT_REQUEST_ID=""
 
 # shellcheck disable=SC2034  # FORCE_COMMITTED and FORCE_UNCOMMITTED are read by gate-lib.sh.
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --base)           BASE="$2"; shift 2 ;;
+    --base|--claim|--repro|--receipt-request-id)
+      # Never consume a gate switch (especially --require) as a value.
+      value="${2-}"
+      case "${value%%=*}" in
+        --base|--committed|--uncommitted|--clean-worktree|--no-issues|--dry-run|--require|--claim|--repro|--receipt-request-id|-h|--help)
+          red "$1 requires a value"
+          exit 64
+          ;;
+      esac
+      if ! gate_has_argument_value "$value"; then
+        red "$1 requires a value"
+        exit 64
+      fi
+      case "$1" in
+        --base) [[ -z "$BASE" ]] || { red "duplicate $1"; exit 64; }; BASE="$2" ;;
+        --claim) [[ -z "$CLAIM" ]] || { red "duplicate $1"; exit 64; }; CLAIM="$2" ;;
+        --repro) [[ -z "$REPRO" ]] || { red "duplicate $1"; exit 64; }; REPRO="$2" ;;
+        --receipt-request-id)
+          if [[ -n "$GATE_RECEIPT_REQUEST_ID" || ! "$value" =~ ^[0-9a-f]{32}$ ]]; then
+            red "$1 requires one fresh 32-character lowercase hexadecimal value"
+            exit 64
+          fi
+          GATE_RECEIPT_REQUEST_ID="$value"
+          ;;
+      esac
+      shift 2
+      ;;
     --committed)      FORCE_COMMITTED=true; shift ;;
     --uncommitted)    FORCE_UNCOMMITTED=true; shift ;;
     --clean-worktree) CLEAN_WORKTREE=true; shift ;;
     --no-issues)      FILE_ISSUES=false; shift ;;
     --dry-run)        DRY_RUN=true; shift ;;
     --require)        REQUIRED=1; shift ;;
-    --claim|--repro)
-      value="${2-}"
-      case "${value%%=*}" in
-        --base|--committed|--uncommitted|--clean-worktree|--no-issues|--dry-run|--require|--claim|--repro|-h|--help)
-          red "$1 requires a value"; exit 64 ;;
-      esac
-      if ! gate_has_argument_value "$value"; then
-        red "$1 requires a value"; exit 64
-      fi
-      if [[ "$1" == --claim ]]; then
-        [[ -z "$CLAIM" ]] || { red "duplicate $1"; exit 64; }
-        CLAIM="$value"
-      else
-        [[ -z "$REPRO" ]] || { red "duplicate $1"; exit 64; }
-        REPRO="$value"
-      fi
-      shift 2
-      ;;
-    -h|--help)        sed -n '2,71p' "$0"; exit 0 ;;
+    -h|--help)        sed -n '1d; /^$/q; p' "$0"; exit 0 ;;
     *)                red "Unknown arg: $1 (try --help)"; exit 64 ;;
   esac
 done
+
+if [[ -n "$GATE_RECEIPT_REQUEST_ID" ]]; then
+  if [[ "$FORCE_COMMITTED" != true || "$FORCE_UNCOMMITTED" == true ]]; then
+    red "--receipt-request-id requires a committed review"
+    exit 64
+  fi
+  REQUIRED=1
+fi
 
 if [[ "$FORCE_COMMITTED" == true && "$FORCE_UNCOMMITTED" == true ]]; then
   red "Options --committed and --uncommitted cannot be combined."
@@ -603,6 +622,14 @@ gate_extract_diff
 # gate's handler, which runs it, back.
 trap finish_review EXIT
 
+# Emit the immutable attempt identity before any reviewer output. The calling
+# wrapper consumes this line from its private gate pipe and binds both IDs.
+if [[ -n "$GATE_RECEIPT_REQUEST_ID" ]]; then
+  attempt_id=$(jq -er '.attempt | select(type == "string" and test("^[0-9a-f]{32}$"))' \
+    "$GATE_RUN_DIR/snapshot.json") || exit 2
+  printf 'Review attempt %s %s\n' "$GATE_RECEIPT_REQUEST_ID" "$attempt_id"
+fi
+
 # Linear-time check; Bash pattern substitution becomes quadratic on large diffs.
 # A failed read/check must not mint a no-diff receipt.
 if ! NONSPACE="$(python3 - "$GATE_RUN_DIR/diff.patch" <<'PYSPACE'
@@ -614,8 +641,8 @@ PYSPACE
   exit 3
 fi
 if [[ "$NONSPACE" == 0 ]]; then
-  if [[ -n "$CLAIM" || -n "$REPRO" ]]; then
-    red "✖ No reviewable diff for the requested claim or repro."
+  if [[ -n "$GATE_RECEIPT_REQUEST_ID" ]]; then
+    red "✖ No requested review can run: the review diff is empty."
     exit 2
   fi
   gate_record_pass no-diff
@@ -675,6 +702,9 @@ gate_classify_tier
 if [[ -n "$CLAIM" || -n "$REPRO" ]]; then
   GATE_TIER=2
   GATE_TIER_REASON="full pass (adversarial claim/repro provided)"
+elif [[ -n "$GATE_RECEIPT_REQUEST_ID" ]]; then
+  GATE_TIER=2
+  GATE_TIER_REASON="full pass (receipt request identifier provided)"
 fi
 if [[ "$GATE_TIER" -eq 1 ]]; then
   gate_record_pass tier-1
@@ -1486,6 +1516,10 @@ if [[ "$VERDICT" != "approve" && "$N_TOTAL" -eq 0 ]]; then
   exit 2
 fi
 
+if [[ -n "$GATE_RECEIPT_REQUEST_ID" && "${GATE_RECEIPT_ELIGIBLE:-1}" != 1 ]]; then
+  red "✖ No shipping receipt: reviewer dispatch identity was not verified."
+  exit 2
+fi
 gate_record_pass passed "$OUT_FILE"
 
 green "✓ Codex review passed — no blocking findings (verdict: $VERDICT). Safe to push."

@@ -1375,6 +1375,23 @@ class ReceiptTests(unittest.TestCase):
         (self.repo / ".git/review-receipts/codex.json").write_text("{broken")
         self.check(False)
 
+    def test_request_identifier_requires_committed_artifact(self):
+        (self.repo / "code.txt").write_text("worktree edit\n")
+        snapshot = self.begin("uncommitted")
+        self.run_helper(
+            "complete",
+            "--snapshot",
+            str(snapshot),
+            "--outcome",
+            "passed",
+            "--output",
+            str(self.result),
+            "--request-id",
+            "a" * 32,
+            ok=False,
+        )
+        self.assertFalse((self.repo / ".git/review-receipts/codex.json").exists())
+
     def test_stale_outgoing_head_and_reviewer_mismatch_block(self):
         self.complete(self.begin())
         self.check(False, "--reviewer", "antigravity")

@@ -68,6 +68,7 @@ class ShippingTests(unittest.TestCase):
                 )
             ):
                 del self.env[key]
+        self.env.update(HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / "config"))
         self.command("git", ["init", "-qb", "main"])
         self.command("git", ["config", "user.email", "test@example.test"])
         self.command("git", ["config", "user.name", "test"])
@@ -76,8 +77,7 @@ class ShippingTests(unittest.TestCase):
         self.command("git", ["commit", "-qm", "base"])
         self.base = self.command("git", ["rev-parse", "HEAD"]).stdout.strip()
         self.remote = self.root / "remote"
-        self.command("git", ["init", "--bare", "-qb", "main", str(self.remote)])
-        self.command("git", ["push", str(self.remote), "main"])
+        self.command("git", ["clone", "--bare", "-q", ".", str(self.remote)]).check_returncode()
         self.command("git", ["update-ref", "refs/remotes/origin/main", self.base])
         self.command("git", ["config", "remote.origin.url", str(self.root / "remote")])
         self.command(
@@ -298,7 +298,9 @@ exit "${SCAN_RC:-0}"
         self.env["SCAN_RC"] = "1"
         self.assertNotEqual(self.run_hook().returncode, 0)
 
-    def run_wrapper(self, auto=True, stdin=None, options=()):
+    def run_wrapper(self, auto=None, stdin=None, options=()):
+        if auto is None:
+            auto = not options
         return self.command(
             "bash",
             [
@@ -309,60 +311,6 @@ exit "${SCAN_RC:-0}"
             ],
             stdin,
         )
-
-    def test_wrapper_forwards_literal_codex_review_context_without_skipping(self):
-        options = ["--claim", "quotes ' and spaces", "--repro", 'printf "%s" "two words"']
-        for lane in ("any", "antigravity", "codex"):
-            with self.subTest(lane=lane):
-                self.env["LANE_REQUIRED"] = lane
-                self.env["GATE_RC"] = "2"
-                capture = self.root / "calls.gate-args"
-                capture.unlink(missing_ok=True)
-                result = self.run_wrapper(auto=False, options=options)
-                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                self.assertEqual(
-                    capture.read_text().split("\0")[:-1],
-                    ["--require", "--committed", "--no-issues", *options],
-                )
-        self.assertNotIn("push", self.events())
-
-    def test_requested_review_does_not_push_even_with_confirmation_input(self):
-        result = self.run_wrapper(auto=False, stdin="Y\n", options=["--claim", "check"])
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("receipt verified; nothing pushed", result.stdout)
-        self.assertNotIn("push", self.events())
-        rejected = self.run_wrapper(options=["--claim", "check"])
-        self.assertEqual(rejected.returncode, 1)
-        self.assertIn("do not combine with --auto-push", rejected.stderr)
-        self.assertNotIn("push", self.events())
-
-    def test_requested_review_requires_valid_receipt_even_when_gate_exits_zero(self):
-        self.env["RECEIPT_FAIL"] = "1"
-        result = self.run_wrapper(auto=False, options=["--repro", "check"])
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("no valid Codex receipt", result.stderr)
-        self.assertNotIn("receipt verified", result.stdout)
-        self.assertNotIn("push", self.events())
-
-    def test_wrapper_rejects_ambiguous_review_context(self):
-        for options, diagnostic in (
-            (["--claim"], "--claim requires a value"),
-            (["--claim", "--repro=command"], "--claim requires a value"),
-            (["--repro", "--auto-push"], "--repro requires a value"),
-            (["--claim", " "], "--claim requires a value"),
-            (["--claim", "first", "--claim", "second"], "--claim may only be supplied once"),
-            (["--claim", "first", str(self.root)], "specify exactly one repository path"),
-        ):
-            with self.subTest(options=options):
-                result = self.run_wrapper(auto=False, options=options)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn(diagnostic, result.stderr)
-        self.env["REVIEW_LANE"] = "auto"
-        self.assertIn(
-            "requires explicit REVIEW_LANE=codex",
-            self.run_wrapper(options=["--claim", "claim"]).stderr,
-        )
-        self.assertEqual(self.events(), [])
 
     def test_common_parser_preserves_repository_path_and_other_options(self):
         for suffix in (" ", "\n"):
@@ -578,6 +526,299 @@ if [ "${DIRTY_DURING_TESTS:-0}" = 1 ]; then echo changed-during-tests >> code.tx
         self.env["RECEIPT_FAIL"] = "1"
         self.assertNotEqual(self.run_wrapper(auto=False, stdin="y\n").returncode, 0)
         self.assertNotIn("push", self.events())
+
+    def test_wrapper_codex_arguments(self):
+        self.env["GATE_RC"] = "2"
+        captured = self.root / "calls.gate-args"
+        claim = "Quoted paths stay intact"
+        repro = 'example --path "two words" *.txt'
+        for options in (
+            [],
+            ["--claim", claim, "--repro", repro],
+            ["--claim", "--dry-run preserves state"],
+            ["--repro", "--max-turns accepts zero"],
+        ):
+            with self.subTest(options=options):
+                if options:
+                    captured.unlink(missing_ok=True)
+                result = self.run_wrapper(options=options)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                expected = [
+                    "--require",
+                    "--committed",
+                    *options,
+                    *(["--no-issues"] if options else []),
+                ]
+                actual = captured.read_text().split("\0")
+                if options:
+                    self.assertEqual(actual[-3], "--receipt-request-id")
+                    self.assertRegex(actual[-2], r"^[0-9a-f]{32}$")
+                    actual = [*actual[:-3], ""]
+                self.assertEqual(actual, [*expected, ""])
+
+    def test_wrapper_requires_explicit_codex_lane(self):
+        for lane, required in (
+            (None, "any"),
+            ("auto", "antigravity"),
+            ("auto", "codex"),
+            ("antigravity", "antigravity"),
+        ):
+            self.env["LANE_REQUIRED"] = required
+            self.env.pop("REVIEW_LANE", None)
+            if lane:
+                self.env["REVIEW_LANE"] = lane
+            for flag in ("--claim", "--repro"):
+                with self.subTest(lane=lane, required=required, flag=flag):
+                    result = self.run_wrapper(options=[flag, "some text"])
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("REVIEW_LANE=codex", result.stderr)
+                    self.assertEqual(self.events(), [])
+
+    def test_wrapper_rejects_missing_values_before_repo_selection(self):
+        for flag, other in (("--claim", "--repro"), ("--repro", "--claim")):
+            for tail in ([], [""], [other, str(self.repo)], ["--auto-push"]):
+                with self.subTest(flag=flag, tail=tail):
+                    result = self.command(
+                        "bash",
+                        [
+                            str(self.scripts / "review-and-push.sh"),
+                            "missing-repo",
+                            "--auto-push",
+                            flag,
+                            *tail,
+                        ],
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(f"{flag} requires a value", result.stderr)
+                    self.assertNotIn("missing-repo", result.stderr)
+                    self.assertEqual(self.events(), [])
+
+    def test_wrapper_rejects_second_repository_with_claim(self):
+        result = self.run_wrapper(options=["--claim", "some text", str(self.root)])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exactly one repository", result.stderr)
+        self.assertEqual(self.events(), [])
+
+    def test_wrapper_rejects_duplicate_review_options(self):
+        self.env["GATE_RC"] = "2"
+        for flag in ("--claim", "--repro"):
+            with self.subTest(flag=flag):
+                result = self.run_wrapper(options=[flag, "first", flag, "second"])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"{flag} may only be supplied once", result.stderr)
+                self.assertEqual(self.events(), [])
+
+    def test_wrapper_rejects_unsupported_option_spellings(self):
+        self.env["GATE_RC"] = "2"
+        for options in (
+            ["--claim=details"],
+            ["--repro=command"],
+            ["--claim", "--repro=command"],
+            ["--repro", "--claim=details"],
+            ["--log-dir", "--claim=details"],
+            ["--unknown"],
+            ["--help", "--claim", "details"],
+        ):
+            with self.subTest(options=options):
+                result = self.command(
+                    "bash",
+                    [str(self.scripts / "review-and-push.sh"), *options, str(self.repo)],
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(self.events(), [])
+
+    def test_wrapper_explicit_codex_never_skips_requested_review(self):
+        self.env["GATE_RC"] = "2"
+        options = ["--repro", "ENV=1 bash check.sh", "--claim", "=> a claim"]
+        captured = self.root / "calls.gate-args"
+        for lane in ("any", "antigravity", "codex"):
+            with self.subTest(lane=lane):
+                self.env["LANE_REQUIRED"] = lane
+                captured.unlink(missing_ok=True)
+                result = self.run_wrapper(options=options)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                actual = captured.read_text().split("\0")
+                self.assertEqual(actual[-3], "--receipt-request-id")
+                self.assertEqual(actual[:-3], ["--require", "--committed", *options, "--no-issues"])
+
+    def test_wrapper_rejects_whitespace_only_review_values(self):
+        self.env["GATE_RC"] = "2"
+        for flag in ("--claim", "--repro"):
+            for value in ("", " ", "\t", "\n", " \t\n"):
+                with self.subTest(flag=flag, value=value):
+                    result = self.run_wrapper(options=[flag, value])
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(f"{flag} requires a value", result.stderr)
+                    self.assertEqual(self.events(), [])
+
+    def test_wrapper_rejects_exemption_for_requested_adversarial_review(self):
+        for name in ("codex-review-gate.sh", "codex-review-schema.json", "review-receipt.py"):
+            shutil.copy2(ROOT / "claude/scripts" / name, self.scripts / name)
+        self.write(self.bin / "codex", '#!/bin/bash\necho unexpected-review >> "$CALLS"\nexit 42\n')
+        self.command("git", ["reset", "--hard", self.base]).check_returncode()
+        (self.repo / "preview.png").write_bytes(b"passive asset fixture")
+        self.command("git", ["add", "preview.png"]).check_returncode()
+        self.command("git", ["commit", "-qm", "passive asset"]).check_returncode()
+        result = self.run_wrapper(options=["--claim", "check this asset"])
+        receipt = self.repo / ".git/review-receipts/codex.json"
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("No requested review can run", result.stdout + result.stderr)
+        self.assertFalse(receipt.exists())
+        self.assertNotIn("unexpected-review", self.events())
+        self.assertNotIn("push", self.events())
+        ordinary = self.run_wrapper()
+        self.assertEqual(ordinary.returncode, 0, ordinary.stdout + ordinary.stderr)
+        self.assertEqual(json.loads(receipt.read_text())["completion"]["outcome"], "no-diff")
+        self.assertIn("push", self.events())
+
+    def test_wrapper_rejects_old_receipt_without_an_invocation_token(self):
+        self.record_real_review()
+        result = self.run_wrapper(options=["--claim", "check the committed change"])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("did not report an identifiable attempt", result.stderr)
+        self.assertNotIn("push", self.events())
+
+    def install_attempt_fixture(self):
+        self.record_real_review()
+        self.write(
+            self.scripts / "codex-review-gate.sh",
+            """#!/bin/bash
+set -eu
+printf 'attempt-gate-dispatched\\n' >> "$CALLS"
+helper="$(dirname "$0")/review-receipt.py"
+request_args=()
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == --receipt-request-id ]]; then
+    request_args=(--request-id "$2")
+    break
+  fi
+  shift
+done
+record_review() {
+  run=$(python3 "$helper" begin --repo . --base main --scope committed --reviewer codex)
+  if [[ $# -gt 0 && "${EMIT_ATTEMPT:-yes}" == yes ]]; then
+    printf 'Review attempt %s %s\\n' "$2" "$(jq -r .attempt "$run/snapshot.json")"
+  fi
+  printf '{"verdict":"approve","findings":[]}' > "$run/fixture.json"
+  python3 "$helper" complete --snapshot "$run/snapshot.json" --outcome passed --output "$run/fixture.json" "$@"
+}
+record_review "${request_args[@]}"
+if [[ "${SUPERSEDE_ATTEMPT:-}" == yes ]]; then record_review; fi
+if [[ "${SUPERSEDE_ATTEMPT:-}" == same-request ]]; then
+  EMIT_ATTEMPT=no record_review "${request_args[@]}"
+fi
+""",
+        )
+
+    def remote_feature(self):
+        result = self.command(
+            "git",
+            [
+                "--git-dir",
+                str(self.remote),
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/heads/feature",
+            ],
+        )
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        return result.stdout.strip()
+
+    def test_wrapper_checks_the_exact_successful_attempt_without_pushing(self):
+        self.install_attempt_fixture()
+        for outcome in ("yes", "same-request", "no"):
+            with self.subTest(outcome=outcome):
+                self.calls.unlink(missing_ok=True)
+                self.env["SUPERSEDE_ATTEMPT"] = outcome
+                result = self.run_wrapper(options=["--claim", "check the committed change"])
+                self.assertEqual(result.returncode == 0, outcome == "no", result.stderr)
+                self.assertEqual(self.remote_feature(), "")
+                self.assertNotIn("push", self.events())
+                if outcome == "no":
+                    self.assertIn("Requested review verified", result.stdout)
+                else:
+                    self.assertIn("requested review did not pass or was superseded", result.stderr)
+
+    def test_wrapper_refuses_auto_push_with_review_context(self):
+        result = self.run_wrapper(auto=True, options=["--claim", "check the committed change"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot be combined with --auto-push", result.stderr)
+        self.assertEqual(self.events(), [])
+
+    def test_wrapper_and_gate_reject_switches_as_review_values(self):
+        for name in ("codex-review-gate.sh", "codex-review-schema.json"):
+            shutil.copy2(ROOT / "claude/scripts" / name, self.scripts / name)
+        for flag in ("--claim", "--repro"):
+            for value in (
+                "--base",
+                "--committed",
+                "--uncommitted",
+                "--clean-worktree",
+                "--no-issues",
+                "--dry-run",
+                "--require",
+                "--claim",
+                "--repro",
+                "--receipt-request-id",
+                "-h",
+                "--help",
+            ):
+                with self.subTest(flag=flag, value=value):
+                    wrapper = self.run_wrapper(options=[flag, value])
+                    gate = self.command(
+                        "bash", [str(self.scripts / "codex-review-gate.sh"), flag, value]
+                    )
+                    self.assertEqual(wrapper.returncode, 1, wrapper.stderr)
+                    self.assertEqual(gate.returncode, 64, gate.stderr)
+                    self.assertIn("requires a value", wrapper.stderr)
+                    self.assertIn("requires a value", gate.stdout + gate.stderr)
+                    self.assertEqual(self.events(), [])
+
+    def test_wrapper_standalone_help(self):
+        result = self.command("bash", [str(self.scripts / "review-and-push.sh"), "--help"])
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("REVIEW_LANE=codex", result.stdout)
+        self.assertEqual(self.events(), [])
+
+    def test_wrapper_shared_options_cannot_consume_review_flags(self):
+        self.env["GATE_RC"] = "2"
+        for option in ("--log-dir", "--max-turns"):
+            for flag in ("--claim", "--repro"):
+                with self.subTest(option=option, flag=flag):
+                    result = self.run_wrapper(options=[option, flag])
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(f"{option} requires a value", result.stderr)
+                    self.assertEqual(self.events(), [])
+
+    def test_wrapper_max_turns_cannot_consume_repository_path(self):
+        self.env["GATE_RC"] = "2"
+        result = self.command(
+            "bash",
+            [
+                str(self.scripts / "review-and-push.sh"),
+                "--max-turns",
+                str(self.root),
+                "--claim",
+                "test claim",
+                str(self.repo),
+            ],
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("--max-turns requires a numeric value", result.stderr)
+        self.assertEqual(self.events(), [])
+        result = self.run_wrapper(options=["--max-turns", "12", "--claim", "test claim"])
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("gate", self.events())
+
+    def test_wrapper_rejects_help_as_shared_option_value(self):
+        self.env["GATE_RC"] = "2"
+        for option in ("--log-dir", "--max-turns"):
+            with self.subTest(option=option):
+                result = self.run_wrapper(options=[option, "--help"])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"{option} requires a value", result.stderr)
+                self.assertEqual(self.events(), [])
 
     def test_failed_gate_never_pushes(self):
         self.env["GATE_RC"] = "3"

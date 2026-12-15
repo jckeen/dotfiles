@@ -325,16 +325,45 @@ assert "review cannot escalate out of the sandbox" "grep -A1 -x -- '-c' '$CODEX_
 assert "review loads no execpolicy rules" "grep -qx -- '--ignore-rules' '$CODEX_FAKE_DIR/argv'"
 rm -rf "$R"
 
-# Explicit review context is not a no-diff exemption.
+# ── request identifiers bind a full committed review ─────────────────────
+new_repo
+echo "change" >> "$R/code.txt"
+approve_clean
+for option in --base --claim --repro --receipt-request-id; do
+  check "$option missing" 64 "requires a value" "$option"
+  for value in "" " " --require --committed --uncommitted --clean-worktree --no-issues --dry-run --base --claim --repro --receipt-request-id -h --help --claim=claim --repro=command --require=true; do
+    check "$option refuses '$value'" 64 "requires a value" "$option" "$value"
+  done
+done
+for option in --base --claim --repro; do
+  check "$option rejects repeated values" 64 "duplicate $option" "$option" first "$option" second
+done
+request="0123456789abcdef0123456789abcdef"
+wrong="abcdef0123456789abcdef0123456789"
+check "invalid request ID" 64 "requires one fresh" --committed --receipt-request-id short
+check "duplicate request ID" 64 "requires one fresh" --committed --receipt-request-id "$request" --receipt-request-id "$wrong"
+check "request ID requires committed review" 64 "requires a committed review" --uncommitted --receipt-request-id "$request"
+check "help includes the unavailable-reviewer exit code" 0 "or unavailable tool in required mode" --help
+assert "invalid requests never dispatch Codex" "! test -e '$CODEX_FAKE_DIR/invoked'"
+git -C "$R" switch -qc feature
+git -C "$R" commit -qam "change"
+receipt_check="python3 '$SCRIPT_DIR/../review-receipt.py' check --repo '$R' --head '$(git -C "$R" rev-parse HEAD)' --reviewer codex"
+check "bound request gets a full passing receipt" 0 "Codex review passed" \
+  --committed --no-issues --claim "--dry-run preserves state" --repro "--max-turns accepts zero" --receipt-request-id "$request"
+assert "shipping accepts the matching request" "$receipt_check --expected-request-id '$request' >/dev/null 2>&1"
+assert "shipping refuses a different request" "! $receipt_check --expected-request-id '$wrong' >/dev/null 2>&1"
+check "unbound replacement review succeeds normally" 0 "Codex review passed" --committed --no-issues
+assert "replacement receipt cannot satisfy the original request" "! $receipt_check --expected-request-id '$request' >/dev/null 2>&1"
+: > "$CODEX_FAKE_DIR/output"
+check "reviewer failure with a request cannot degrade to success" 3 "Codex produced no review output" \
+  --committed --no-issues --receipt-request-id "$request"
+assert "failed request has no usable committed approval" "! $receipt_check --expected-request-id '$request' >/dev/null 2>&1"
+rm -rf "$R"
+
 new_repo
 approve_clean
-check "empty diff refuses a requested claim" 2 "No reviewable diff" --committed --no-issues --claim "check it"
-for flag in --claim --repro; do
-  check "$flag refuses a missing value" 64 "requires a value" "$flag"
-  check "$flag refuses a blank value" 64 "requires a value" "$flag" " "
-  check "$flag refuses a duplicate" 64 "duplicate $flag" "$flag" first "$flag" second
-  check "$flag refuses a switch as its value" 64 "requires a value" "$flag" --require=x
-done
+check "empty diff cannot issue a bound approval" 2 "No requested review can run" \
+  --committed --no-issues --receipt-request-id "$request"
 assert "empty requested review did not dispatch" "! test -e '$CODEX_FAKE_DIR/invoked'"
 rm -rf "$R"
 
