@@ -176,6 +176,28 @@ commit "chore: init"
 check "fail-closed: bogus base SHA fails" 1 "failing closed" \
   -- deadbeefdeadbeefdeadbeefdeadbeefdeadbeef HEAD
 
+# Git traces to stderr even when a traversal succeeds.
+new_repo
+commit "chore: init" || exit 1
+base="$(git -C "$R" rev-parse HEAD)" || exit 1
+commit "feat: add fixture" || exit 1
+GIT_TRACE=1 check "explicit range lints exactly one commit with tracing enabled" \
+  0 "OK — 1 commit(s)" -- "$base" HEAD
+
+new_repo
+commit "chore: init" || exit 1
+base="$(git -C "$R" rev-parse HEAD)" || exit 1
+commit "feat: add fixture" || exit 1
+git -C "$R" update-ref refs/remotes/origin/main "$base" || exit 1
+git -C "$R" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main || exit 1
+GIT_TRACE=1 check "remote default lints exactly one commit with tracing enabled" \
+  0 "OK — 1 commit(s)" --
+
+new_repo
+commit "chore: init" || exit 1
+LC_ALL=C check "failed traversal preserves Git's diagnostic" 1 "fatal:" \
+  -- deadbeefdeadbeefdeadbeefdeadbeefdeadbeef HEAD
+
 echo "---"
 echo "$pass passed, $failed failed"
 [ "$failed" -eq 0 ]
