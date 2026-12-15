@@ -1406,6 +1406,15 @@ setup_plugin_case() (
       'plugin marketplace list')
         [[ "$scenario" != marketplace ]] || return 9
         [[ "$scenario" != missing ]] || return 0
+        case "$scenario" in
+          market_malformed) printf 'Configured marketplaces:\n\n  ❯test\n'; return ;;
+          market_heading) printf 'Configured marketplaces:\n'; return ;;
+          market_unknown) printf 'Marketplace listing unavailable\n'; return ;;
+          crlf_market) printf 'Configured marketplaces:\r\n\r\n  ❯ test\r\n    Source: local\r\n'; return ;;
+          cli_empty|cli_installed)
+            printf 'Configured marketplaces:\n\n  ❯ anthropic-plugin-directory\n    Source: Built in (Anthropic Directory)\n\n  ❯ test\n    Source: local\n'
+            return ;;
+        esac
         printf '  ❯ test\n'
         if [[ "$scenario" == long ]]; then
           awk 'BEGIN {for (i=0; i<400; i++) printf "  ❯ other-%d-%0200d\n", i, 0}'
@@ -1419,6 +1428,16 @@ setup_plugin_case() (
           interrupted) printf '  ❯ global@test\n'; listing project@test project ;;
           other) listing global@test local project@test project ;;
           partial) listing other@test user; return 9 ;;
+          plugin_heading) printf 'Installed plugins:\n' ;;
+          plugin_unknown) printf 'Plugin listing unavailable\n' ;;
+          crlf_plugins)
+            listing global@test user project@test user | awk '{printf "%s\r\n", $0}' ;;
+          cli_empty|cli_installed)
+            if [[ "$scenario" == cli_installed ]]; then
+              printf 'Installed plugins:\n\n'
+              listing global@test user project@test user
+            fi
+            printf 'Built-in plugins:\n\n  ❯ builtin-example@builtin\n    Status: ✔ enabled\n' ;;
           empty) return 0 ;;
           *)
             listing global@test user project@test user
@@ -1456,19 +1475,21 @@ setup_plugin_case() (
   [[ "$status" == 0 ]] || return 1
   local fresh_ops='|plugin install fresh@test|plugin disable --scope user fresh@test'
   case "$scenario" in
-    empty|other)
+    empty|other|cli_empty)
       [[ "$operations" == "|plugin install global@test|plugin install project@test|plugin disable --scope user project@test$fresh_ops" &&
          "$global:$project:$fresh" == true:false:false ]] ;;
     missing)
       [[ "$operations" == "|register test$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
-    installed|long)
+    installed|long|crlf_market|crlf_plugins|cli_installed)
       [[ "$operations" == "$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
     *)
       [[ -z "$operations" && "$global:$project:$fresh" == false:false:absent ]] &&
         grep -Fq 'Skipping plugin changes' "$FAKE_BIN/phase-output" ;;
   esac
 )
-for inventory_case in failed partial filter manifest marketplace incomplete noscope unknown interrupted other lookup missing empty installed long; do
+for inventory_case in failed partial filter manifest marketplace incomplete noscope unknown interrupted other lookup \
+  missing empty installed long plugin_heading plugin_unknown market_malformed market_heading market_unknown \
+  crlf_plugins crlf_market cli_empty cli_installed; do
   assert "setup preserves plugin choices ($inventory_case)" 'setup_plugin_case "$inventory_case"'
 done
 

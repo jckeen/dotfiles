@@ -212,22 +212,69 @@ check_cli_stack() {
 # listing so setup never reinstalls a plugin based on a partial inventory.
 user_scoped_plugins() {
   awk '
+    { sub(/\r$/, "") }
+    /^[[:space:]]*$/ { next }
+    /^(Installed plugins:|Built-in plugins:)$/ {
+      if (empty || name != "" || pending_section) exit 1
+      section = $0
+      pending_section = 1
+      record = 0
+      next
+    }
+    /^No plugins installed[.]?$/ {
+      if (empty || section != "" || record) exit 1
+      empty = 1
+      next
+    }
     /^[[:space:]]*❯/ {
-      if (name != "" || $1 != "❯" || $2 !~ /^[^@]+@[^@]+$/) exit 1
+      if (empty || name != "" || $1 != "❯" || NF != 2 || $2 !~ /^[^@]+@[^@]+$/) exit 1
       name = $2
+      if (section == "Built-in plugins:" && name !~ /@builtin$/) exit 1
+      pending_section = 0
+      record = 1
       next
     }
     /^[[:space:]]*Scope:/ {
-      if (name == "" || $0 !~ /^[[:space:]]*Scope:[[:space:]]*(user|project|local)[[:space:]]*$/) exit 1
+      if (section == "Built-in plugins:" || name == "" ||
+          $0 !~ /^[[:space:]]*Scope:[[:space:]]*(user|project|local)[[:space:]]*$/) exit 1
       if ($0 ~ /user[[:space:]]*$/) print name
       name = ""
+      next
     }
-    END { if (name != "") exit 1 }
+    /^[[:space:]]+(Version|Status):[[:space:]]+[^[:space:]]/ {
+      if (!record) exit 1
+      if (section == "Built-in plugins:" && $1 == "Status:") name = ""
+      next
+    }
+    { exit 1 }
+    END { if (name != "" || pending_section) exit 1 }
   '
 }
 
 listed_marketplaces() {
-  awk '$1 == "❯" { if (NF < 2) exit 1; print $2 }'
+  awk '
+    { sub(/\r$/, "") }
+    /^[[:space:]]*$/ { next }
+    /^Configured marketplaces:$/ {
+      if (heading || empty || records) exit 1
+      heading = 1
+      next
+    }
+    /^No marketplaces configured[.]?$/ {
+      if (heading || empty || records) exit 1
+      empty = 1
+      next
+    }
+    /^[[:space:]]*❯/ {
+      if (empty || $1 != "❯" || NF != 2) exit 1
+      records++
+      print $2
+      next
+    }
+    /^[[:space:]]+Source:[[:space:]]+[^[:space:]]/ { if (!records) exit 1; next }
+    { exit 1 }
+    END { if (heading && !records) exit 1 }
+  '
 }
 
 # Exact line membership without a short-reading pipe or a temporary file.
