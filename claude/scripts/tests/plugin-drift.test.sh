@@ -1413,7 +1413,7 @@ setup_plugin_case() (
           market_bad) printf '[{"name":"bad\\u0000name"}]' ;;
           market_unknown) printf 'Configured marketplaces:\n' ;;
           market_blank) return 0 ;;
-          missing|during_marketplace|manifest_rewrite|refresh_market_failed) printf '[]' ;;
+          bad_id_*|missing|during_marketplace|manifest_rewrite|refresh_market_failed) printf '[]' ;;
           nocasematch) printf '[{"name":"TEST"}]' ;;
           crlf_market) printf '[\r\n {"name":"test","source":"directory"}\r\n]\r\n' ;;
           long)
@@ -1500,6 +1500,18 @@ setup_plugin_case() (
     shopt -s nocasematch
   elif [[ "$scenario" == duplicate ]]; then
     printf '%s\n' 'fresh@test' >> "$manifest" || return 1
+  elif [[ "$scenario" == bad_id_* ]]; then
+    case "$scenario" in
+      bad_id_bare) printf 'codex' ;;
+      bad_id_line) printf 'codex\n' ;;
+      bad_id_market) printf 'codex@\n' ;;
+      bad_id_name) printf '@example\n' ;;
+      bad_id_double) printf 'name@two@example\n' ;;
+      bad_id_space) printf 'name with spaces@example\n' ;;
+      bad_id_option) printf '%s\n' '--flag@example' ;;
+    esac >> "$manifest" || return 1
+  elif [[ "$scenario" == no_newline ]]; then
+    printf 'global@test\r\n# [per-project]\r\nproject@test\r\nfresh@test # scoped' > "$manifest" || return 1
   elif [[ "$scenario" == manifest_nul ]]; then
     printf 'another\000@test\n' >> "$manifest" || return 1
   elif [[ "$scenario" == long ]]; then
@@ -1531,7 +1543,7 @@ setup_plugin_case() (
       [[ "$operations" == '|plugin install project@test|plugin disable --scope user project@test' &&
          "$global:$project:$fresh" == false:false:absent ]] &&
         grep -Fq 'Skipping remaining plugin changes' "$FAKE_BIN/phase-output" ;;
-    installed|long|crlf_market|crlf_plugins|cli_installed|synced|duplicate)
+    installed|long|no_newline|crlf_market|crlf_plugins|cli_installed|synced|duplicate)
       [[ "$operations" == "$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
     *)
       [[ -z "$operations" && "$global:$project:$fresh" == false:false:absent ]] &&
@@ -1542,7 +1554,8 @@ for inventory_case in failed partial filter manifest marketplace incomplete nosc
   missing empty installed long plugin_heading plugin_unknown plugin_multiple plugin_control plugin_blank \
   market_missing market_bad market_unknown market_blank missing_marker nocasematch crlf_plugins crlf_market \
   cli_empty cli_installed synced during_marketplace manifest_rewrite during_install refresh_market_failed \
-  refresh_install_failed duplicate manifest_nul removed_during_install drain_stdin; do
+  refresh_install_failed duplicate manifest_nul removed_during_install drain_stdin no_newline \
+  bad_id_bare bad_id_line bad_id_name bad_id_market bad_id_double bad_id_space bad_id_option; do
   assert "setup preserves plugin choices ($inventory_case)" 'setup_plugin_case "$inventory_case"'
 done
 

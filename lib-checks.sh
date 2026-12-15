@@ -288,7 +288,17 @@ configure_claude_plugins() {
     return 0
   fi
   manifest_text="${manifest_text%"$complete"}"
-  if ! PLUGIN_IDS="$(awk '{ sub(/#.*/, ""); gsub(/[[:space:]]/, ""); if ($0 != "" && !seen[$0]++) print }' \
+  # A bare name can resolve to a plugin outside the selected services.
+  # Validate the entire snapshot before registering any marketplace.
+  if ! PLUGIN_IDS="$(LC_ALL=C awk '
+       {
+         sub(/#.*/, "")
+         sub(/^[[:space:]]+/, "")
+         sub(/[[:space:]]+$/, "")
+         if ($0 == "") next
+         if ($0 !~ /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/) exit 1
+         if (!seen[$0]++) print
+       }' \
        <<< "$manifest_text" && printf '%s' "$complete")" ||
      [[ "$PLUGIN_IDS" != *"$complete" ]] ||
      ! PER_PROJECT_PLUGINS="$(manifest_per_project_plugins <<< "$manifest_text" && printf '%s' "$complete")" ||
