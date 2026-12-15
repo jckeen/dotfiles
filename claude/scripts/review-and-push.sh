@@ -43,10 +43,11 @@
 #   review-and-push.sh /path/to/repo              # interactive (prompts before push)
 #   review-and-push.sh /path/to/repo --auto-push   # push automatically if safe
 #   REVIEW_LANE=codex review-and-push.sh /path/to/repo --claim 'claim' --repro 'check'
-#   Review context flags require the explicit Codex lane and perform review only.
+#   Review context flags require explicit Codex. A passing gate records the
+#   normal review receipt, but this invocation does not publish issues or push.
 #
 # Exit status:
-#   0  pushed, or declined at the confirmation prompt
+#   0  pushed, stopped after a successful requested review, or declined at confirmation
 #   1  refused or failed (dirty tree, tests, gate error, receipt, push); also
 #      an Antigravity exit 3 that REVIEW_LANE_FALLBACK=block or an unavailable
 #      Codex lane refuses to fall back from
@@ -124,9 +125,12 @@ if [[ "$REPO_COUNT" -ne 1 ]]; then
   echo "error: specify exactly one repository path" >&2
   exit 1
 fi
-if [[ "$AUTO_PUSH" == true && ( "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ) ]]; then
-  echo "error: --claim and --repro are review-only; do not combine with --auto-push" >&2
-  exit 1
+if [[ "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
+  if [[ "$AUTO_PUSH" == true ]]; then
+    echo "error: --claim and --repro stop after review; do not combine with --auto-push" >&2
+    exit 1
+  fi
+  REVIEW_CONTEXT_ARGS=(--no-issues "${REVIEW_CONTEXT_ARGS[@]}")
 fi
 parse_args "${FILTERED_ARGS[@]}"
 
@@ -649,7 +653,7 @@ fi
 [[ "$REVIEW_GATE_RC" -eq 0 ]] || exit "$REVIEW_GATE_RC"
 check_review_target
 if [[ "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
-  echo "Requested Codex review passed. Review-only invocation; nothing pushed."
+  echo "Requested Codex review passed and recorded its receipt; nothing pushed."
   exit 0
 fi
 

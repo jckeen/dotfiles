@@ -321,14 +321,15 @@ exit "${SCAN_RC:-0}"
                 result = self.run_wrapper(auto=False, options=options)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertEqual(
-                    capture.read_text().split("\0")[:-1], ["--require", "--committed", *options]
+                    capture.read_text().split("\0")[:-1],
+                    ["--require", "--committed", "--no-issues", *options],
                 )
         self.assertNotIn("push", self.events())
 
     def test_requested_review_does_not_push_even_with_confirmation_input(self):
         result = self.run_wrapper(auto=False, stdin="Y\n", options=["--claim", "check"])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Review-only invocation; nothing pushed", result.stdout)
+        self.assertIn("recorded its receipt; nothing pushed", result.stdout)
         self.assertNotIn("push", self.events())
         rejected = self.run_wrapper(options=["--claim", "check"])
         self.assertEqual(rejected.returncode, 1)
@@ -336,16 +337,18 @@ exit "${SCAN_RC:-0}"
         self.assertNotIn("push", self.events())
 
     def test_wrapper_rejects_ambiguous_review_context(self):
-        for options in (
-            ["--claim"],
-            ["--claim", "--repro=command"],
-            ["--repro", "--auto-push"],
-            ["--claim", " "],
-            ["--claim", "first", "--claim", "second"],
-            ["--claim", "first", str(self.root)],
+        for options, diagnostic in (
+            (["--claim"], "--claim requires a value"),
+            (["--claim", "--repro=command"], "--claim requires a value"),
+            (["--repro", "--auto-push"], "--repro requires a value"),
+            (["--claim", " "], "--claim requires a value"),
+            (["--claim", "first", "--claim", "second"], "--claim may only be supplied once"),
+            (["--claim", "first", str(self.root)], "specify exactly one repository path"),
         ):
             with self.subTest(options=options):
-                self.assertEqual(self.run_wrapper(options=options).returncode, 1)
+                result = self.run_wrapper(auto=False, options=options)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(diagnostic, result.stderr)
         self.env["REVIEW_LANE"] = "auto"
         self.assertIn(
             "requires explicit REVIEW_LANE=codex",
