@@ -48,7 +48,9 @@ set_violation_count() {
     exit 1
   fi
 }
-if ! builtin unset -v violations; then
+# unset -v would clear the referent but keep a nameref attached. Older
+# shells without namerefs also lack the -R test.
+if builtin test -R violations 2>/dev/null || ! builtin unset -v violations; then
   echo "✖ doc-truth: cannot initialize violation counter" >&2
   exit 1
 fi

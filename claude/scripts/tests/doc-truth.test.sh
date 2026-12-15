@@ -148,6 +148,13 @@ for counter_case in clean broken multiple; do
   BASH_ENV="$R/startup" check "readonly counter fails closed ($counter_case)" 1 "cannot initialize violation counter"
 done
 
+if "${CHECKER_BASH:-bash}" -c 'declare -n ref=counter' 2>/dev/null; then
+  new_repo
+  w .doc-contract 'BORKED none'
+  w startup 'declare -n violations=md_count'
+  BASH_ENV="$R/startup" check "counter cannot alias a later checker variable" 1 "cannot initialize violation counter"
+fi
+
 new_repo
 w .doc-contract 'LIVING README.md'
 w README.md '[broken](missing.md)'
