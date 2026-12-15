@@ -32,10 +32,15 @@ def required_tool(name):
     executable = shutil.which(name)
     if not executable:
         raise RuntimeError(f"required fixture utility missing: {name}")
-    return str(Path(executable).resolve(strict=True))
+    # Multicall utilities select their command from the invocation basename.
+    return str(Path(executable).absolute())
 
 
 def make_probe(parent, bash):
+    bin_dir = parent / "bin"
+    if os.pathsep in str(bin_dir):
+        raise RuntimeError(f"cannot isolate fixture PATH with separator in {str(bin_dir)!r}")
+
     scripts = parent / "checkout" / "claude" / "scripts"
     suite = scripts / "tests" / f"{SUITE}.test.sh"
     suite.parent.mkdir(parents=True)
@@ -45,7 +50,6 @@ def make_probe(parent, bash):
     for name in ("run-tests.sh", "checker-lib.sh"):
         shutil.copyfile(SOURCE.parent / name, scripts / name)
 
-    bin_dir = parent / "bin"
     bin_dir.mkdir()
     for name in (
         "basename",
