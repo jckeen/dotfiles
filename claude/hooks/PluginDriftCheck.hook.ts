@@ -114,7 +114,7 @@ import {
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { homedir } from 'os';
-import { basename, dirname, join } from 'path';
+import { basename, dirname, join, relative } from 'path';
 import { fileURLToPath } from 'url';
 
 const HOME = homedir();
@@ -457,6 +457,11 @@ interface Scanned {
   project?: string;
 }
 
+interface UnnamedCacheVersion {
+  dir: string;
+  blankName: string;
+}
+
 function unverifiable(id: string, origin: Origin, project?: string): Scanned {
   return { id, dir: '', origin, unverifiable: true, project };
 }
@@ -585,13 +590,21 @@ const STATE_ENV = ['DOTFILES_DIR'];
 // (<plugin>@<marketplace>, <name>@synced, <name>@skills-dir). Every cached
 // version is scanned, not only the recorded installPath: a session started
 // before an update still runs the old one.
-function pluginDirs(): Scanned[] {
-  const found: Scanned[] = [];
+function pluginDirs(): (Scanned | UnnamedCacheVersion)[] {
+  const found: (Scanned | UnnamedCacheVersion)[] = [];
   const origin = 'installed';
-  for (const market of subdirs(join(PLUGINS_ROOT, 'cache')))
-    for (const plugin of subdirs(market))
+  for (const market of subdirs(join(PLUGINS_ROOT, 'cache'))) {
+    const marketName = basename(market);
+    for (const plugin of subdirs(market)) {
+      const pluginName = basename(plugin);
+      const blankName = [
+        !pluginName.trim() && 'plugin',
+        !marketName.trim() && 'marketplace',
+      ].filter(Boolean).join(' and ');
       for (const dir of subdirs(plugin))
-        found.push({ id: `${basename(plugin)}@${basename(market)}`, dir, origin });
+        found.push(blankName ? { dir, blankName } : { id: `${pluginName}@${marketName}`, dir, origin });
+    }
+  }
   for (const bucket of subdirs(join(PLUGINS_ROOT, 'synced')))
     for (const dir of subdirs(bucket)) {
       const scanned = scanPlugin(origin, dir, undefined, '@synced');
@@ -651,10 +664,35 @@ function reportKey(tag: 'M' | 'U', label: string, project?: string): string {
   return project === undefined ? `${tag} ${label}` : `${tag.toLowerCase()} ${enc(project)} ${label}`;
 }
 
+function hookEvidence(dir: string): 'modules' | 'unverifiable' | 'none' {
+  try {
+    const hooks = readJsonFile(join(dir, 'hooks', 'hooks.json'));
+    if (hooks.state === 'bad') return 'unverifiable';
+    if (hooks.state === 'ok' && isRecord(hooks.value) && 'modules' in hooks.value)
+      return 'modules';
+    return 'none';
+  } catch {
+    return 'unverifiable';
+  }
+}
+
 function findMods(allowed: string[]): ModFindings {
   const mods = new Map<string, string>();
   const unknown = new Map<string, string>();
-  for (const { id, dir, origin, unverifiable: noManifest, project } of pluginDirs()) {
+  for (const entry of pluginDirs()) {
+    if ('blankName' in entry) {
+      const path = relative(PLUGINS_ROOT, entry.dir);
+      const evidence = hookEvidence(entry.dir);
+      const name = entry.blankName.includes(' and ') ? 'names' : 'name';
+      let label = `blank cached ${entry.blankName} ${name}`;
+      if (evidence === 'modules') label += ', hooks.json declares modules';
+      if (evidence === 'unverifiable') label += ', hooks.json could not be verified';
+      // Match rescans by the actual path and hook evidence rather than the
+      // lossy display text. There is no plugin ID to allowlist here.
+      unknown.set(reportKey('U', `cache-identity ${enc(path)} ${evidence}`), `${shown(path)} (${label})`);
+      continue;
+    }
+    const { id, dir, origin, unverifiable: noManifest, project } = entry;
     const key = allowKey(id);
     if (origin !== 'project' && allowed.includes(key)) continue;
     const label =
@@ -670,19 +708,10 @@ function findMods(allowed: string[]): ModFindings {
       unknown.set(reportKey('U', label, project), label);
       continue;
     }
-    try {
-      const hooks = readJsonFile(join(dir, 'hooks', 'hooks.json'));
-      if (hooks.state === 'ok') {
-        const value = hooks.value;
-        if (typeof value === 'object' && value !== null && 'modules' in value)
-          mods.set(reportKey('M', label, project), label);
-      } else if (hooks.state === 'bad') {
-        // No hooks.json is no mod; one that cannot be read is reported.
-        unknown.set(reportKey('U', label, project), label);
-      }
-    } catch {
+    const evidence = hookEvidence(dir);
+    if (evidence === 'modules') mods.set(reportKey('M', label, project), label);
+    if (evidence === 'unverifiable')
       unknown.set(reportKey('U', label, project), label);
-    }
   }
   return { mods, unknown };
 }
@@ -698,10 +727,9 @@ function modsWarning({ mods, unknown }: ModFindings, rescan = false): string {
   if (unknown.size > 0) {
     const list = [...unknown.values()].map((p) => `  • ${p}`).join('\n');
     warning +=
-      `⚠️  Plugin mods (unverifiable): ${unknown.size} plugin(s) have a ` +
-      `hooks.json, plugin.json, marketplace.json or catalog entry this hook ` +
-      `cannot read or parse (malformed, not a regular file, or over 1 MiB), so ` +
-      `whether they ship a mod is unknown — review each manually:\n${list}\n\n`;
+      `⚠️  Plugin mods (unverifiable): ${unknown.size} plugin(s) have a cache identity, ` +
+      `hooks.json, plugin.json, marketplace.json or catalog entry this hook cannot verify. ` +
+      `These entries need manual review.\n${list}\n\n`;
   }
   if (mods.size === 0) return warning;
   // Labels were already passed through shown().
