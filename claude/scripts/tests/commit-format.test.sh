@@ -19,15 +19,22 @@ resolve_script_path() {
 SCRIPT_DIR="$(resolve_script_path "${BASH_SOURCE[0]}")"
 REAL_CHECKER="$SCRIPT_DIR/../check-commit-format.sh"
 
+# Do not carry a caller's Git directory or config into disposable repositories.
+git_env_vars="$(git rev-parse --local-env-vars)" || exit 1
+while IFS= read -r git_env_var; do
+  unset "$git_env_var" || exit 1
+done <<< "$git_env_vars"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+
 pass=0
 failed=0
 R=""
 
 new_repo() {
-  R="$(mktemp -d)"
-  git -C "$R" init -q
-  git -C "$R" config user.email t@t.test
-  git -C "$R" config user.name test
+  R="$(mktemp -d)" && [ -n "$R" ] || exit 1
+  git -C "$R" init -q --template= || exit 1
+  git -C "$R" config user.email t@t.test || exit 1
+  git -C "$R" config user.name test || exit 1
 }
 
 # commit <subject> — empty commit with the given subject verbatim.
@@ -56,6 +63,72 @@ check() {
   fi
   rm -rf "$R"
 }
+
+new_topic_repo() {
+  new_repo
+  git -C "$R" symbolic-ref HEAD refs/heads/topic || exit 1
+}
+
+# Check the installed Git rather than claiming an automatic range on a
+# version that cannot distinguish an absent ref from other lookup errors.
+new_topic_repo
+probe_status=0
+git -C "$R" show-ref --exists HEAD >/dev/null 2>&1 || probe_status=$?
+if [ "$probe_status" -eq 129 ]; then
+  check "older Git requests an explicit range" 1 "pass an explicit range" --
+else
+  check "unborn HEAD has no commit to lint" 1 "cannot resolve HEAD to an object ID" --
+
+  new_topic_repo
+  commit "chore: root" || exit 1
+  check "missing default lints one conventional root commit" 0 "OK — 1 commit(s)" --
+
+  new_topic_repo
+  commit "unformatted root subject" || exit 1
+  check "missing default rejects a malformed root subject" 1 "unformatted root subject" --
+
+  new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" branch main || exit 1
+  commit "feat: first" || exit 1
+  commit "fix: second" || exit 1
+  git -C "$R" update-ref refs/heads/refs/remotes/origin/main HEAD || exit 1
+  check "missing remote default falls back to the exact local branch" 0 "OK — 2 commit(s)" --
+
+  new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" update-ref refs/tags/refs/heads/main HEAD || exit 1
+  commit "feat: first" || exit 1
+  commit "fix: second" || exit 1
+  check "a tag cannot stand in for an absent local branch" 0 "OK — 1 commit(s)" --
+
+  new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" update-ref refs/remotes/origin/trunk HEAD || exit 1
+  git -C "$R" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk || exit 1
+  commit "feat: first" || exit 1
+  git -C "$R" branch trunk || exit 1
+  commit "fix: second" || exit 1
+  check "remote selector takes precedence over the corresponding local branch" 0 "OK — 2 commit(s)" --
+
+  new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" branch main || exit 1
+  check "a real default already at HEAD produces an empty range" 0 "nothing to lint" --
+
+  new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" update-ref refs/remotes/origin/HEAD HEAD || exit 1
+  check "an existing direct origin HEAD is invalid" 1 "must be a symbolic ref" --
+
+  # This fault requires a loose ref file.
+  GIT_DEFAULT_REF_FORMAT=files new_topic_repo
+  commit "chore: base" || exit 1
+  git -C "$R" branch main || exit 1
+  mkdir -p "$R/.git/refs/remotes/origin" || exit 1
+  printf 'invalid ref record\n' > "$R/.git/refs/remotes/origin/main" || exit 1
+  check "an unreadable remote branch prevents local fallback" 1 "cannot inspect refs/remotes/origin/main" --
+fi
 
 # --- Case 1: all-conventional range passes ----------------------------------
 new_repo
