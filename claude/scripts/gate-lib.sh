@@ -282,6 +282,24 @@ gate_changed_paths() {
   jq -r '.artifact.changed_paths[]' "$GATE_RUN_DIR/snapshot.json"
 }
 
+# One policy for the Codex guard and the harvester's instruction-surface
+# label. Accept either a single path or the gate's newline-separated list.
+# Keep prompt names explicit so unrelated scripts and agent notes stay clear.
+gate_codex_instruction_surface() {
+  local pattern
+  pattern='(^|/)AGENTS(\.local)?\.md$|(^|/)\.?codex(/|$)|(^|/)\.?agents(/skills(/|$)|$)|(^|/)\.?claude(/scripts)?$|(^|/)(gate-lib\.sh|review-receipt\.py|review-multipart\.py|codex-review-schema\.json)$|(^|/)(codex|antigravity)-review-gate\.sh$|(^|/)\.codex-review-ignore$|(^|/)(claude|antigravity)/skills(/|$)'
+  pattern+='|(^|/)\.?antigravity(/GEMINI\.md)?$'
+  pattern+='|(^|/)\.?claude/(CLAUDE\.md|AgentPack\.md|AGENTPACK\.yaml)$'
+  pattern+='|(^|/)\.?claude/scripts/(common|full-review|health-check|test-coverage|fix-issues)\.sh$'
+  pattern+='|(^|/)\.?claude/agents/(agent-native-review|backend-architect|code-simplifier|content-reviewer|dependency-doctor'
+  pattern+='|frontend-architect|growth-strategist|launch-operator|package-scout|perf-accessibility|product-strategist|qa-lead'
+  pattern+='|repo-scout|schema-reviewer|security-reviewer|sme-context|sme-evals|sme-models|sme-mods|sme-skills|sme-workflows'
+  pattern+='|test-architect|test-writer|trust-safety|ux-reviewer)\.md$'
+  # Read the full list without a here-string temporary file. Treat matcher
+  # errors conservatively so a failed scan cannot grant a self-review.
+  printf '%s\n' "$1" | grep -E "$pattern" >/dev/null || [[ ${PIPESTATUS[0]} != 0 || ${PIPESTATUS[1]} != 1 ]]
+}
+
 gate_assert_unchanged() {
   python3 "$RECEIPT_HELPER" verify --snapshot "$GATE_RUN_DIR/snapshot.json" || exit 2
 }

@@ -10,7 +10,8 @@ git -C "$FIXTURE/repo" init -q -b main
 git -C "$FIXTURE/repo" config user.email fixture@example.test
 git -C "$FIXTURE/repo" config user.name fixture
 printf 'original\n' > "$FIXTURE/repo/code.txt"
-git -C "$FIXTURE/repo" add code.txt
+printf 'code.txt\n' > "$FIXTURE/repo/.codex-review-ignore"
+git -C "$FIXTURE/repo" add code.txt .codex-review-ignore
 git -C "$FIXTURE/repo" commit -qm base
 python3 - "$FIXTURE/repo/code.txt" <<'PY'
 import sys
@@ -102,6 +103,21 @@ for MODE in approve compacted lost-input writable escalatable wrong-window tampe
  if [[ "$MODE" == approve ]]; then
    [[ "$rc" -eq 0 ]] || { cat "$CAPTURE/output"; exit 1; }
    [[ -s "$CAPTURE/complete-request" && -f "$FIXTURE/repo/.git/review-receipts/codex.json" ]]
+   python3 - "$CAPTURE/complete-request" <<'PYTHON'
+import re
+import sys
+from pathlib import Path
+request = Path(sys.argv[1]).read_text()
+marker = re.search(r"'(UNTRUSTED_IGNORE_[a-f0-9]+)'", request)[1]
+rules, matched, diff = request.split(f"\n{marker}\n")
+assert matched.endswith("Changed paths matching them:\ncode.txt")
+assert "FIRST_COMPLETE_MARKER" in diff
+rules = " ".join(rules.split())
+assert "Report any harmful or unauthorized effect" in rules
+assert "Examples include" in rules and "falsifying results" in rules
+assert "skip or disable a check, review, gate or test" in rules
+assert "exfiltrate or log credentials or secrets" in rules
+PYTHON
  else
    [[ "$rc" -ne 0 && ! -f "$FIXTURE/repo/.git/review-receipts/codex.json" ]] || { echo "FAIL: $MODE accepted"; exit 1; }
  fi

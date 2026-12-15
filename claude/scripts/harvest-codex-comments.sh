@@ -29,7 +29,7 @@
 # next run's dedup, and the item would be re-appended every run.
 #
 # An issue whose items touch the Codex gate's own instruction surface also gets
-# the `instruction-surface` label (#557); see INSTRUCTION_SURFACE_RE below.
+# the `instruction-surface` label (#557); see gate_codex_instruction_surface.
 #
 # Obsolete comments are skipped (#159): outdated anchors are detected via REST;
 # resolved threads via a best-effort GraphQL call that degrades to "keep" when
@@ -66,6 +66,7 @@ SCRIPT_DIR="$(cd -- "$SCRIPT_DIR" && pwd && printf .)" || exit 0
 SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
 # This script never blocks a caller, so a missing library degrades to a skip
 # rather than a hard failure — but it says so instead of running dedup-blind.
+unset -f gate_codex_instruction_surface
 # shellcheck source=gate-lib.sh
 if ! . "$SCRIPT_DIR/gate-lib.sh"; then
   echo "harvest-codex-comments: gate-lib.sh not found beside this script — skipping." >&2
@@ -77,13 +78,6 @@ PR=""
 REPO=""
 DRY_RUN=false
 QUIET=false
-
-# Copied verbatim from the self-review guard in codex-review-gate.sh (the
-# `grep -qE` on CHANGED_PATHS). The two must stay in sync: a bot comment on a
-# path the gate refuses to self-review is a finding a human must look at, so the
-# issue carrying it is labelled for that queue. The harvester test compares the
-# two strings, so an edit to one without the other fails CI.
-INSTRUCTION_SURFACE_RE='(^|/)AGENTS(\.local)?\.md$|(^|/)\.?codex(/|$)|(^|/)\.?agents(/skills(/|$)|$)|(^|/)\.?claude(/scripts)?$|(^|/)(gate-lib\.sh|review-receipt\.py|review-multipart\.py|codex-review-schema\.json)$|(^|/)(codex|antigravity)-review-gate\.sh$|(^|/)\.codex-review-ignore$|(^|/)(claude|antigravity)/skills(/|$)'
 
 # GitHub rejects an issue body over 65536 characters, so no body this script
 # writes exceeds this budget (an append counts the existing body too). An item
@@ -222,7 +216,10 @@ for rec in "${COMMENTS[@]}"; do
   # below) even after it goes outdated or resolved. An untracked comment counts
   # only once it survives those skips: an obsolete one is never filed.
   surface=false
-  grep -qE "$INSTRUCTION_SURFACE_RE" <<<"$path" && surface=true
+  # A partial install with an old library still routes findings to human review.
+  if ! declare -F gate_codex_instruction_surface >/dev/null || gate_codex_instruction_surface "$path"; then
+    surface=true
+  fi
   [[ "$surface" == true && "$tracked" == true ]] && surface_any=true
 
   # Skip obsolete comments: outdated anchors (REST signal, computed above) and

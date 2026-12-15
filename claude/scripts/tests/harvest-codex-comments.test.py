@@ -16,7 +16,6 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 SCRIPT = SCRIPTS / "harvest-codex-comments.sh"
-GATE = SCRIPTS / "codex-review-gate.sh"
 BOT = "chatgpt-codex-connector[bot]"
 LABEL_ERROR = {"resource": "Issue", "field": "labels", "code": "invalid"}
 TITLE_ERROR = {"resource": "Issue", "field": "title", "code": "missing_field"}
@@ -469,6 +468,15 @@ class HarvestTests(unittest.TestCase):
             ("agents/skills/x/SKILL.md", True),
             ("claude/skills/x/SKILL.md", True),
             ("antigravity/skills/y/SKILL.md", True),
+            ("claude/agents", True),
+            ("nested/claude/agents/repo-scout.md", True),
+            ("claude/AgentPack.md", True),
+            ("claude/CLAUDE.md", True),
+            ("antigravity", True),
+            ("antigravity/GEMINI.md", True),
+            ("claude/scripts/common.sh", True),
+            ("claude/agents/notes/repo-scout.md", False),
+            ("claude/scripts/common.sh.bak", False),
             ("claude/skillset/notes.md", False),
             ("claude/scripts/foo.sh", False),
         ]
@@ -579,13 +587,6 @@ class HarvestTests(unittest.TestCase):
             got, [(55, ["codex-finding", "instruction-surface"]), (56, ["instruction-surface"])]
         )
         self.assertEqual([c for c in calls if c["kind"] != "label"], [])
-
-    def test_instruction_surface_regex_matches_gate(self):
-        gate = re.search(r"grep -qE '([^']+)' <<<\"\$CHANGED_PATHS\"", GATE.read_text())
-        mine = re.search(r"^INSTRUCTION_SURFACE_RE='([^']+)'$", SCRIPT.read_text(), re.M)
-        self.assertIsNotNone(gate, "self-review guard regex not found in the gate")
-        self.assertIsNotNone(mine, "INSTRUCTION_SURFACE_RE not found in the harvester")
-        self.assertEqual(mine.group(1), gate.group(1))
 
 
 HOOK = SCRIPTS.parent / "hooks" / "PreMergeCodexHarvest.hook.sh"

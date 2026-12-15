@@ -333,6 +333,17 @@ def source_instruction(path):
         any(pair in layouts for pair in zip(parts, parts[1:]))
         or parts[-1] in ("agents", "claude")
         or parts[-2:] == ("claude", "scripts")
+        or (
+            parts[-3:-1] == ("claude", "scripts")
+            and parts[-1]
+            in (
+                "common.sh",
+                "full-review.sh",
+                "health-check.sh",
+                "test-coverage.sh",
+                "fix-issues.sh",
+            )
+        )
         or parts[-2:]
         in (
             ("claude", "AgentPack.md"),

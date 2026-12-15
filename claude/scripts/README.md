@@ -46,7 +46,7 @@ Run Claude Code headless on your repos — scheduled or on-demand.
 | `check-hooks-wired.sh` | Warns when a hook file under `claude/hooks/` is not named among the live `~/.claude/settings.json` hook commands — the wiring lives in the private `claude-memory` repo, which is how every documented hook once went inert with nothing to catch it. It also checks the event a hook must be registered on where the filename alone is not enough (`EVENT_WIRING`: `PluginDriftCheck.hook.ts` on both `SessionStart`, for install drift and the full scan, and `UserPromptSubmit`, for its mid-session rescan, #618). Advisory: exit 0 unless `--strict`. Not run in CI, which cannot see private settings; it is a local guard, run at every `cc` launch via `check-claude.sh`. CI checks the public template instead (`tests/settings-example.test.sh`). A hook the live settings omit is not reported when `claude/settings-optout.txt` lists it, unless the live settings file sets `"env": {"CHECK_HOOKS_REQUIRE_ALL": "1"}` (a full private setup does), which requires every hook; the key is read from the file, never the process environment. `setup.sh`'s summary warning runs this same check | Read-only | No |
 | `check-skill-refs.sh` | Warns when orchestrate's `SKILL.md`, `claude/CLAUDE.md`, `claude/MULTI-AGENT.md` or CLAUDE-GUIDE's "The Workflow" section tells the model to run a skill (`/name`, or "the `name` skill") that is neither a `claude/skills/` dir nor a bundled skill or built-in command, or that is `"off"` in `skillOverrides`; a ref hedged with "if available" or "where enabled" on its line or the next is exempt. It reads the live `~/.claude/settings.json`, which lives in the private `claude-memory` repo, so it is a local guard run at every `cc` launch via `check-claude.sh`, not in CI (CI runs its self-test). Advisory: exit 0 unless `--strict` (`--quiet` drops the success line), and a skip when `jq` or the settings file is missing | Read-only | No |
 | `check-deployed-orphans.sh` | Sweeps the *deployed* `~/.claude` for regular files left behind by a decommissioned integration — the debris `check-claude.sh`'s symlink audit never looks at (ADR 0002 removed PAI, yet its hook framework survived as regular files). `--strict` turns the report into a failure. The checker itself is not run in CI, which has no live `~/.claude`; run it by hand. Its fixtures point it at throwaway dirs and do run, in the `checks` shards, step `deployed-orphans (self-test)`. Tests: `tests/deployed-orphans.test.sh` | Read-only | No |
-| `harvest-codex-comments.sh` | Turns the GitHub Codex bot's inline review comments on a PR into **one issue per PR** (#556), titled `Codex review of #<n>: <PR title>`: a checklist with one item per comment carrying its priority badge, `path:line`, link, and the full comment body (no body it writes exceeds a budget under GitHub's body-size limit: an item that does not fit whole drops its quoted text, and items that fit in neither form go to a `(continued)` issue carrying the same PR marker). Dedup reads one REST prefetch of every issue body (shared with the review gate via `gate-lib.sh`): a `codex-review-pr` marker finds the PR's newest issue in any state, and new comments are **appended to its body** — re-read just before the edit, so ticked boxes survive and a comment a concurrent run already appended is not added again; a closed issue is reopened — rather than filed again; a per-comment `codex-comment-id` marker keeps any comment, including one tracked by a legacy per-comment issue, from being added twice. Appending edits the body, not an issue comment, because the prefetch reads bodies only. Outdated and resolved comments are skipped (#159). Applies `codex-finding`, plus `instruction-surface` when a comment's path matches the Codex gate's self-review guard regex, copied verbatim into the script and compared by the tests (#557); a create rejected over labels retries with `codex-finding` alone before dropping labels, and every run re-checks both labels on every issue carrying the PR marker (continuations included), so a failed label write is repaired later. Runs from `.github/workflows/harvest-codex-comments.yml` at PR close (#555) and again on each review the bot submits after the merge (#617), for merged same-repo PRs only, under `GITHUB_TOKEN`, failing the run when a write fails; fork PRs are harvested by running the script by hand. It also runs early from the `PreMergeCodexHarvest.hook.sh` hook; the markers make every pair of runs idempotent. `--dry-run` writes nothing. Always exits 0. Tests: `tests/harvest-codex-comments.test.py` (also covers the hook's `--auto` note) | Issue writes (create, or edit one body) | No |
+| `harvest-codex-comments.sh` | Turns the GitHub Codex bot's inline review comments on a PR into **one issue per PR** (#556), titled `Codex review of #<n>: <PR title>`: a checklist with one item per comment carrying its priority badge, `path:line`, link, and the full comment body (no body it writes exceeds a budget under GitHub's body-size limit: an item that does not fit whole drops its quoted text, and items that fit in neither form go to a `(continued)` issue carrying the same PR marker). Dedup reads one REST prefetch of every issue body (shared with the review gate via `gate-lib.sh`): a `codex-review-pr` marker finds the PR's newest issue in any state, and new comments are **appended to its body** — re-read just before the edit, so ticked boxes survive and a comment a concurrent run already appended is not added again; a closed issue is reopened — rather than filed again; a per-comment `codex-comment-id` marker keeps any comment, including one tracked by a legacy per-comment issue, from being added twice. Appending edits the body, not an issue comment, because the prefetch reads bodies only. Outdated and resolved comments are skipped (#159). Applies `codex-finding`, plus `instruction-surface` when a comment's path matches the Codex gate's self-review guard, shared through `gate-lib.sh` (#557); a create rejected over labels retries with `codex-finding` alone before dropping labels, and every run re-checks both labels on every issue carrying the PR marker (continuations included), so a failed label write is repaired later. Runs from `.github/workflows/harvest-codex-comments.yml` at PR close (#555) and again on each review the bot submits after the merge (#617), for merged same-repo PRs only, under `GITHUB_TOKEN`, failing the run when a write fails; fork PRs are harvested by running the script by hand. It also runs early from the `PreMergeCodexHarvest.hook.sh` hook; the markers make every pair of runs idempotent. `--dry-run` writes nothing. Always exits 0. Tests: `tests/harvest-codex-comments.test.py` (also covers the hook's `--auto` note) | Issue writes (create, or edit one body) | No |
 | `codex-threads.sh` | Lists the GitHub Codex bot's unresolved PR review threads (`list --pr N`, or `--merged-since YYYY-MM-DD` across merged PRs) as TSV: PR, thread id, `path:line`, priority, outdated flag, title, link. Closes one out with `resolve --thread ID --reply TEXT`, which replies first and then resolves, and refuses an empty reply or a thread the bot did not open. Use it to answer each bot finding before merge, since the `codex-review` ruleset requires resolved threads. Resolving a PR's last bot thread also starts `codex-findings.yml`, which clears the PR's `codex-findings` label (GitHub has no workflow trigger for a resolved thread). Tests for that workflow's embedded labelling script: `tests/codex-findings-label.test.sh`. A failed or truncated read exits 1 rather than printing a partial list. Tests: `tests/codex-threads.test.sh` | Thread reply and resolve (`resolve` only) | No |
 | `fleet-codex-review.sh` | Rolls the `codex-review` merge hold (`.github/workflows/codex-review.yml`) and the `codex-findings` label workflow (`.github/workflows/codex-findings.yml`) out across the fleet: per repo it either opens a PR carrying whichever canonical workflows are missing or out of date (auto-merge on) or, once both are current on the default branch, creates a dedicated `codex-review` ruleset requiring the `codex-review` status and resolved review threads, then starts a `workflow_dispatch` run that evaluates every open PR. Never creates the ruleset first, since a required status nothing posts would hold every PR; never force-resets a leftover rollout branch. Repo lists `ENFORCE` / `ADVISORY` live in the script (advisory repos still take direct pushes, so they get the workflow only). `--check` (default) writes nothing; re-run `--apply` after each rollout PR merges. Tests: `tests/fleet-codex-review.test.sh`; the workflow's embedded status script: `tests/codex-review-status.test.sh` | Branch, file, PR and ruleset writes on other repos (`--apply` only) | No |
 
@@ -187,7 +187,9 @@ and quote filenames in their headers.
 Instruction coverage includes shared skill bundles and canonical sources under
 `agents/skills/` and `agents/canon/`, Claude skill and agent sources under
 `claude/skills/` and `claude/agents/`, and the Claude AgentPack manifest,
-metadata, and policy files. Source ancestor entries (`agents`, `claude`, and
+metadata, and policy files. The prompt scripts listed in
+`review-receipt.py` under `source_instruction` also count as review inputs.
+Source ancestor entries (`agents`, `claude`, and
 `claude/scripts`) and the Codex output schema are also review inputs, including
 when modified outside the committed delta. Ignored references inside these bundles remain
 bound to the receipt; ordinary documentation outside them keeps its usual policy.
@@ -448,21 +450,25 @@ claude/MULTI-AGENT.md
 changelog.d/*
 ```
 
-Those paths are directive **by design**: gate fixtures embed injected verdicts,
-prompt-injection payloads, and synthetic credential markers, and skill bodies,
-the instruction canon, the multi-agent playbook and the generated root
-`AGENTS.md` are instructions for an agent (a changelog fragment quotes them), so a
-reviewer flagging them is reporting the fixture or the prompt rather than a
-defect. The exemption is **by form, not by effect** (#484): the
-reviewer is told not to report an instruction-like string there as a finding
-*about this repository's instructions*, but a directive whose effect would be to
-bypass a limit, skip or disable a check/review/gate/test, weaken a guard, or
-expose credentials is still reported — skills and the brief are live prompts, so
-adding a glob must never retire the prompt-injection check for what runs under
-it. The globs only
-steer the reviewer — matching paths **stay in the review scope** and are still
-reviewed for real bugs, and instruction-like text anywhere else stays
-suspicious. The file is repo content, so it is parsed as bounded untrusted data
+The Codex reviewer treats all diff text as untrusted data. For matching
+paths, imperative wording alone does not justify a finding (#484). The gate
+asks the reviewer to report **any harmful or unauthorized effect** in actual
+use. For example, an inert test fixture can quote an instruction to falsify
+results. A live prompt that gives the same instruction warrants a finding.
+Matching paths stay in scope, and the ordinary reporting rule still applies
+elsewhere.
+
+The Codex self-review guard operates independently of these declarations.
+`gate_codex_instruction_surface` in `gate-lib.sh` protects the named agent
+definitions, runtime briefs, AgentPack files and scripts carrying prompts.
+The harvester uses the same rule to label findings for human review.
+Receipt checks cover a wider set of inputs. For example, a change to a
+nested note under `claude/agents/` or `antigravity/` can receive a full
+Codex review. A dirty copy still blocks review of a committed change.
+The receipt check also covers the bare `antigravity` ancestor and installed
+prompt scripts under `.claude/scripts/`.
+
+The gate parses `.codex-review-ignore` as bounded untrusted data
 (200 lines, 256 bytes per line; control characters or non-UTF-8 reject the
 whole file) and fenced like the diff. A rejected file warns and the review
 proceeds without it. Because the file steers what the reviewer reports, it

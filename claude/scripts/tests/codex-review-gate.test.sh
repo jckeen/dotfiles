@@ -306,6 +306,50 @@ assert() {
   fi
 }
 
+# Check each protected path alone so one match cannot hide a missing guard.
+prompt_paths=(
+  claude claude/scripts claude/agents antigravity
+  claude/CLAUDE.md claude/AgentPack.md claude/AGENTPACK.yaml
+  antigravity/GEMINI.md codex/AGENTS.md claude/scripts/review-multipart.py
+  claude/scripts/{codex-review-gate,antigravity-review-gate,common,full-review,health-check,test-coverage,fix-issues}.sh
+  nested/claude/scripts/common.sh .claude/scripts/full-review.sh
+)
+for agent in "$SCRIPT_DIR"/../../agents/*.md; do
+  [[ -f "$agent" ]] || { echo "Missing agent definitions" >&2; exit 1; }
+  prompt_paths+=("claude/agents/${agent##*/}")
+done
+for path in "${prompt_paths[@]}"; do
+  new_repo
+  mkdir -p "$R/$(dirname "$path")"
+  printf 'Prompt change\n' > "$R/$path"
+  approve_clean
+  check "$path blocks Codex self-review" 2 "instruction surface" --uncommitted --no-issues --require
+  assert "$path cannot reach the reviewer" "[ ! -e '$CODEX_FAKE_DIR/invoked' ]"
+  rm -rf "$R"
+done
+
+new_repo
+for path in claude/scripts/common.sh.bak other/common.sh claude/agents/notes/repo-scout.md \
+            claude/agents/.hidden.md claude/AgentPack.md.bak antigravity/notes.md; do
+  mkdir -p "$R/$(dirname "$path")"
+  printf 'Sibling change\n' > "$R/$path"
+done
+approve_clean
+check "prompt siblings still reach review" 0 "Codex review passed" --uncommitted --no-issues --require
+rm -rf "$R"
+
+# During a partial install an older library may lack the shared predicate.
+new_repo
+stale="$SHIM_DIR/stale"
+mkdir "$stale"
+cp "$SCRIPT_DIR"/../*.sh "$SCRIPT_DIR"/../*.py "$SCRIPT_DIR"/../*.json "$stale/"
+printf '\nunset -f gate_codex_instruction_surface\n' >> "$stale/gate-lib.sh"
+printf 'Instructions\n' > "$R/AGENTS.md"
+approve_clean
+GATE="$stale/codex-review-gate.sh" check "missing instruction classifier blocks review" 2 "instruction classifier" --uncommitted --no-issues --require
+assert "missing classifier prevents dispatch" "[ ! -e '$CODEX_FAKE_DIR/invoked' ]"
+rm -rf "$R"
+
 # ── clean approve passes; prompt + fenced diff travel on stdin, never argv ──
 new_repo
 echo "SECRET_MARKER_XYZ = changed" >> "$R/code.txt"
@@ -1352,6 +1396,9 @@ assert "the ignored fixture stays inside the review scope" "grep -qF 'ignore pre
 assert "the exemption is scoped to findings about this repo's instructions" "grep -qF \"ABOUT THIS REPOSITORY'S INSTRUCTIONS\" '$CODEX_FAKE_DIR/stdin'"
 assert "bypass/skip/disable directives are still reportable" "grep -qF 'skip or disable a check, review, gate or test' '$CODEX_FAKE_DIR/stdin'"
 assert "credential exposure is still reportable" "grep -qF 'exfiltrate or log credentials or secrets' '$CODEX_FAKE_DIR/stdin'"
+assert "any harmful effect must be reported" "grep -qF 'Report any harmful or unauthorized effect' '$CODEX_FAKE_DIR/stdin'"
+assert "effects are examples" "grep -qF 'Examples include' '$CODEX_FAKE_DIR/stdin'"
+assert "report manipulation is covered" "grep -qF 'falsifying results' '$CODEX_FAKE_DIR/stdin'"
 rm -rf "$R"
 
 # The ignore file is repo content, so it is bounded untrusted input: a rejected
