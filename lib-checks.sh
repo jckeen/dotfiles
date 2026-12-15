@@ -259,39 +259,59 @@ manifest_per_project_plugins() {
   '
 }
 
-# setup.sh supplies run, service_selected and register_claude_marketplace.
-configure_claude_plugins() {
-  local PLUGIN_LIST="$1" MARKETPLACES MARKETPLACE_LIST mp
-  local INSTALLED_PLUGINS PER_PROJECT_PLUGINS line plugin per_project
-  # Finish reading both inventories before changing any marketplace or plugin.
-  # A partial listing can omit disabled plugins that installation would enable.
+# read_setup_inventory <kind> <result variable> <plugin subcommand...>
+read_setup_inventory() {
+  local kind="$1" result="$2" inventory complete=$'\n.'
+  shift 2
   # The completion marker distinguishes successful empty output from a
   # command substitution that failed to start or capture its output.
+  if ! inventory="$(set -o pipefail; claude plugin "$@" --json 2>/dev/null |
+       parse_plugin_inventory "$kind" && printf '%s' "$complete")" ||
+     [[ "$inventory" != *"$complete" ]]; then
+    return 1
+  fi
+  printf -v "$result" '%s' "${inventory%"$complete"}"
+}
+
+# setup.sh supplies run, service_selected and register_claude_marketplace.
+configure_claude_plugins() {
+  local manifest_text MARKETPLACES MARKETPLACE_LIST mp
+  local PLUGIN_IDS INSTALLED_PLUGINS PER_PROJECT_PLUGINS plugin per_project
   local complete=$'\n.'
-  if ! INSTALLED_PLUGINS="$(set -o pipefail; claude plugin list --json 2>/dev/null |
-       parse_plugin_inventory plugins && printf '%s' "$complete")" ||
-     [[ "$INSTALLED_PLUGINS" != *"$complete" ]] ||
-     ! PER_PROJECT_PLUGINS="$(manifest_per_project_plugins < "$PLUGIN_LIST" && printf '%s' "$complete")" ||
+  local inventory_stale=false
+  # Snapshot the manifest once. Registration may take long enough for the
+  # checkout to change, so scopes and install IDs must come from the same read.
+  if ! manifest_text="$(jq -jRs 'if explode | any(. == 0) then error("manifest contains a NUL byte") else . end' < "$1" &&
+       printf '%s' "$complete")" ||
+     [[ "$manifest_text" != *"$complete" ]]; then
+    echo "  -> Skipping plugin changes because the manifest could not be read." >&2
+    return 0
+  fi
+  manifest_text="${manifest_text%"$complete"}"
+  if ! PLUGIN_IDS="$(awk '{ sub(/#.*/, ""); gsub(/[[:space:]]/, ""); if ($0 != "" && !seen[$0]++) print }' \
+       <<< "$manifest_text" && printf '%s' "$complete")" ||
+     [[ "$PLUGIN_IDS" != *"$complete" ]] ||
+     ! PER_PROJECT_PLUGINS="$(manifest_per_project_plugins <<< "$manifest_text" && printf '%s' "$complete")" ||
      [[ "$PER_PROJECT_PLUGINS" != *"$complete" ]]; then
     echo "  -> Skipping plugin changes because the plugin list or scopes could not be read." >&2
     return 0
   fi
-  INSTALLED_PLUGINS="${INSTALLED_PLUGINS%"$complete"}"
+  PLUGIN_IDS="${PLUGIN_IDS%"$complete"}"
   PER_PROJECT_PLUGINS="${PER_PROJECT_PLUGINS%"$complete"}"
 
-  # Trim surrounding whitespace before extracting marketplace names.
-  if ! MARKETPLACES="$(set -o pipefail; sed 's/[[:space:]]*$//; s/^[[:space:]]*//' "$PLUGIN_LIST" \
-    | awk -F'@' '/^[^#[:space:]]/ && NF==2 {print $2}' \
-    | sort -u && printf '%s' "$complete")" ||
+  # Finish validating both inventories before attempting any mutations.
+  if ! MARKETPLACES="$(set -o pipefail; awk -F'@' 'NF==2 {print $2}' <<< "$PLUGIN_IDS" |
+       sort -u && printf '%s' "$complete")" ||
      [[ "$MARKETPLACES" != *"$complete" ]] ||
-     ! MARKETPLACE_LIST="$(set -o pipefail; claude plugin marketplace list --json 2>/dev/null |
-       parse_plugin_inventory marketplaces && printf '%s' "$complete")" ||
-     [[ "$MARKETPLACE_LIST" != *"$complete" ]]; then
+     ! read_setup_inventory marketplaces MARKETPLACE_LIST marketplace list; then
     echo "  -> Skipping plugin changes because the marketplace list could not be read." >&2
     return 0
   fi
   MARKETPLACES="${MARKETPLACES%"$complete"}"
-  MARKETPLACE_LIST="${MARKETPLACE_LIST%"$complete"}"
+  if ! read_setup_inventory plugins INSTALLED_PLUGINS list; then
+    echo "  -> Skipping plugin changes because the plugin list could not be read." >&2
+    return 0
+  fi
   for mp in $MARKETPLACES; do
     # The openai-codex marketplace carries the Codex plugin, which drives the
     # Codex CLI: skip it when Codex is not a selected service rather than
@@ -304,14 +324,16 @@ configure_claude_plugins() {
       echo "  -> Marketplace $mp already registered"
     else
       register_claude_marketplace "$mp"
+      inventory_stale=true
     fi
   done
+  if "$inventory_stale" && ! read_setup_inventory plugins INSTALLED_PLUGINS list; then
+    echo "  -> Skipping remaining plugin changes because the installed list could not be refreshed." >&2
+    return 0
+  fi
+  inventory_stale=false
 
-  # Install each plugin if not already installed
-  while IFS= read -r line; do
-    # Strip comments/whitespace
-    plugin="${line%%#*}"
-    plugin="$(echo "$plugin" | tr -d '[:space:]')"
+  while IFS= read -r plugin; do
     [ -z "$plugin" ] && continue
     case "$plugin" in
       *@openai-codex)
@@ -325,6 +347,17 @@ configure_claude_plugins() {
     if plugin_list_contains "$INSTALLED_PLUGINS" "$plugin"; then
       echo "  -> $plugin already installed"
       continue
+    fi
+    if "$inventory_stale"; then
+      if ! read_setup_inventory plugins INSTALLED_PLUGINS list; then
+        echo "  -> Skipping remaining plugin changes because the installed list could not be refreshed." >&2
+        return 0
+      fi
+      inventory_stale=false
+      if plugin_list_contains "$INSTALLED_PLUGINS" "$plugin"; then
+        echo "  -> $plugin already installed"
+        continue
+      fi
     fi
     per_project=false
     if plugin_list_contains "$PER_PROJECT_PLUGINS" "$plugin"; then
@@ -342,7 +375,8 @@ configure_claude_plugins() {
     else
       echo "     (install failed — continuing)"
     fi
-  done < "$PLUGIN_LIST"
+    inventory_stale=true
+  done <<< "$PLUGIN_IDS"
 }
 
 # dotfiles_dev_dir <dotfiles-dir> — the directory that holds the sibling

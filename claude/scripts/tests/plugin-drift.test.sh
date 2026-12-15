@@ -1413,7 +1413,7 @@ setup_plugin_case() (
           market_bad) printf '[{"name":"bad\\u0000name"}]' ;;
           market_unknown) printf 'Configured marketplaces:\n' ;;
           market_blank) return 0 ;;
-          missing) printf '[]' ;;
+          missing|during_marketplace|manifest_rewrite|refresh_market_failed) printf '[]' ;;
           nocasematch) printf '[{"name":"TEST"}]' ;;
           crlf_market) printf '[\r\n {"name":"test","source":"directory"}\r\n]\r\n' ;;
           long)
@@ -1443,6 +1443,19 @@ setup_plugin_case() (
           synced) listing global@test user project@test user fresh@test synced other@synced synced ;;
           empty) printf '[]' ;;
           nocasematch) listing Global@Test user Project@test user ;;
+          during_marketplace)
+            if [[ -z "$operations" ]]; then printf '[]'; else listing global@test user project@test user; fi ;;
+          refresh_market_failed)
+            if [[ -n "$operations" ]]; then printf '['; return 0; fi
+            listing global@test user project@test user ;;
+          during_install|refresh_install_failed)
+            if [[ -z "$operations" ]]; then
+              listing global@test user
+            elif [[ "$scenario" == refresh_install_failed ]]; then
+              printf '['
+            else
+              listing global@test user project@test user fresh@test user
+            fi ;;
           long)
             jq -nc '[{id:"global@test",scope:"user"},{id:"project@test",scope:"user"}] +
               [range(400) | {id:("extra-\(.)-" + ("0" * 200) + "@test"),scope:"user"}]' ;;
@@ -1453,7 +1466,9 @@ setup_plugin_case() (
         operations+="|$*"
         case "$*" in
           'plugin install global@test') global=true ;;
-          'plugin install project@test') project=true ;;
+          'plugin install project@test')
+            project=true
+            if [[ "$scenario" == during_install ]]; then fresh=false; fi ;;
           'plugin install fresh@test') fresh=true ;;
           'plugin disable --scope user project@test') project=false ;;
           'plugin disable --scope user fresh@test') fresh=false ;;
@@ -1462,7 +1477,13 @@ setup_plugin_case() (
         ;;
     esac
   }
-  register_claude_marketplace() { operations+="|register $1"; }
+  register_claude_marketplace() {
+    operations+="|register $1"
+    if [[ "$scenario" == manifest_rewrite ]]; then
+      printf '%s\n' 'global@test' 'fresh@test' '# [per-project]' 'project@test' 'late@test' > "$manifest.next" &&
+        mv "$manifest.next" "$manifest" || return 1
+    fi
+  }
   if [[ "$scenario" == manifest ]]; then
     manifest_per_project_plugins() { return 7; }
   elif [[ "$scenario" == missing_marker ]]; then
@@ -1472,6 +1493,10 @@ setup_plugin_case() (
     }
   elif [[ "$scenario" == nocasematch ]]; then
     shopt -s nocasematch
+  elif [[ "$scenario" == duplicate ]]; then
+    printf '%s\n' 'fresh@test' >> "$manifest" || return 1
+  elif [[ "$scenario" == manifest_nul ]]; then
+    printf 'another\000@test\n' >> "$manifest" || return 1
   elif [[ "$scenario" == long ]]; then
     # Long, already-installed IDs keep the number of actual installs small.
     awk 'BEGIN {for (i=0; i<400; i++) printf "extra-%d-%0200d@test\n", i, 0}' >> "$manifest" || return 1
@@ -1486,9 +1511,22 @@ setup_plugin_case() (
     nocasematch)
       [[ "$operations" == "|register test|plugin install global@test|plugin install project@test|plugin disable --scope user project@test$fresh_ops" &&
          "$global:$project:$fresh" == true:false:false ]] ;;
-    missing)
+    missing|during_marketplace)
       [[ "$operations" == "|register test$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
-    installed|long|crlf_market|crlf_plugins|cli_installed|synced)
+    manifest_rewrite)
+      grep -qxF 'late@test' "$manifest" &&
+        [[ "$operations" == "|register test$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
+    during_install)
+      [[ "$operations" == '|plugin install project@test|plugin disable --scope user project@test' &&
+         "$global:$project:$fresh" == false:false:false ]] ;;
+    refresh_market_failed)
+      [[ "$operations" == '|register test' && "$global:$project:$fresh" == false:false:absent ]] &&
+        grep -Fq 'Skipping remaining plugin changes' "$FAKE_BIN/phase-output" ;;
+    refresh_install_failed)
+      [[ "$operations" == '|plugin install project@test|plugin disable --scope user project@test' &&
+         "$global:$project:$fresh" == false:false:absent ]] &&
+        grep -Fq 'Skipping remaining plugin changes' "$FAKE_BIN/phase-output" ;;
+    installed|long|crlf_market|crlf_plugins|cli_installed|synced|duplicate)
       [[ "$operations" == "$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
     *)
       [[ -z "$operations" && "$global:$project:$fresh" == false:false:absent ]] &&
@@ -1497,7 +1535,9 @@ setup_plugin_case() (
 )
 for inventory_case in failed partial filter manifest marketplace incomplete noscope unknown interrupted other lookup \
   missing empty installed long plugin_heading plugin_unknown plugin_multiple plugin_control plugin_blank \
-  market_missing market_bad market_unknown market_blank missing_marker nocasematch crlf_plugins crlf_market cli_empty cli_installed synced; do
+  market_missing market_bad market_unknown market_blank missing_marker nocasematch crlf_plugins crlf_market \
+  cli_empty cli_installed synced during_marketplace manifest_rewrite during_install refresh_market_failed \
+  refresh_install_failed duplicate manifest_nul; do
   assert "setup preserves plugin choices ($inventory_case)" 'setup_plugin_case "$inventory_case"'
 done
 

@@ -4,3 +4,5 @@
   fails. A successful empty inventory still permits installation.
 - Long installed and per-project lists no longer cause setup to reinstall
   an existing plugin or miss a newly installed plugin's user-scope disable.
+- Setup keeps one manifest snapshot and refreshes the installed inventory after
+  marketplace registration and before another install when the list is stale.
