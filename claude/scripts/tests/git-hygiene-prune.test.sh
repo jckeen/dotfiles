@@ -63,7 +63,7 @@ EOF
 chmod +x "$SHIM_DIR/gh" "$SHIM_DIR/curl"
 export PATH="$SHIM_DIR:$PATH"
 export GH_FAKE_DIR="" CURL_FAKE_DIR="" GH_FAKE_AUTH_EXIT=0
-unset HYGIENE_MIN_AGE_HOURS HYGIENE_REPORT HYGIENE_DELETE HYGIENE_GH_CHECK NTFY_TOPIC NTFY_SERVER
+unset HYGIENE_MIN_AGE_HOURS HYGIENE_REPORT HYGIENE_DELETE HYGIENE_GH_CHECK HYGIENE_EXPIRE_WINDOW NTFY_TOPIC NTFY_SERVER
 
 # outgrep / outgrepE — fixed-string / regex match against the last captured $out.
 outgrep()  { grep -qF -- "$1" <<<"$out"; }
@@ -837,7 +837,19 @@ HOME="$H" HYGIENE_DEV_DIR="$FIX/dev" HYGIENE_SCRIPT_DIR="$H/stub" "$CRON"
 log="$H/.local/state/hygiene/cron.log"
 assert "cron: log written" "[ -s '$log' ]"
 assert "cron: status.json written" "grep -q '\"drift_count\": 0' '$H/.local/state/hygiene/status.json'"
-assert "cron: prune ran with --gh" "grep -q 'git-hygiene prune .* --yes --gh' '$log'"
+cron_prune_logged() {
+  python3 -IB - "$log" "$FIX/dev" <<'PY'
+import os
+from pathlib import Path
+import sys
+
+log, root = sys.argv[1:]
+record = "\n── git-hygiene prune ".encode() + os.fsencode(root) + " --yes --gh ──\n".encode()
+if record not in Path(log).read_bytes():
+    sys.exit(f"prune record absent: {record!r}")
+PY
+}
+assert "cron: prune ran with --gh against the fixture" 'cron_prune_logged'
 assert "cron: merged-ff deleted" "! has_branch merged-ff"
 assert "cron: squash-pr deleted via merged PR" "! has_branch squash-pr"
 assert "cron: unique-work kept" "has_branch unique-work"
@@ -897,17 +909,33 @@ chmod +x "$H/stub/gh-bootstrap.sh"
 ln -s "$(cd -P "$(dirname "$HYGIENE")" && pwd)/git-hygiene.sh" "$H/stub/git-hygiene.sh"
 cat > "$H/stub/claude/scripts/worktree-lifecycle.py" <<'PY'
 import json, os, sys
-with open(os.path.join(os.environ["HOME"], "helper-argv"), "a") as log:
-    log.write(" ".join(sys.argv[1:]) + "\n")
+# Keep each invocation and each argument separately, as filesystem bytes.
+with open(os.path.join(os.environ["HOME"], "helper-argv"), "a", encoding="ascii") as log:
+    log.write(json.dumps([os.fsencode(arg).hex() for arg in sys.argv[1:]]) + "\n")
 print(json.dumps({"retired": 2, "expirable": 1, "oldest_days": 40, "entries": []}))
 PY
 CURL_FAKE_DIR="$(mktemp -d)"
 HOME="$H" HYGIENE_DELETE=0 HYGIENE_DEV_DIR="$FIX/dev" HYGIENE_SCRIPT_DIR="$H/stub" "$CRON"
-argv_log="$H/helper-argv"
-assert "expire: timer runs the expire report" "grep -q '^expire ' '$argv_log'"
-assert "expire: timer never passes --apply" "! grep -q -- '--apply' '$argv_log'"
-assert "expire: report names the archive and window" \
-  "grep -q -- \"--archive-dir $H/.local/state/hygiene/worktree-archive --older-than 30d\" '$argv_log'"
+expiry_calls_match() {
+  python3 -IB - "$H/helper-argv" "$FIX/dev" "$H/.local/state/hygiene/worktree-archive" <<'PY'
+import json
+import os
+import sys
+
+log, root, archive = sys.argv[1:]
+with open(log, encoding="ascii") as records:
+    calls = [[bytes.fromhex(arg) for arg in json.loads(line)] for line in records]
+expected_argv = [
+    ["inventory", "--root", root],
+    ["expire", "--root", root, "--archive-dir", archive, "--older-than", "30d",
+     "--trust-process-manager"],
+]
+expected = [[os.fsencode(arg) for arg in call] for call in expected_argv]
+if calls != expected:
+    sys.exit(f"expected helper argv {expected!r}, got {calls!r}")
+PY
+}
+assert "expire: timer reports the fixture root, archive and window without --apply" 'expiry_calls_match'
 assert "expire: report saved for hygiene-status" \
   "grep -q '\"expirable\": 1' '$H/.local/state/hygiene/retired-worktrees.json'"
 rm -rf "$FIX" "$GH_FAKE_DIR" "$H" "$CURL_FAKE_DIR"
