@@ -1440,6 +1440,7 @@ setup_plugin_case() (
             listing global@test user project@test user | awk '{printf "%s\r\n", $0}' ;;
           cli_empty) listing builtin-example@builtin user ;;
           cli_installed) listing global@test user project@test user builtin-example@builtin user ;;
+          synced) listing global@test user project@test user fresh@test synced other@synced synced ;;
           empty) printf '[]' ;;
           nocasematch) listing Global@Test user Project@test user ;;
           long)
@@ -1487,7 +1488,7 @@ setup_plugin_case() (
          "$global:$project:$fresh" == true:false:false ]] ;;
     missing)
       [[ "$operations" == "|register test$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
-    installed|long|crlf_market|crlf_plugins|cli_installed)
+    installed|long|crlf_market|crlf_plugins|cli_installed|synced)
       [[ "$operations" == "$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
     *)
       [[ -z "$operations" && "$global:$project:$fresh" == false:false:absent ]] &&
@@ -1496,7 +1497,7 @@ setup_plugin_case() (
 )
 for inventory_case in failed partial filter manifest marketplace incomplete noscope unknown interrupted other lookup \
   missing empty installed long plugin_heading plugin_unknown plugin_multiple plugin_control plugin_blank \
-  market_missing market_bad market_unknown market_blank missing_marker nocasematch crlf_plugins crlf_market cli_empty cli_installed; do
+  market_missing market_bad market_unknown market_blank missing_marker nocasematch crlf_plugins crlf_market cli_empty cli_installed synced; do
   assert "setup preserves plugin choices ($inventory_case)" 'setup_plugin_case "$inventory_case"'
 done
 

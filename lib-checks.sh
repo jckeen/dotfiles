@@ -209,7 +209,7 @@ parse_plugin_inventory() {
     else .[0] end
     | if $kind == "plugins" then
         if all(.[]; type == "object" and (.id | plugin_id) and
-          (.scope == "user" or .scope == "project" or .scope == "local"))
+          (.scope == "user" or .scope == "project" or .scope == "local" or .scope == "synced"))
         then [.[] | select(.scope == "user") | .id]
         else error("invalid plugin inventory record") end
       else
