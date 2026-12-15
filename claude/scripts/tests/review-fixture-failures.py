@@ -7,14 +7,22 @@ import subprocess
 import sys
 import tempfile
 
-
 SOURCE = Path(__file__).resolve().parent
 SUITE = "review-and-push"
 REPORT = b"Fixture setup failed. These temporary directories may remain."
 POINTS = (
-    "ordinary", "alternate", "sibling-mkdir", "sibling-init", "newline-mkdir",
-    "newline-init", "plain-bare", "plain-seed", "plain-remote", "extra-bare",
-    "extra-seed", "extra-remote",
+    "ordinary",
+    "alternate",
+    "sibling-mkdir",
+    "sibling-init",
+    "newline-mkdir",
+    "newline-init",
+    "plain-bare",
+    "plain-seed",
+    "plain-remote",
+    "extra-bare",
+    "extra-seed",
+    "extra-remote",
 )
 
 
@@ -37,8 +45,20 @@ def make_probe(parent, bash):
 
     bin_dir = parent / "bin"
     bin_dir.mkdir()
-    for name in ("basename", "cat", "chmod", "cut", "dirname", "env", "grep",
-                 "ln", "readlink", "rmdir", "sed", "sleep"):
+    for name in (
+        "basename",
+        "cat",
+        "chmod",
+        "cut",
+        "dirname",
+        "env",
+        "grep",
+        "ln",
+        "readlink",
+        "rmdir",
+        "sed",
+        "sleep",
+    ):
         (bin_dir / name).symlink_to(required_tool(name))
     (bin_dir / "bash").symlink_to(bash)
     shim = parent / "recorder"
@@ -60,16 +80,20 @@ def make_probe(parent, bash):
     roots.mkdir()
     home = parent / "home"
     home.mkdir()
-    return scripts, suite, {
-        "HOME": str(home),
-        "TMPDIR": str(roots),
-        "PATH": str(bin_dir),
-        "LC_ALL": "C",
-        "PROBE_ROOT": str(roots),
-        "PROBE_STATE": str(state),
-        "PROBE_MKDIR": required_tool("mkdir"),
-        "PROBE_RM": required_tool("rm"),
-    }
+    return (
+        scripts,
+        suite,
+        {
+            "HOME": str(home),
+            "TMPDIR": str(roots),
+            "PATH": str(bin_dir),
+            "LC_ALL": "C",
+            "PROBE_ROOT": str(roots),
+            "PROBE_STATE": str(state),
+            "PROBE_MKDIR": required_tool("mkdir"),
+            "PROBE_RM": required_tool("rm"),
+        },
+    )
 
 
 def require(condition, detail):
@@ -77,8 +101,9 @@ def require(condition, detail):
         raise RuntimeError(detail)
 
 
-def probe(bash, point, closed_stderr=False):
-    with tempfile.TemporaryDirectory(prefix="review-fixture-") as directory:
+def probe(bash, point, closed_stderr=False, newline_parent=False):
+    prefix = "review-fixture\n-" if newline_parent else "review-fixture-"
+    with tempfile.TemporaryDirectory(prefix=prefix) as directory:
         parent = Path(directory).resolve(strict=True)
         scripts, suite, env = make_probe(parent, bash)
         sentinel = parent / "parent-sentinel"
@@ -88,24 +113,34 @@ def probe(bash, point, closed_stderr=False):
             command = [bash, "-c", 'exec 2>&-; exec "$@"', "probe", bash, str(suite)]
         else:
             command = [bash, str(scripts / "run-tests.sh"), SUITE]
-        result = subprocess.run(command, cwd=parent, env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=20)
+        result = subprocess.run(
+            command,
+            cwd=parent,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=20,
+        )
         state = Path(env["PROBE_STATE"])
         try:
             require(result.returncode == 1, f"exit {result.returncode}, expected 1")
             fault = state / "fault"
             require(fault.is_file(), "the requested injection did not run")
             records = fault.read_bytes().split(b"\0")
-            require(records[0] == point.encode() and records[-1] == b"",
-                    f"wrong injection record: {records!r}")
+            require(
+                records[0] == point.encode() and records[-1] == b"",
+                f"wrong injection record: {records!r}",
+            )
             late = state / "late"
             require(not late.exists(), f"operations continued after failure: {late}")
             require(sentinel.read_bytes() == b"sentinel\n", "parent sentinel changed")
             roots = Path(env["PROBE_ROOT"])
             for index in range(1, int((state / "count").read_text()) + 1):
                 root = roots / f"fixture {index} [keep]"
-                require((root / ".probe-sentinel").read_bytes() == os.fsencode(root) + b"\n",
-                        f"fixture sentinel changed: {root}")
+                require(
+                    (root / ".probe-sentinel").read_bytes() == os.fsencode(root) + b"\n",
+                    f"fixture sentinel changed: {root}",
+                )
 
             if not closed_stderr:
                 paths = subprocess.check_output(
@@ -114,22 +149,27 @@ def probe(bash, point, closed_stderr=False):
                 ).splitlines()
                 marker = b"Injected fixture failure: " + point.encode()
                 output = result.stdout.splitlines()
+                suite_exit = f"── {SUITE} FAILED (exit 1) ──".encode()
+                require(output.count(suite_exit) == 1, "runner did not report suite exit 1")
                 headline = b"  | " + REPORT
                 require(output.count(headline) == 1, "missing or duplicated setup diagnostic")
                 start = output.index(headline)
                 expected = [b"  | " + line for line in [marker, REPORT, *paths]]
-                require(output[start - 1:start + len(paths) + 1] == expected and
-                        not output[start + len(paths) + 1].startswith(b"  | "),
-                        f"expected exact failure replay: {expected!r}")
+                require(
+                    output[start - 1 : start + len(paths) + 1] == expected
+                    and not output[start + len(paths) + 1].startswith(b"  | "),
+                    f"expected exact failure replay: {expected!r}",
+                )
         except (OSError, RuntimeError, IndexError) as exc:
-            raise RuntimeError(f"{point} (closed stderr={closed_stderr}): {exc}\n"
-                               f"{os.fsdecode(result.stdout)}") from exc
+            raise RuntimeError(
+                f"{point} (closed stderr={closed_stderr}): {exc}\n{os.fsdecode(result.stdout)}"
+            ) from exc
 
 
 def main():
     bash = str(Path(sys.argv[1]).resolve(strict=True))
     for point in POINTS:
-        probe(bash, point)
+        probe(bash, point, newline_parent=(point == "extra-remote"))
     probe(bash, "extra-remote", closed_stderr=True)
     print(f"ok   - {len(POINTS) + 1} isolated fixture setup failures")
 

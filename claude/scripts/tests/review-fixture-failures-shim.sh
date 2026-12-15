@@ -30,8 +30,8 @@ fixture_root() {
 
 read_lane() {
   {
-    IFS= read -r kind && IFS= read -r lane && IFS= read -r seed &&
-      IFS= read -r origin && IFS= read -r extra
+    IFS= read -r -d '' kind && IFS= read -r -d '' lane && IFS= read -r -d '' seed &&
+      IFS= read -r -d '' origin && IFS= read -r -d '' extra
   } < "$PROBE_STATE/lane"
   roots=("$lane" "$seed" "$origin")
   if [[ -n "$extra" ]]; then roots+=("$extra"); fi
@@ -70,7 +70,7 @@ case "${0##*/}" in
                 kind=extra
                 roots+=("$extra")
               fi
-              printf '%s\n' "$kind" "$lane" "$seed" "$path" "$extra" > "$PROBE_STATE/lane"
+              printf '%s\0' "$kind" "$lane" "$seed" "$path" "$extra" > "$PROBE_STATE/lane"
               fail_if_selected "$kind-bare" "${roots[@]}"
             elif [[ -s "$PROBE_STATE/lane" ]]; then
               read_lane
