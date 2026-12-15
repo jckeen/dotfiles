@@ -1406,10 +1406,18 @@ setup_plugin_case() (
       'plugin marketplace list')
         [[ "$scenario" != marketplace ]] || return 9
         [[ "$scenario" != missing ]] || return 0
-        printf '  ❯ test\n' ;;
+        printf '  ❯ test\n'
+        if [[ "$scenario" == long ]]; then
+          awk 'BEGIN {for (i=0; i<400; i++) printf "  ❯ other-%d-%0200d\n", i, 0}'
+        fi ;;
       'plugin list')
         case "$scenario" in
           failed) return 9 ;;
+          incomplete) listing global@ user ;;
+          noscope) printf '  ❯ global@test\n    Version: 1.0\n' ;;
+          unknown) listing global@test future ;;
+          interrupted) printf '  ❯ global@test\n'; listing project@test project ;;
+          other) listing global@test local project@test project ;;
           partial) listing other@test user; return 9 ;;
           empty) return 0 ;;
           *)
@@ -1435,10 +1443,7 @@ setup_plugin_case() (
   }
   register_claude_marketplace() { operations+="|register $1"; }
   if [[ "$scenario" == lookup ]]; then
-    grep() {
-      if [[ "$1" == -E ]]; then return 2; fi
-      command grep "$@"
-    }
+    listed_marketplaces() { cat >/dev/null; return 2; }
   elif [[ "$scenario" == filter ]]; then
     user_scoped_plugins() { cat >/dev/null; printf 'other@test\n'; return 8; }
   elif [[ "$scenario" == manifest ]]; then
@@ -1451,7 +1456,7 @@ setup_plugin_case() (
   [[ "$status" == 0 ]] || return 1
   local fresh_ops='|plugin install fresh@test|plugin disable --scope user fresh@test'
   case "$scenario" in
-    empty)
+    empty|other)
       [[ "$operations" == "|plugin install global@test|plugin install project@test|plugin disable --scope user project@test$fresh_ops" &&
          "$global:$project:$fresh" == true:false:false ]] ;;
     missing)
@@ -1463,7 +1468,7 @@ setup_plugin_case() (
         grep -Fq 'Skipping plugin changes' "$FAKE_BIN/phase-output" ;;
   esac
 )
-for inventory_case in failed partial filter manifest marketplace lookup missing empty installed long; do
+for inventory_case in failed partial filter manifest marketplace incomplete noscope unknown interrupted other lookup missing empty installed long; do
   assert "setup preserves plugin choices ($inventory_case)" 'setup_plugin_case "$inventory_case"'
 done
 
@@ -1477,13 +1482,6 @@ assert "project-scope entry is not extracted" \
   '! grep -qF "render@" <<<"$out"'
 assert "local-scope entry is not extracted" \
   '! grep -qF "something@" <<<"$out"'
-
-# An entry with no Scope line, or one this parser does not know, is left out
-# so the caller reinstalls it. `claude plugin install` is idempotent.
-out="$(printf '  \xe2\x9d\xaf noscope@marketplace\n    Version: 1.0.0\n\n' | user_scoped_plugins)"
-assert "entry without a Scope line is not extracted" '[ -z "$out" ]'
-out="$(listing future@marketplace enterprise | user_scoped_plugins)"
-assert "entry with an unknown scope is not extracted" '[ -z "$out" ]'
 
 # Whole-line matching: a prefix must not satisfy a longer manifest entry.
 out="$(listing code-review@claude-plugins-official user | user_scoped_plugins)"

@@ -208,19 +208,34 @@ check_cli_stack() {
 # skip the user-scope install the manifest promises. Same rule as
 # PluginDriftCheck.hook.ts and sync-plugins.sh (#437).
 #
-# `user` is an allowlist: an entry whose Scope line is missing or unrecognised
-# is NOT emitted, so the caller reinstalls it. `claude plugin install` is
-# idempotent, making that the safe direction to be wrong in.
+# An incomplete entry can hide a disabled user install. Reject the entire
+# listing so setup never reinstalls a plugin based on a partial inventory.
 user_scoped_plugins() {
   awk '
-    /^[[:space:]]*❯[[:space:]]+/ { name = $2; next }
-    /^[[:space:]]*Scope:[[:space:]]*user[[:space:]]*$/ {
-      if (name != "") { print name; name = "" }
+    /^[[:space:]]*❯/ {
+      if (name != "" || $1 != "❯" || $2 !~ /^[^@]+@[^@]+$/) exit 1
+      name = $2
       next
     }
-    # Any other Scope line ends this entry without emitting it.
-    /^[[:space:]]*Scope:[[:space:]]*/ { name = "" }
+    /^[[:space:]]*Scope:/ {
+      if (name == "" || $0 !~ /^[[:space:]]*Scope:[[:space:]]*(user|project|local)[[:space:]]*$/) exit 1
+      if ($0 ~ /user[[:space:]]*$/) print name
+      name = ""
+    }
+    END { if (name != "") exit 1 }
   '
+}
+
+listed_marketplaces() {
+  awk '$1 == "❯" { if (NF < 2) exit 1; print $2 }'
+}
+
+# Exact line membership without a short-reading pipe or a temporary file.
+plugin_list_contains() {
+  case $'\n'"$1"$'\n' in
+    *$'\n'"$2"$'\n'*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # manifest_per_project_plugins — read a plugins.txt manifest on stdin, print the
@@ -256,9 +271,7 @@ configure_claude_plugins() {
   local INSTALLED_PLUGINS PER_PROJECT_PLUGINS line plugin per_project
   # Finish reading both inventories before changing any marketplace or plugin.
   # A partial listing can omit disabled plugins that installation would enable.
-  local listing
-  if ! listing="$(claude plugin list 2>/dev/null)" ||
-     ! INSTALLED_PLUGINS="$(user_scoped_plugins <<< "$listing")" ||
+  if ! INSTALLED_PLUGINS="$(set -o pipefail; claude plugin list 2>/dev/null | user_scoped_plugins)" ||
      ! PER_PROJECT_PLUGINS="$(manifest_per_project_plugins < "$PLUGIN_LIST")"; then
     echo "  -> Skipping plugin changes because the plugin list or scopes could not be read." >&2
     return 0
@@ -267,12 +280,10 @@ configure_claude_plugins() {
   # Collect marketplaces referenced by the plugin list.
   # Trim leading/trailing whitespace per line BEFORE awk so trailing spaces
   # on plugins.txt entries don't end up in the marketplace name (M12).
-  MARKETPLACES="$(sed 's/[[:space:]]*$//; s/^[[:space:]]*//' "$PLUGIN_LIST" \
+  if ! MARKETPLACES="$(set -o pipefail; sed 's/[[:space:]]*$//; s/^[[:space:]]*//' "$PLUGIN_LIST" \
     | awk -F'@' '/^[^#[:space:]]/ && NF==2 {print $2}' \
-    | sort -u)"
-
-  # Register each marketplace if not already known
-  if ! MARKETPLACE_LIST="$(claude plugin marketplace list 2>/dev/null)"; then
+    | sort -u)" ||
+     ! MARKETPLACE_LIST="$(set -o pipefail; claude plugin marketplace list 2>/dev/null | listed_marketplaces)"; then
     echo "  -> Skipping plugin changes because the marketplace list could not be read." >&2
     return 0
   fi
@@ -284,14 +295,10 @@ configure_claude_plugins() {
       echo "  -> Marketplace $mp skipped (Codex not selected)"
       continue
     fi
-    # Match header lines like "  ❯ <marketplace-name>" (anchor on word boundaries)
-    if grep -E "❯[[:space:]]+${mp}([[:space:]]|$)" <<< "$MARKETPLACE_LIST" >/dev/null; then
+    if plugin_list_contains "$MARKETPLACE_LIST" "$mp"; then
       echo "  -> Marketplace $mp already registered"
-    elif [ "$?" -eq 1 ]; then
-      register_claude_marketplace "$mp"
     else
-      echo "  -> Skipping plugin changes because the marketplace could not be checked." >&2
-      return 0
+      register_claude_marketplace "$mp"
     fi
   done
 
@@ -310,21 +317,13 @@ configure_claude_plugins() {
         ;;
     esac
 
-    # Read the whole list without a producer pipe. An early grep exit can
-    # otherwise make pipefail report a match as a missing plugin.
-    per_project=false
-    if grep -Fx -- "$plugin" <<< "$INSTALLED_PLUGINS" >/dev/null; then
+    if plugin_list_contains "$INSTALLED_PLUGINS" "$plugin"; then
       echo "  -> $plugin already installed"
       continue
-    elif [ "$?" -ne 1 ]; then
-      echo "  -> Skipping $plugin because the installed list could not be checked." >&2
-      continue
     fi
-    if grep -Fx -- "$plugin" <<< "$PER_PROJECT_PLUGINS" >/dev/null; then
+    per_project=false
+    if plugin_list_contains "$PER_PROJECT_PLUGINS" "$plugin"; then
       per_project=true
-    elif [ "$?" -ne 1 ]; then
-      echo "  -> Skipping $plugin because its scope could not be checked." >&2
-      continue
     fi
     echo "  -> Installing $plugin"
     if run claude plugin install "$plugin"; then
