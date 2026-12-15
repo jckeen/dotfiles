@@ -426,8 +426,10 @@ start_heartbeat() {
 
 stop_heartbeat() {
   [ -n "$HB_PID" ] || return 0
-  kill "$HB_PID" 2> /dev/null
-  wait "$HB_PID" 2> /dev/null
+  # The ticker may already have exited, and waiting after kill can return
+  # a signal status. Neither should interrupt reporting the suite's result.
+  kill "$HB_PID" 2> /dev/null || :
+  wait "$HB_PID" 2> /dev/null || :
   HB_PID=""
 }
 
