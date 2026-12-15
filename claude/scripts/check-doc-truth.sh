@@ -79,12 +79,14 @@ def identity(metadata):
             metadata.st_mtime_ns, metadata.st_ctime_ns)
 
 
-def read_input(path):
+def read_input(path, expected):
     # Validate the descriptor opened for this read, including symlink targets.
     # Never open a FIFO in blocking mode. Bound even a continuously growing file.
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
     try:
         before = os.fstat(fd)
+        if identity(before) != identity(expected):
+            raise ValueError("input changed before read")
         if not stat.S_ISREG(before.st_mode):
             raise ValueError("expected a regular file")
         if not 0 <= before.st_size <= MAX_INPUT:
@@ -241,7 +243,7 @@ def banned_lines(data, regex):
         raise ValueError("unexpected extra grep output")
 
 
-def check_document(path, tiers, patterns, guards):
+def check_document(path, binding, snapshot, tiers, patterns, guards):
     name = os.fsdecode(path)
     failures = 0
     try:
@@ -253,7 +255,10 @@ def check_document(path, tiers, patterns, guards):
         if tier is None:
             failures += error(f"{name} — coverage — not declared in {os.fsdecode(CONTRACT)}")
     try:
-        data = read_input(path)
+        if isinstance(binding, OSError):
+            raise binding
+        source, contract = snapshot
+        data = contract if os.path.samestat(source, binding) else read_input(path, binding)
     except (ValueError, OSError) as exc:
         return failures + error(f"{name} — unreadable — {exc}")
     if tier == b"HISTORICAL":
@@ -292,27 +297,43 @@ def inventory():
     return set(paths)
 
 
+def read_contract(docs):
+    # Bind the document roles before taking the snapshot. This also covers
+    # symlinks, hardlinks and a contract supplied with an absolute path.
+    # Recheck that identity on the opened descriptor before accepting bytes.
+    source = os.stat(CONTRACT)
+    bindings = {}
+    for path in docs:
+        try:
+            bindings[path] = os.stat(path)
+        except OSError as exc:
+            # Report this failure alongside coverage. Never retry an
+            # uncertain alias as though it were an independent document.
+            bindings[path] = exc.with_traceback(None)
+    return (source, read_input(CONTRACT, source)), bindings
+
+
 def main():
     root = git("rev-parse", "--show-toplevel")
     if not root.endswith(b"\n"):
         raise ValueError("cannot determine repository root")
     os.chdir(root[:-1])
+    paths = inventory()
+    docs = sorted(path for path in paths if path.endswith((b".md", b".MD", b".markdown")))
     try:
-        contract = read_input(CONTRACT)
+        snapshot, bindings = read_contract(docs)
     except FileNotFoundError:
         return error(f"contract {os.fsdecode(CONTRACT)} not found")
     except (OSError, ValueError) as exc:
         return error(f"{os.fsdecode(CONTRACT)} — unreadable — {exc}")
-    tiers, guards, failures = parse_contract(contract)
-    paths = inventory()
+    tiers, guards, failures = parse_contract(snapshot[1])
     for tier, pattern in tiers:
         if not any(c in pattern for c in b"*?[") and pattern not in paths:
             failures += error(f"{os.fsdecode(CONTRACT)} — stale-entry — "
                               f"\x27{os.fsdecode(tier)} {os.fsdecode(pattern)}\x27 matches no tracked file")
-    docs = sorted(path for path in paths if path.endswith((b".md", b".MD", b".markdown")))
     patterns = b"".join(glob + b"\0" for _, glob in tiers)
-    for path in docs:
-        failures += check_document(path, tiers, patterns, guards)
+    for path, binding in bindings.items():
+        failures += check_document(path, binding, snapshot, tiers, patterns, guards)
     if failures:
         return error(f"doc-truth: FAILED — {failures} violation(s). Fix the doc or update {os.fsdecode(CONTRACT)}.")
     print(f"doc-truth: OK — {len(docs)} markdown files conform to {os.fsdecode(CONTRACT)}")

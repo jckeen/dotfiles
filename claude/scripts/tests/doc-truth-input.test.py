@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -48,9 +49,9 @@ class InputTests(unittest.TestCase):
         target.chmod(0o700)
         self.assertTrue(os.access(target, os.X_OK), "fixture needs executable storage")
 
-    def check(self, rc, *diagnostics, timeout=5):
+    def check(self, rc, *diagnostics, timeout=5, contract=None):
         with subprocess.Popen(
-            [self.shell, "./checker"],
+            [self.shell, "./checker", *([contract] if contract else [])],
             env=self.env,
             cwd=self.repo,
             start_new_session=True,
@@ -195,6 +196,123 @@ class InputTests(unittest.TestCase):
         self.doc.write_bytes(b"forbidden")
         self.tool("git", 'if [ "$*" = "ls-files -z" ]; then exit 0; fi\nexec "$REAL_GIT" "$@"')
         self.check(1, b"inventory")
+
+    def test_contract_and_document_share_the_original_input(self):
+        first = b"SOURCE *.md\nBANNED ^# first$\n# first\n"
+        second = b"SOURCE *.md\nBANNED ^# second$\n# second\n"
+        alias = self.repo / "other"
+        (self.repo / "sub").mkdir()
+        # The first regex validation occurs after reading the contract.
+        self.tool(
+            "grep",
+            """
+if [ "$1" = -iE ] && [ -e next ]; then
+    if [ "$CHANGE" = replace ]; then mv next a.md || exit 9
+    else cat next > a.md && rm next || exit 9
+    fi
+fi
+exec "$REAL_GREP" "$@"
+""",
+        )
+        for kind in ("a.md", "./a.md", "sub/../a.md", str(self.doc), "symlink", "hardlink"):
+            for change in ("replace", "rewrite"):
+                with self.subTest(kind=kind, change=change):
+                    alias.unlink(missing_ok=True)
+                    argument = kind
+                    if kind == "symlink":
+                        alias.symlink_to(self.doc)
+                        argument = str(alias)
+                    elif kind == "hardlink":
+                        os.link(self.doc, alias)
+                        argument = str(alias)
+                    self.env["CHANGE"] = change
+                    for body in (first, second):
+                        self.doc.write_bytes(body)
+                        self.check(1, "a.md:3 — banned".encode(), contract=argument)
+                    self.doc.write_bytes(first)
+                    (self.repo / "next").write_bytes(second)
+                    _, err = self.check(1, "a.md:3 — banned".encode(), contract=argument)
+                    self.assertIn(b"^# first$", err)
+                    self.assertEqual(self.doc.read_bytes(), second)
+
+    def test_replacement_at_contract_open_is_refused(self):
+        # Insert a real rename between alias discovery and the open syscall.
+        self.doc.write_bytes(b"SOURCE *.md\n")
+        (self.repo / "next").write_bytes(b"SOURCE *.md\n# new version\n")
+        self.env["INTERPRETER"] = sys.executable
+        self.tool(
+            "python3",
+            """exec "$INTERPRETER" -IBS -c '
+import os, sys
+def replace(event, args):
+    if event == "open" and args[0] in ("a.md", b"a.md") and os.path.exists("next"):
+        os.replace("next", "a.md")
+sys.addaudithook(replace)
+program = sys.argv.pop(3)
+del sys.argv[1:3]
+exec(program)
+' "$@"
+""",
+        )
+        self.check(1, b"changed before read", contract="a.md")
+        self.assertIn(b"new version", self.doc.read_bytes())
+
+    def test_alias_lookup_failure_preserves_other_diagnostics(self):
+        self.doc.write_bytes(b"SOURCE other*.md\nBANNED forbidden\n")
+        (self.repo / "other.md").write_bytes(b"forbidden")
+        self.git("add", "other.md")
+        self.env["INTERPRETER"] = sys.executable
+        self.tool(
+            "python3",
+            """exec "$INTERPRETER" -IBS -c '
+import os, sys
+real = os.stat
+def transient(path,*a,**kw):
+    if path == b"a.md":
+        os.stat = real
+        raise PermissionError("temporary denial")
+    return real(path,*a,**kw)
+os.stat = transient
+program = sys.argv.pop(3)
+del sys.argv[1:3]
+exec(program)
+' "$@"
+""",
+        )
+        self.check(
+            1,
+            "a.md — coverage".encode(),
+            "a.md — unreadable".encode(),
+            b"temporary denial",
+            "other.md:1 — banned".encode(),
+            b"3 violation(s)",
+            contract="./a.md",
+        )
+
+    def test_late_alias_is_not_a_second_read(self):
+        self.tool(
+            "grep",
+            'if [ "$1" = -iE ]; then ln -sf .doc-contract a.md || exit 9; fi\nexec "$REAL_GREP" "$@"',
+        )
+        self.check(1, "a.md — unreadable".encode(), b"changed before read")
+        self.assertTrue(self.doc.samefile(self.contract))
+
+    def test_sibling_with_same_name_is_still_read(self):
+        sibling = self.repo / "docs/a.md"
+        sibling.parent.mkdir()
+        sibling.write_bytes(b"safe\nforbidden\n")
+        self.git("add", "docs/a.md")
+        self.doc.write_bytes(b"SOURCE *.md\nBANNED ^forbidden$")
+        self.check(1, "docs/a.md:2 — banned".encode(), contract="a.md")
+
+    def test_shared_contract_content_resolves_links_from_each_document(self):
+        self.doc.write_bytes(b"LIVING *.md\n# [x](present)\n")
+        (self.repo / "present").touch()
+        alias = self.repo / "docs/rules.md"
+        alias.parent.mkdir()
+        alias.symlink_to("../a.md")
+        self.git("add", "docs/rules.md")
+        self.check(1, "docs/rules.md:2 — dead-ref".encode(), b"1 violation(s)", contract="a.md")
 
     def test_source_changed_between_guards(self):
         self.doc.write_bytes(b"safe\nforbidden\n")

@@ -21,7 +21,12 @@ It streams NUL-delimited patterns and verifies the record count. The
 system grep evaluates BANNED expressions as case-insensitive extended regular
 expressions in the C locale.
 
-For the contract and each tracked Markdown path, open the worktree file
+Bind tracked Markdown paths to file identities before reading the contract.
+When the contract also serves as a document, use the verified contract
+bytes for every matching path. Tier matching and relative links still
+use each document’s own path. A failed identity lookup is a read error.
+
+For the contract and each independent Markdown input, open the worktree file
 nonblocking and verify the open descriptor is regular. Follow symlinks to
 regular files. Reject a failed read, NUL bytes, excess size, inconsistent
 length, missing EOF or changed identity, size or timestamps during the read.
