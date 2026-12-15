@@ -337,7 +337,8 @@ function readManifest(): Manifest {
       section = marker[1].toLowerCase() === 'global' ? 'global' : 'perProject';
       continue;
     }
-    const line = raw.replace(/#.*$/, '').trim();
+    // Take the text before the comment, even when the line ends in CRLF.
+    const line = raw.split('#', 1)[0].trim();
     if (line.length > 0) manifest[section].push(line);
   }
   return manifest;
