@@ -316,9 +316,10 @@ exit "${SCAN_RC:-0}"
             with self.subTest(lane=lane):
                 self.env["LANE_REQUIRED"] = lane
                 self.env["GATE_RC"] = "2"
+                capture = self.root / "calls.gate-args"
+                capture.unlink(missing_ok=True)
                 result = self.run_wrapper(options=options)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                capture = self.root / "calls.gate-args"
                 self.assertEqual(
                     capture.read_text().split("\0")[:-1], ["--require", "--committed", *options]
                 )
