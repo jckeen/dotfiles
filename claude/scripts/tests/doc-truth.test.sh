@@ -22,6 +22,21 @@ failed=0
 # shellcheck source=claude/scripts/tests/doc-truth-fixture.bash
 . "$SCRIPT_DIR/doc-truth-fixture.bash" || exit 1
 
+# A fixture path passed to git -C cannot override an inherited repository
+# or index. Keep the runner's discovery ceiling, and clear Git's local
+# overrides before initialization, staging, or checker invocations.
+git_env_vars="$(git rev-parse --local-env-vars)" || exit 1
+if [[ -z "$git_env_vars" ]]; then
+  printf 'FAIL - cannot determine Git fixture environment variables\n' >&2
+  exit 1
+fi
+while IFS= read -r git_env_var; do
+  [[ "$git_env_var" == GIT_* ]] || exit 1
+  unset "$git_env_var" || exit 1
+done <<< "$git_env_vars"
+unset GIT_TEMPLATE_DIR || exit 1
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+
 # w <repo-relative path> <line>...  — write a file, one arg per line
 w() {
   local p="$R/$1"
