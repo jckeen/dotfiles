@@ -88,10 +88,10 @@ KEEP_DIAGNOSTIC=false
 GATE_EXIT_DECIDED=0
 # Establish the helper without subprocesses so the first cancellation trap can
 # invalidate an earlier receipt even during script-directory discovery.
-case "${BASH_SOURCE[0]}" in
-  */*) RECEIPT_HELPER="${BASH_SOURCE[0]%/*}/review-receipt.py" ;;
-  *)   RECEIPT_HELPER="./review-receipt.py" ;;
-esac
+# Prefix relative names so a leading dash is always a path component.
+gate_path="${BASH_SOURCE[0]}"
+case "$gate_path" in /*) ;; *) gate_path="./$gate_path" ;; esac
+RECEIPT_HELPER="${gate_path%/*}/review-receipt.py"
 # review_output_check <schema|complete|clean> <file> — the ONE validator for
 # the reviewer's structured output. `schema` enforces codex-review-schema.json
 # locally (the CLI's schema request alone does not establish valid output),
@@ -431,7 +431,7 @@ while [[ $# -gt 0 ]]; do
     --require)        REQUIRED=1; shift ;;
     --claim)          CLAIM="$2"; shift 2 ;;
     --repro)          REPRO="$2"; shift 2 ;;
-    -h|--help)        sed -n '2,71p' "${BASH_SOURCE[0]}" || exit 3; exit 0 ;;
+    -h|--help)        sed -n '2,71p' "$gate_path" || exit 3; exit 0 ;;
     *)                red "Unknown arg: $1 (try --help)"; exit 64 ;;
   esac
 done
@@ -497,9 +497,9 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || degrade "not inside a git
 # (the repo's claude/scripts/ and the ~/.claude/scripts symlink farm), so a
 # plain dirname is sufficient and portable — no readlink -f (absent on stock
 # macOS).
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}" && printf .)" || exit 2
+SCRIPT_DIR="$(dirname "$gate_path" && printf .)" || exit 2
 SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
-SCRIPT_DIR="$(cd -- "$SCRIPT_DIR" && pwd && printf .)" || exit 2
+SCRIPT_DIR="$(cd -P -- "$SCRIPT_DIR" && pwd -P && printf .)" || exit 2
 SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
 SCHEMA="$SCRIPT_DIR/codex-review-schema.json"
 RECEIPT_HELPER="$SCRIPT_DIR/review-receipt.py"

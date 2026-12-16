@@ -425,6 +425,32 @@ retry_status=$?
 assert "relative retry with CDPATH rejects missing library" "[[ $retry_status == 3 ]]"
 assert "relative retry with CDPATH retires approval" '! prior_receipt_valid'
 assert "relative retry never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
+# The filesystem follows the link before resolving "..". A logical cd
+# would instead load the decoy beside the link.
+mkdir "$R/.git/partial/nested" || exit 1
+ln -s partial/nested "$R/.git/via" || exit 1
+echo 'from pathlib import Path; Path(".git/decoy").touch()' > "$R/.git/review-receipt.py"
+check "seed approval before physical retry" 0 "Review receipt recorded" --committed --require --no-issues
+assert "approval usable before physical retry" prior_receipt_valid
+rm -f "$CODEX_FAKE_DIR/invoked"
+(cd "$R" && HOME="$TEST_HOME" bash .git/via/../codex-review-gate.sh --committed --require --no-issues) >/dev/null 2>&1
+retry_status=$?
+assert "retry through a directory link rejects missing library" "[[ $retry_status == 3 ]]"
+assert "retry uses the installed helper" '[[ ! -e "$R/.git/decoy" ]] && ! prior_receipt_valid'
+assert "physical retry never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
+# A relative installation named "-" must not select OLDPWD or become
+# an option to sed or Python.
+check "seed approval before dash retry" 0 "Review receipt recorded" --committed --require --no-issues
+assert "approval usable before dash retry" prior_receipt_valid
+ln -s .git/partial "$R/-" || exit 1
+(cd "$R" && bash -- -/codex-review-gate.sh --help) >/dev/null 2>&1
+help_status=$?
+assert "help reads the dash installation" "[[ $help_status == 0 ]]"
+(cd "$R" && OLDPWD="$R/.git" HOME="$TEST_HOME" bash -- -/codex-review-gate.sh --committed --require --no-issues) >/dev/null 2>&1
+retry_status=$?
+unlink "$R/-" || exit 1
+assert "dash retry rejects missing library" "[[ $retry_status == 3 ]]"
+assert "dash retry uses the installed helper" '[[ ! -e "$R/.git/decoy" ]] && ! prior_receipt_valid'
 rm -rf "$R"
 
 bash_gate_help() {
