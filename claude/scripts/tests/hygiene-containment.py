@@ -74,6 +74,7 @@ class Containment(unittest.TestCase):
         self.scan = home / "dev"
         self.repo = repo = self.scan / "sample"
         self.scan.mkdir()
+        self.cron = ROOT / "claude/scripts/hygiene-cron.sh"
         self.record_args = ["--check", "--all", self.scan, "--records"]
         self.log = home / ".local/state/hygiene"
         self.log.mkdir(parents=True)
@@ -131,7 +132,7 @@ class Containment(unittest.TestCase):
         }
 
     def invoke(self, *args, cron=False, **env):
-        script = ROOT / ("claude/scripts/hygiene-cron.sh" if cron else "git-hygiene.sh")
+        script = self.cron if cron else ROOT / "git-hygiene.sh"
         before = snapshot(self.scan)
         recovery = self.recovery_files()
         proc = subprocess.run(
@@ -1048,19 +1049,12 @@ esac""",
         helper = self.worktree_helper()
         archive = self.log / "worktree-archive"
         reports = {}
-        for action, filename in (
-            ("inventory", "worktrees.json"),
-            ("expire", "retired-worktrees.json"),
-        ):
+        files = {"inventory": "worktrees.json", "expire": "retired-worktrees.json"}
+        for action, filename in files.items():
             args = [action, "--root", str(self.scan)]
             if action == "expire":
-                args += [
-                    "--archive-dir",
-                    str(archive),
-                    "--older-than",
-                    "30d",
-                    "--trust-process-manager",
-                ]
+                args += ["--archive-dir", str(archive)]
+                args += ["--older-than", "30d", "--trust-process-manager"]
             raw = subprocess.check_output(
                 [sys.executable, helper, *args], cwd=self.home, env=self.env, timeout=10
             )
@@ -1650,6 +1644,11 @@ if action == os.environ.get("FAIL_REPORT"):
 
     @timer
     def test_timer(self):
+        install = self.home / "timer\n"
+        install.mkdir()
+        for name in (self.cron.name, "hygiene_reports.py", "hygiene_supervisor.py"):
+            shutil.copy2(self.cron.with_name(name), install)
+        self.cron = install / self.cron.name
         archive = self.log / "worktree-archive"
         archive.mkdir(mode=0o700)
         recovery = archive / "recovery.json"

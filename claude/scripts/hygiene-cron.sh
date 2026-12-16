@@ -39,7 +39,12 @@ for trace in "${!GIT_TRACE@}"; do unset "$trace" || exit 74; done
 # Unsetting alone restores trace2 targets from the user Git configuration.
 export GIT_TRACE2=0 GIT_TRACE2_EVENT=0 GIT_TRACE2_PERF=0
 umask 077
-here="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || exit 74
+# Resolve the launcher itself. The suffix protects trailing newlines in its directory.
+here="$(python3 -IBS -c '
+import os, pathlib, sys
+sys.stdout.buffer.write(os.fsencode(pathlib.Path(sys.argv[1]).resolve(strict=True).parent) + b"/.")
+' "${BASH_SOURCE[0]}")" || exit 74
+[[ "$here" == /*/. ]] || exit 74
 reports="$here/hygiene_reports.py"
 mkdir -p "$LOG_DIR" || exit 74
 
