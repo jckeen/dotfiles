@@ -6,8 +6,10 @@ here="$(python3 -IBS -c '
 import os, pathlib, sys
 sys.stdout.buffer.write(os.fsencode(pathlib.Path(sys.argv[1]).resolve(strict=True).parent) + b"/.")
 ' "${BASH_SOURCE[0]}")"
-python3 -IB "$here/hygiene-containment.py" "$BASH"
+# Use repository paths for test discovery, resolving each beside the launcher.
+run_suite() { python3 -IB "$here/${1##*/}" "${@:2}"; }
+run_suite claude/scripts/tests/hygiene-containment.py "$BASH"
 platform="$(uname -s)"
 if [[ "$platform" == Linux ]]; then
-  python3 -IB "$here/hygiene-supervisor.test.py"
+  run_suite claude/scripts/tests/hygiene-supervisor.test.py
 fi
