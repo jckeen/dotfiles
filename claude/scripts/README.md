@@ -28,7 +28,7 @@ Run Claude Code headless on your repos — scheduled or on-demand.
 | `run-tests.sh` | Runs this repo's own suites — the same enumeration `check-tests-wired.sh` asserts is wired into CI (`tests/*.test.sh`, `tests/*.test.py`), each suite named by its filename without the `.test.*` suffix; two files deriving one name (`foo.test.sh` beside `foo.test.py`) fail discovery in every mode, naming both, since a name must select exactly one file (#518). `--list` prints the selected names and runs nothing (so `--list --changed` is how the mapping is inspected); positional names run a subset; `--changed [--base <ref>]` runs only the suites this branch's diff can affect, applying every mapping rule to each changed path: it *is* a suite's test file, it is named inside one (so a suite that imports another's fixtures is selected too), it is named inside any tracked non-test file (followed transitively to a fixpoint, so a shared library like `gate-lib.sh` or the root `lib-symlinks.sh` reaches its callers' callers' suites), or its stem names one; a changelog fragment (`changelog.d/*.md`) is test-free, so it selects nothing and never widens the run, and a diff of only fragments runs no suite (no other Markdown is exempt); `--verbose` streams every suite instead of only the failures. Without it, each suite's `PASS`/`FAIL` line prints as the suite finishes and a suite still running prints `… still running: <name> (Ns)` every `RUN_TESTS_HEARTBEAT` seconds (default 30), so a long run is visibly alive (#650). Every suite runs with `GIT_CEILING_DIRECTORIES` extended by the resolved `/tmp`, `/var/tmp` and `$TMPDIR`, so a fixture's Git discovery never reaches a repository at a temp root — such as the `/tmp/.git` Codex's sandbox creates (#621). Selecting nothing is never a green run: an unknown name and an empty `tests/` fail, and an unresolvable base, an empty diff, or *any single* changed path that reaches no suite — a deleted or renamed suite included — widens the run to every suite, since one mappable path must not speak for an unmapped sibling. The walk costs a few seconds per changed path, so a wide diff spends ~a minute deciding before it runs anything. The `*.property.test.py` suites are reported as a named SKIP when Hypothesis is absent — they fail loudly by design, which is right for CI and would make every fresh clone red. Checkers are not run here; CI runs them beside the suites. `.review-test` points `review-and-push.sh` at this script. Tests: `tests/run-tests.test.sh` | Read-only (runs the suites) | No |
 | `sync-plugins.sh` | Installs plugins listed in `$DOTFILES_DIR/claude/plugins.txt` that are not yet installed; idempotent. Installs both manifest sections — `[global]` and `[per-project]` (issue #214) — and runs `claude plugin disable --scope user` on each `[per-project]` plugin it installs, because install enables it globally (#720; `setup.sh` §3b does the same through `manifest_per_project_plugins` in `lib-checks.sh`); enablement scoping lives in settings.json `enabledPlugins` and is checked by `PluginDriftCheck.hook.ts`. Installs are user-scope, so both this script's fast path and that hook count user-scope installs only and ignore `--scope project` plugins. Honours the saved agent-service selection (`lib-services.sh`): nothing when Claude Code is deselected, no `*@openai-codex` plugin when Codex is. Uninstalls the user-scope install of any plugin named by a `# removed: <id>` manifest line — never one merely absent from the manifest. Auto-run by `cc` at launch (pre-exec, so installs apply to the session being started); fast-path exits silently when there's no drift. Tests: `tests/plugin-drift.test.sh` (fast path + drift hook) | Install (calls `claude plugin install` / `disable` / `uninstall`) | No file edits — updates plugin state |
 | `link-claude-profile.sh` | Wires a second Claude Code config directory for a second account: links the account-neutral entries (settings, instructions, skills, agents, plugins, `projects/`, `file-history/`, and the `todos/` and `tasks/` session sidecars; `session-env/` stays per account) to `~/.claude` and copies user-scope MCP servers from `~/.claude.json`. Never overwrites a real file, populated directory or foreign link — it reports and exits 1. `--check` reports without writing. Run by `ccw` before every launch. Tests: `tests/claude-profile.test.sh` | Install (creates symlinks) | Only inside the profile directory |
-| `check-doc-truth.sh` | Portable doc-contract checker (ADR 0005); asserts every tracked `*.md` is declared in a tier, HISTORICAL docs carry a point-in-time marker, relative links in LIVING/GENERATED docs resolve, and BANNED patterns are absent from their scoped tiers. Vendored into other repos by `/drift-sweep`, so unlike the rest of this directory it holds to a bash 3.2 floor — the macOS system bash (#424); it runs in the `doc-truth` job, a required status check, and the `doc-truth (bash 3.2)` job runs it and its tests again against a real 3.2.57. Tests: `tests/doc-truth.test.sh` | Read-only | No |
+| `check-doc-truth.sh` | Checks coverage, history banners, links and banned patterns against verified worktree files. Before vendoring the standalone script, provision Bash, Python, Git and grep on developer machines and CI runners. See the script header for minimum versions and [ADR 0011](../../docs/adr/0011-doc-truth-inputs.md) for migration and size limits. Run `tests/doc-truth.test.sh` to exercise the checker and isolated input fixtures. | Read-only | No |
 | `gen-instruction-files.sh` | Builds the global instruction files — its own `TARGET` map is the authoritative list, currently the three local ones plus the root `AGENTS.md` cloud-agent brief — from the canonical sources in `agents/canon/` (ADR 0007) — shared rule blocks in `CANON.md`, per-tool voice in `fragments/`. `--check` verifies the committed artifacts are byte-current (run in CI via `check-agent-parity.sh`). Tests: `tests/agent-parity.test.sh` | Build (writes the three generated files) | Yes — regenerates committed artifacts |
 | `gen-agentpack.sh` | Generates `claude/AGENTPACK.yaml` (the AgentPack manifest) from the live frontmatter of `claude/skills/*/SKILL.md` and `claude/agents/*.md` plus the hand-maintained fragment `claude/agentpack-meta.json`, so the manifest can't drift from the source (issue #207). `--check` (run in CI) exits 1 if the committed manifest is stale | Generate | Yes — rewrites `claude/AGENTPACK.yaml` |
 | `check-tests-wired.sh` | Fails when a test file under `claude/scripts/tests/` or `codex/tests/` is run by no workflow: every enumerated path must appear in `ci.yml` or `smoke-install.yml` with YAML comments stripped, or in a test file those workflows already run (one level of transitivity). `OPT_OUT` lists the tests that cannot run in CI, each with its reason. Runs in the `checks` shards. Tests: `tests/check-tests-wired.test.sh` | Read-only | No |
@@ -690,6 +690,57 @@ Getting started:
 6. **Go deeper when comfortable**: `./overnight.sh --deep` (writes tests + fixes issues)
 7. **Morning review**: `./review-and-push.sh /path/to/repo` (AI reviews changes, prompts before push)
 8. **Schedule with cron** when you trust the workflow (see Scheduling section above)
+
+## Daily branch and settings reports
+
+Install `gh-bootstrap.sh`, `git-hygiene.sh`, `hygiene-cron.sh`, its sibling
+Python modules and the service unit together. The timer checks the exit
+status, counts and end marker from `gh-bootstrap.sh --check --all DIR --records`.
+A failed settings check preserves `~/.local/state/hygiene/status.json`,
+allows independent reports and fails the run. Check timestamps and `cron.log`.
+`hygiene-status.sh --status` lists skips separately and reports unavailable
+settings without jq. Large summaries need no temporary file.
+
+Only one unambiguous GitHub.com HTTPS or Git SSH origin qualifies. The
+timer verifies response identity and field types. It skips unsupported,
+rewritten or URL-less origins and unavailable settings, omitting directories
+without an origin. Interactive settings commands are unchanged. Keep state
+private and stable. The timer refuses linked log and status files, ignores
+Git trace destinations and replaces snapshots atomically.
+
+The scheduled reports require Linux with a visible `/proc`. Run trusted
+foreground helpers that keep descendants in their process group. Each
+stage has a deadline. The supervisor limits combined captured output and
+diagnostics per helper to the byte budget in `hygiene_supervisor.py`.
+Branch audit streams directly to the log. On timeout or capture overflow
+the supervisor discards buffered output and stops its own group.
+A failed settings or branch scan makes the run fail. A completed audit
+with repository errors still permits expiry reporting. Failure to start
+or finish the audit stops the run before expiry. Scheduled audits require
+Git on PATH even for an empty directory. The scan root must be readable
+and searchable. Git runs from the caller’s directory. Expirable entries need
+a directory in the private archive with a recovery file and a checkout
+containing a regular Git metadata file. An unavailable worktree helper
+or discovery error preserves the affected snapshot and logs the failure.
+Release and archive identities must remain distinct after invalid UTF-8
+bytes become replacement characters for display.
+Output errors, cancellation or uncertain cleanup stop further scans.
+After the helper exits, the supervisor checks that its group is gone.
+Slow zombie reaping or a reused group ID can stop the run conservatively.
+A detached process that closes the report pipes can escape detection.
+The systemd service timeout bounds the whole run, including publication.
+Reload the user service manager after installing the updated unit.
+
+Branch inventory covers immediate directories, including hidden ones,
+and skips directory symlinks. The settings scan follows the existing
+`--all` scope of visible directories, including directory symlinks.
+Audit and dry runs report local branch tips only. Live clean and prune
+requests are paused until exclusive access can be established.
+The timer disables Git transports and lazy fetching for local worktree
+reports. Missing promised objects can leave a checkout marked for retention.
+
+Inventory and expiry publish separately. Failed writes stop the timer.
+Inspect any leftover temporary files before retrying. The timer refuses reuse.
 
 ## Worktree lifecycle
 
