@@ -493,17 +493,6 @@ GATE_REVIEWER=codex GATE_CLI=codex
 GATE_MODEL_EVIDENCE="Codex CLI configuration default; actual model unobserved"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || degrade "not inside a git work tree."
 
-# The schema and gate-lib.sh ship beside this script in BOTH install locations
-# (the repo's claude/scripts/ and the ~/.claude/scripts symlink farm), so a
-# plain dirname is sufficient and portable — no readlink -f (absent on stock
-# macOS).
-SCRIPT_DIR="$(dirname "$gate_path" && printf .)" || exit 2
-SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
-SCRIPT_DIR="$(cd -P -- "$SCRIPT_DIR" && pwd -P && printf .)" || exit 2
-SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
-SCHEMA="$SCRIPT_DIR/codex-review-schema.json"
-RECEIPT_HELPER="$SCRIPT_DIR/review-receipt.py"
-
 # Retire this lane before loading policy. A partial install must not leave
 # a previous approval usable. The receipt helper owns the lock and layout.
 if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$RECEIPT_HELPER" ]] ||
@@ -512,6 +501,9 @@ if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$RECEIPT_HELPER" ]] ||
   exit 3
 fi
 
+# Resolve the absolute path only after retirement. The initial helper
+# path already follows the filesystem, including directory links and "..".
+SCRIPT_DIR="${gate_path%/*}"
 # No attempt or output to clean up yet. Bash 3.2 can exit successfully
 # during a failed source. Normalize every premature exit here, including
 # cancellation, without invalidating a newer attempt in the EXIT handler.
@@ -522,6 +514,12 @@ library_failure() {
 }
 trap library_failure EXIT
 trap 'exit 3' INT TERM HUP QUIT TSTP
+SCRIPT_DIR="$(dirname "$gate_path" && printf .)" || exit 3
+SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
+SCRIPT_DIR="$(cd -P -- "$SCRIPT_DIR" && pwd -P && printf .)" || exit 3
+SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
+SCHEMA="$SCRIPT_DIR/codex-review-schema.json"
+RECEIPT_HELPER="$SCRIPT_DIR/review-receipt.py"
 unset GATE_LIBRARY_READY
 unset -f gate_codex_instruction_surface
 [[ -f "$SCRIPT_DIR/gate-lib.sh" && -r "$SCRIPT_DIR/gate-lib.sh" ]] || exit 3

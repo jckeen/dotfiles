@@ -425,6 +425,26 @@ retry_status=$?
 assert "relative retry with CDPATH rejects missing library" "[[ $retry_status == 3 ]]"
 assert "relative retry with CDPATH retires approval" '! prior_receipt_valid'
 assert "relative retry never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
+# A valid attempt must retire the old receipt even if the installation
+# directory cannot subsequently be resolved for loading the policy.
+for fault in dirname cd pwd; do
+  check "seed approval before failed $fault" 0 "Review receipt recorded" --committed --require --no-issues
+  assert "approval usable before failed $fault" prior_receipt_valid
+  rm -f "$CODEX_FAKE_DIR/invoked"
+  (
+    cd "$R" || exit 1
+    case "$fault" in
+      dirname) dirname() { return 9; }; export -f dirname ;;
+      cd) cd() { return 9; }; export -f cd ;;
+      pwd) pwd() { return 9; }; export -f pwd ;;
+    esac
+    HOME="$TEST_HOME" bash .git/partial/codex-review-gate.sh --committed --require --no-issues
+  ) >/dev/null 2>&1
+  retry_status=$?
+  assert "failed $fault blocks retry" "[[ $retry_status == 3 ]]"
+  assert "failed $fault retires approval" '! prior_receipt_valid'
+  assert "failed $fault never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
+done
 # The filesystem follows the link before resolving "..". A logical cd
 # would instead load the decoy beside the link.
 mkdir "$R/.git/partial/nested" || exit 1
