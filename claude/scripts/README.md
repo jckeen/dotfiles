@@ -680,7 +680,10 @@ foreground helpers that keep descendants in their process group. Each
 stage has a deadline. On timeout the supervisor discards buffered output
 and stops its own group. A failed settings or branch scan makes the run
 fail. An unavailable worktree helper leaves the previous snapshot in place
-and logs the failure. Check the log before relying on retained reports.
+and logs the failure. Even partial repository discovery errors prevent
+publication of the affected worktree report. Check the log before relying
+on retained reports. Release and archive identities must be unambiguous
+after invalid bytes are replaced for display.
 Output errors, cancellation or uncertain cleanup stop further scans.
 After the helper exits, the supervisor checks that its group is gone.
 Slow zombie reaping or a reused group ID can stop the run conservatively.

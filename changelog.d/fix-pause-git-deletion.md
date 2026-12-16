@@ -29,3 +29,6 @@
 - The timer checks for surviving group members before continuing. It logs
   missing worktree helpers and rejects duplicate releases, repeated archive
   entries and orphan registrations carrying recovery metadata.
+- Partial or failed worktree discovery preserves prior reports. The publisher
+  checks the displayed paths for conflicting release and archive identities.
+  Timer integration tests require Linux and a supported Bash.

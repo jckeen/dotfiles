@@ -13,6 +13,9 @@ import unittest
 
 SHELL = sys.argv.pop(1)
 BASH3 = subprocess.check_output([SHELL, "-c", 'echo "${BASH_VERSINFO[0]}"']).strip() == b"3"
+timer = unittest.skipUnless(
+    sys.platform.startswith("linux") and not BASH3, "Linux timer requires Bash 4 or later"
+)
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -218,6 +221,7 @@ class Containment(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(self.tip, result.stdout)
 
+    @timer
     def test_log_initialization_stops_timer(self):
         self.tool("gh-bootstrap.sh", 'touch "$HOME/contact"')
         self.tool("git-hygiene.sh", 'touch "$HOME/contact"; echo leaked')
@@ -355,7 +359,7 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
         self.assertEqual(p.returncode, 74)
         self.assertFalse((self.home / "contact").exists())
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_timer_transient_output_failure(self):
         # Limit only audit output. The timer can still write to its own log.
         self.worktree_helper()
@@ -389,7 +393,11 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
                 )
                 self.assertEqual(expiry.read_bytes(), b"previous")
                 self.assertEqual(result.returncode, 74)
-                self.assertIn("worktrees", json.loads((self.log / "worktrees.json").read_bytes()))
+                inventory = (self.log / "worktrees.json").read_bytes()
+                if stream == "stderr":
+                    self.assertEqual(inventory, b"previous")  # Discovery also failed.
+                else:
+                    self.assertIn("worktrees", json.loads(inventory))
 
     def fake_records(self, data, code=0):
         (self.home / "records").write_bytes(data)
@@ -480,7 +488,6 @@ touch "$HOME/contact"; exit 2
         (self.home / "git").unlink()  # Real Git against the private checkout and its worktree.
         args = ["--check", "--all", self.scan, "--records"]
         queries = self.home / "queries"
-        status = self.log / "status.json"
         self.git(
             "remote", "add", "origin", "git@github.com:org/linked.git", cwd=self.home / "origin"
         )
@@ -497,21 +504,6 @@ touch "$HOME/contact"; exit 2
                 self.assertEqual(self.report.read_bytes(), b"earlier recovery\n")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, records(*[(b"clean", b"org/sample", 0)] * 2))
-        for override in (
-            {"GIT_DIR": str(self.home / "origin/.git")},
-            {"GIT_WORK_TREE": str(self.home / "origin")},
-            {
-                "GIT_CONFIG_COUNT": "1",
-                "GIT_CONFIG_KEY_0": "remote.origin.url",
-                "GIT_CONFIG_VALUE_0": "git@github.com:org/linked.git",
-            },
-        ):
-            with self.subTest(override=override):
-                queries.write_bytes(b"")
-                status.write_bytes(b"previous")
-                self.assertNotEqual(self.invoke(cron=True, **override).returncode, 0)
-                self.assertEqual(queries.read_bytes(), b"")
-                self.assertEqual(status.read_bytes(), b"previous")
         for url in (
             "/srv/mirrors/org/sample.git",
             "https://example.org/org/sample.git",
@@ -532,6 +524,32 @@ touch "$HOME/contact"; exit 2
                 self.assertEqual(
                     result.stdout, records((b"skipped", b"linked", 0), (b"skipped", b"sample", 0))
                 )
+
+    @timer
+    def test_timer_rejects_git_overrides(self):
+        self.producer()
+        (self.home / "git").unlink()
+        self.git("remote", "set-url", "origin", "https://github.com/org/sample.git")
+        self.git(
+            "remote", "add", "origin", "git@github.com:org/linked.git", cwd=self.home / "origin"
+        )
+        queries = self.home / "queries"
+        status = self.log / "status.json"
+        for override in (
+            {"GIT_DIR": str(self.home / "origin/.git")},
+            {"GIT_WORK_TREE": str(self.home / "origin")},
+            {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "remote.origin.url",
+                "GIT_CONFIG_VALUE_0": "git@github.com:org/linked.git",
+            },
+        ):
+            with self.subTest(override=override):
+                queries.write_bytes(b"")
+                status.write_bytes(b"previous")
+                self.assertNotEqual(self.invoke(cron=True, **override).returncode, 0)
+                self.assertEqual(queries.read_bytes(), b"")
+                self.assertEqual(status.read_bytes(), b"previous")
 
     @unittest.skipIf(BASH3, "gh-bootstrap uses Bash associative arrays")
     @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
@@ -637,7 +655,7 @@ touch "$HOME/contact"; exit 2
                 sample.write_bytes(row)
                 self.assertEqual(self.bootstrap(*args).returncode, 1)
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_timer_keeps_status_on_drift_failure(self):
         # #1015. Never turn a failed or partial scan into fresh clean settings.
         reports = self.report_fixtures()
@@ -659,7 +677,7 @@ touch "$HOME/contact"; exit 2
         self.assertEqual(self.invoke(cron=True).returncode, 0)
         self.check_status(self.scan, ["org/linked"])
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_incomplete_records(self):
         status = self.log / "status.json"
         status.write_bytes(b"previous")
@@ -735,7 +753,7 @@ touch "$HOME/contact"; exit 2
         self.assertEqual(status["skipped_count"], len(skipped))
         self.assertEqual(status["skipped_repos"], list(skipped))
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_timer_json(self):
         root = self.home / 'quote" slash\\test\nline\ttab'
         root.mkdir()
@@ -765,7 +783,7 @@ touch "$HOME/contact"; exit 2
         self.assertEqual(self.invoke(cron=True).returncode, 0)
         self.check_status(self.scan, [])
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_status_failure(self):
         status = self.log / "status.json"
         status.write_bytes(b"previous")
@@ -797,7 +815,7 @@ touch "$HOME/contact"; exit 2
             status.symlink_to("/dev/full")
             self.assertEqual(self.invoke(cron=True).returncode, 74)
 
-    @unittest.skipIf(BASH3 or sys.platform != "linux", "Linux timer")
+    @timer
     def test_timer_rejects_complete_output_from_stalled_helpers(self):
         reports = self.report_fixtures()
         # Use the real supervisor with a shorter deadline for this installation.
@@ -841,7 +859,7 @@ esac""",
                     else:
                         self.assertEqual(json.loads(path.read_bytes()), expected)
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_missing_helper_preserves_and_reports_both_snapshots(self):
         inventory = self.log / "worktrees.json"
         expiry = self.log / "retired-worktrees.json"
@@ -944,7 +962,7 @@ if action == os.environ.get("FAIL_REPORT"):
             self.assertEqual(result.returncode, 74)
             self.assertEqual(target.read_bytes(), b"previous")
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_release_identity(self):
         target, _ = self.report_fixtures()["inventory"]
         # Linked checkouts can live outside the scan root, with literal whitespace.
@@ -981,7 +999,7 @@ if action == os.environ.get("FAIL_REPORT"):
             "inventory", dict(report, released=0, worktrees=[primary]), target, True
         )
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_expiry_identity(self):
         target, _ = self.report_fixtures()["expire"]
         root = self.log / "worktree-archive"
@@ -1040,7 +1058,7 @@ if action == os.environ.get("FAIL_REPORT"):
             True,
         )
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_inventory_checkout_conflicts(self):
         target, _ = self.report_fixtures()["inventory"]
         row = dict(
@@ -1057,6 +1075,11 @@ if action == os.environ.get("FAIL_REPORT"):
         stale = dict(row, disposition="retained", reason="HEAD changed")
         for rows in (
             [row, row],
+            [row, dict(row, path="/" + row["path"])],
+            [dict(row, path=row["path"] + "\ud800")],
+            [dict(row, path=row["path"] + "é"), dict(row, path=row["path"] + "\udcc3\udca9")],
+            [dict(row, path=row["path"] + "\udcfe"), dict(stale, path=row["path"] + "\udcff")],
+            [dict(row, path=row["path"] + "\ufffd"), dict(row, path=row["path"] + "\udcfe")],
             [row, dict(row, owner="other", pr=2)],
             [stale, row],
             [row, stale],
@@ -1071,6 +1094,17 @@ if action == os.environ.get("FAIL_REPORT"):
                     released=sum(r["disposition"] == "released" for r in rows),
                 )
                 self.check_report_identity("inventory", report, target, False)
+        self.check_report_identity(
+            "inventory",
+            dict(
+                errors=[],
+                worktrees=[dict(row, path=row["path"] + "\udcfe")],
+                retained=0,
+                released=1,
+            ),
+            target,
+            True,
+        )
         # Distinct repositories can both list an old checkout path.
         old = dict(primary, path=str(self.home / "old"), disposition="retained")
         self.check_report_identity(
@@ -1080,7 +1114,7 @@ if action == os.environ.get("FAIL_REPORT"):
             True,
         )
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_expiry_entry_conflicts(self):
         target, _ = self.report_fixtures()["expire"]
         root = self.log / "worktree-archive"
@@ -1125,12 +1159,96 @@ if action == os.environ.get("FAIL_REPORT"):
                 self.check_report_identity("expire", report, target, valid)
 
         check([row, row], False)
+        check([row, dict(row, archive="/" + row["archive"])], False)
+        check([dict(row, archive=row["archive"] + "\ud800")], False)
+        check([dict(row, archive=row["archive"] + "\udcfe")], True)
+        check(
+            [
+                dict(row, archive=row["archive"] + "é"),
+                dict(row, archive=row["archive"] + "\udcc3\udca9"),
+            ],
+            False,
+        )
+        for suffix in ("\udcff", "\ufffd"):
+            check(
+                [
+                    dict(row, archive=row["archive"] + "\udcfe"),
+                    dict(kept, archive=row["archive"] + suffix),
+                ],
+                False,
+            )
         check([kept, row], False)
         check([dict(orphan, path=row["path"], pr=1, age_days=55)], False)
         check([dict(orphan, path=row["path"], pr=1)], False)
         check([orphan, row, orphan, dict(kept, archive=str(root / "old"))], True)
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
+    def test_real_worktree_discovery_errors(self):
+        self.worktree_helper()
+        log = self.log / "cron.log"
+        inventory = self.log / "worktrees.json"
+        expiry = self.log / "retired-worktrees.json"
+        for complete in (True, False):
+            with self.subTest(complete=complete):
+                override = {"GIT_DIR": str(self.home / "origin/.git")} if complete else {}
+                if not complete:
+                    broken = self.scan / "broken"
+                    broken.mkdir()
+                    (broken / ".git").write_text("gitdir: missing")
+                    archive = self.log / "worktree-archive"
+                    archive.mkdir(mode=0o700)
+                    (archive / "old").mkdir()
+                inventory.write_bytes(b"prior inventory")
+                expiry.write_bytes(b"prior expiry")
+                log.write_bytes(b"")
+                result = self.invoke(cron=True, **override)
+                self.assertEqual(result.returncode, 1)
+                with self.subTest(report="inventory"):
+                    self.assertEqual(inventory.read_bytes(), b"prior inventory")
+                with self.subTest(report="expire"):
+                    self.assertEqual(expiry.read_bytes(), b"prior expiry")
+                self.check_status(self.scan, ["sample"])
+                messages = log.read_bytes()
+                self.assertIn(b"branch inventory failed", messages)
+                if not complete:
+                    self.assertIn(self.tip.encode(), messages)
+                for action in (b"inventory", b"expire"):
+                    self.assertIn(b"worktree " + action + b" unavailable", messages)
+
+    @timer
+    def test_partial_report_validation(self):
+        reports = self.report_fixtures()
+        error = dict(repo=str(self.repo), reason="discovery failed")
+        for action, (target, _) in reports.items():
+            payload = self.home / f"{action}.out"
+            original = payload.read_bytes()
+            report = json.loads(original)
+            log = self.log / "cron.log"
+            other = "inventory" if action == "expire" else "expire"
+            sibling, expected = reports[other]
+            with self.subTest(action=action):
+                try:
+                    with self.subTest(fault="field name"):
+                        self.check_report_identity(
+                            action, dict(report, future={"key\udcff": 1}), target, False
+                        )
+                    self.check_report_identity(action, dict(report, errors=[{}]), target, False)
+                    self.check_report_identity(
+                        action, dict(report, errors=[error], retained=-1), target, False
+                    )
+                    payload.write_text(json.dumps(dict(report, errors=[error])))
+                    target.write_bytes(b"previous")
+                    sibling.write_bytes(b"old")
+                    log.write_bytes(b"")
+                    self.assertEqual(self.invoke(cron=True).returncode, 0)
+                    self.assertEqual(target.read_bytes(), b"previous")
+                    self.assertEqual(json.loads(sibling.read_bytes()), expected)
+                    self.assertIn(f"worktree {action} unavailable".encode(), log.read_bytes())
+                    self.assertNotIn(b"wrote " + os.fsencode(target), log.read_bytes())
+                finally:
+                    payload.write_bytes(original)
+
+    @timer
     def test_timer_real_worktree_reports(self):
         self.git("config", "--global", "trace2.eventTarget", self.report)
         self.worktree_helper()
@@ -1154,7 +1272,7 @@ if action == os.environ.get("FAIL_REPORT"):
         self.assertFalse(expiry["applied"])
         self.assertEqual(len(expiry["entries"]), 1)
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_timer_refuses_recovery_aliases(self):
         self.worktree_helper()
         for name, ledger, kind in product(
@@ -1191,7 +1309,7 @@ if action == os.environ.get("FAIL_REPORT"):
                     recovery.write_bytes(b"history")
                     output.unlink(missing_ok=True)
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_report_publication_failure(self):
         reports = self.report_fixtures()
         # Failure to publish a report must stop subsequent scans.
@@ -1267,7 +1385,7 @@ if action == os.environ.get("FAIL_REPORT"):
                         else:
                             path.unlink(missing_ok=True)
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    @timer
     def test_timer(self):
         archive = self.log / "worktree-archive"
         archive.mkdir(mode=0o700)

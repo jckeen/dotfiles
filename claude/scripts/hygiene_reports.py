@@ -98,43 +98,145 @@ def settings(path, root, producer):
     print("written")
 
 
+def display(value):
+    # One projection for path identity checks and the published JSON.
+    return "".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in value)
+
+
+def reject_constant(value):
+    raise ValueError("invalid JSON number in worktree report")
+
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs) or any(display(key) != key for key in result):
+        raise ValueError("duplicate or undecodable field name")
+    return result
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("inconsistent worktree report")
+
+
+def count(report, key, expected):
+    require(type(report[key]) is int and report[key] == expected)
+
+
+def absolute(path):
+    # Git worktree paths are absolute and can include literal whitespace.
+    return (
+        isinstance(path, str)
+        and "\0" not in path
+        and os.path.isabs(path)
+        and not path.startswith("//")
+        and os.fsdecode(os.fsencode(path)) == path
+        and os.path.normpath(path) == path
+    )
+
+
+def object_id(value):
+    return (
+        isinstance(value, str)
+        and len(value) in (40, 64)
+        and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def positive_pr(value):
+    return type(value) is int and value > 0
+
+
+def inventory(report):
+    items = report["worktrees"]
+    require(isinstance(items, list))
+    checkouts = {}
+    for item in items:
+        require(absolute(item["path"]) and isinstance(item["reason"], str))
+        disposition, head, owner = item["disposition"], item["head"], item["owner"]
+        require(disposition in ("primary", "released", "retained"))
+        # Repositories can share stale registrations, but a release must
+        # identify one unambiguous checkout in this report.
+        # Compare the exact spelling readers will see after serialization.
+        path = display(item["path"])
+        if path in checkouts:
+            require("released" not in (checkouts[path], disposition))
+        checkouts[path] = disposition
+        # A retained checkout may still have a release marker for an older HEAD.
+        require(head is None or object_id(head))
+        if owner is None:
+            require("pr" not in item)
+        else:
+            require(disposition != "primary" and isinstance(owner, str) and owner.strip())
+            require("\0" not in owner and positive_pr(item["pr"]))
+        if disposition == "released":
+            require(owner is not None and head and head.strip("0"))
+    count(report, "released", sum(item["disposition"] == "released" for item in items))
+    count(report, "retained", sum(item["disposition"] == "retained" for item in items))
+
+
+def expiry(report, args):
+    items = report["entries"]
+    require(isinstance(items, list) and report["applied"] is False)
+    archive, window = args[4], args[6]
+    root = os.path.realpath(archive)
+    require(report["archive_dir"] == root)
+    require(window.endswith("d") and window[:-1].isascii() and window[:-1].isdigit())
+    count(report, "older_than_days", int(window[:-1]))
+    scanned = set()
+    ages = []
+    live = 0
+    for item in items:
+        folder = item["archive"]
+        require(absolute(folder) and isinstance(item["reason"], str))
+        # Unmatched registrations name the checkout's parent, possibly the
+        # archive root or a nested directory. Every scanned entry is a direct child.
+        if item["kind"] == "orphan-registration":
+            require(os.path.commonpath([root, folder]) == root)
+            require(item["path"] is None)
+        else:
+            require(folder != root and os.path.dirname(folder) == root)
+            label = display(folder)
+            require(label not in scanned)
+            scanned.add(label)
+        require(
+            item["kind"]
+            in (
+                "quarantine",
+                "interrupted-expiry",
+                "orphan-directory",
+                "orphan-registration",
+                "recovery-files",
+            )
+        )
+        if item["path"] is None:
+            require(item["pr"] is None and item["age_days"] is None)
+        else:
+            require(absolute(item["path"]) and positive_pr(item["pr"]))
+        require(item["age_days"] is None or type(item["age_days"]) is int)
+        require(item["disposition"] in ("kept", "expirable", "retained"))
+        if item["disposition"] == "expirable":
+            require(item["kind"] == "quarantine" and item["path"] is not None)
+            require(not os.path.islink(folder))
+            require(item["age_days"] is not None and item["age_days"] >= report["older_than_days"])
+        require((item["kind"] == "recovery-files") == (item["disposition"] == "kept"))
+        if item["disposition"] != "kept":
+            live += 1
+            if item["age_days"] is not None:
+                ages.append(item["age_days"])
+    count(report, "retired", live)
+    count(report, "kept", len(items) - live)
+    count(report, "expired", 0)
+    count(report, "expirable", sum(item["disposition"] == "expirable" for item in items))
+    if ages:
+        count(report, "oldest_days", max(ages))
+    else:
+        require(report["oldest_days"] is None)
+    count(report, "retained", sum(item["disposition"] == "retained" for item in items))
+
+
 def worktrees(directory, name, helper, *args):
     payload = generate([sys.executable, "-IBS", helper, *args])
-
-    def reject_constant(value):
-        raise ValueError("invalid JSON number in worktree report")
-
-    def unique(pairs):
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError("duplicate field")
-        return result
-
-    def require(condition):
-        if not condition:
-            raise ValueError("inconsistent worktree report")
-
-    def count(key, expected):
-        require(type(report[key]) is int and report[key] == expected)
-
-    def absolute(path):
-        # Git worktree paths are absolute and can include literal whitespace.
-        return (
-            isinstance(path, str)
-            and "\0" not in path
-            and os.path.isabs(path)
-            and os.path.normpath(path) == path
-        )
-
-    def object_id(value):
-        return (
-            isinstance(value, str)
-            and len(value) in (40, 64)
-            and all(c in "0123456789abcdef" for c in value)
-        )
-
-    def positive_pr(value):
-        return type(value) is int and value > 0
 
     report = json.loads(
         payload.decode("utf-8"), parse_constant=reject_constant, object_pairs_hook=unique
@@ -144,95 +246,17 @@ def worktrees(directory, name, helper, *args):
         require(isinstance(error["repo"], str) and isinstance(error["reason"], str))
 
     if args[0] == "inventory":
-        items = report["worktrees"]
-        require(isinstance(items, list))
-        checkouts = {}
-        for item in items:
-            require(absolute(item["path"]) and isinstance(item["reason"], str))
-            disposition, head, owner = item["disposition"], item["head"], item["owner"]
-            require(disposition in ("primary", "released", "retained"))
-            # Repositories can share stale registrations, but a release must
-            # identify one unambiguous checkout in this report.
-            # Compare raw paths before replacing undecodable bytes for display.
-            path = item["path"]
-            if path in checkouts:
-                require("released" not in (checkouts[path], disposition))
-            checkouts[path] = disposition
-            # A retained checkout may still have a release marker for an older HEAD.
-            require(head is None or object_id(head))
-            if owner is None:
-                require("pr" not in item)
-            else:
-                require(disposition != "primary" and isinstance(owner, str) and owner.strip())
-                require("\0" not in owner and positive_pr(item["pr"]))
-            if disposition == "released":
-                require(owner is not None and head and head.strip("0"))
-        count("released", sum(item["disposition"] == "released" for item in items))
+        inventory(report)
     else:
-        items = report["entries"]
-        require(isinstance(items, list) and report["applied"] is False)
-        archive, window = args[4], args[6]
-        root = os.path.realpath(archive)
-        require(report["archive_dir"] == root)
-        require(window.endswith("d") and window[:-1].isascii() and window[:-1].isdigit())
-        count("older_than_days", int(window[:-1]))
-        scanned = set()
-        ages = []
-        live = 0
-        for item in items:
-            folder = item["archive"]
-            require(absolute(folder) and isinstance(item["reason"], str))
-            # Unmatched registrations name the checkout's parent, possibly the
-            # archive root or a nested directory. Every scanned entry is a direct child.
-            if item["kind"] == "orphan-registration":
-                require(os.path.commonpath([root, folder]) == root)
-                require(item["path"] is None)
-            else:
-                require(folder != root and os.path.dirname(folder) == root)
-                require(folder not in scanned)
-                scanned.add(folder)
-            require(
-                item["kind"]
-                in (
-                    "quarantine",
-                    "interrupted-expiry",
-                    "orphan-directory",
-                    "orphan-registration",
-                    "recovery-files",
-                )
-            )
-            if item["path"] is None:
-                require(item["pr"] is None and item["age_days"] is None)
-            else:
-                require(absolute(item["path"]) and positive_pr(item["pr"]))
-            require(item["age_days"] is None or type(item["age_days"]) is int)
-            require(item["disposition"] in ("kept", "expirable", "retained"))
-            if item["disposition"] == "expirable":
-                require(item["kind"] == "quarantine" and item["path"] is not None)
-                require(not os.path.islink(folder))
-                require(
-                    item["age_days"] is not None and item["age_days"] >= report["older_than_days"]
-                )
-            require((item["kind"] == "recovery-files") == (item["disposition"] == "kept"))
-            if item["disposition"] != "kept":
-                live += 1
-                if item["age_days"] is not None:
-                    ages.append(item["age_days"])
-        count("retired", live)
-        count("kept", len(items) - live)
-        count("expired", 0)
-        count("expirable", sum(item["disposition"] == "expirable" for item in items))
-        if ages:
-            count("oldest_days", max(ages))
-        else:
-            require(report["oldest_days"] is None)
-    count("retained", sum(item["disposition"] == "retained" for item in items))
+        expiry(report, args)
 
-    # Escape lone surrogates from filesystem decoding as display replacements.
+    # Even partial discovery can change the classification of an archive.
+    # A well-formed but incomplete report cannot supersede the prior snapshot.
+    if report["errors"]:
+        print("unavailable")
+        return
     text = json.dumps(report, ensure_ascii=False, allow_nan=False)
-    data = ("".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in text) + "\n").encode()
-
-    publish(directory, name, data)
+    publish(directory, name, (display(text) + "\n").encode())
     print("written")
 
 
