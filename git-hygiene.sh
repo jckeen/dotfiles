@@ -99,6 +99,7 @@ exec python3 -IBS - "$ROOT" "$invocation" <<'PYTHON' || exit 74
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -167,6 +168,11 @@ def deliver(text, fd=1):
             pass
     sys.exit(74)
 
+
+# Empty scans cannot rely on observe() to discover a missing dependency.
+if scheduled and not os.path.isfile(shutil.which("git") or ""):
+    deliver("Git executable unavailable for branch inventory", fd=2)
+    sys.exit(1)
 
 failed = False
 try:

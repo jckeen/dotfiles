@@ -39,3 +39,5 @@
 - Expiry reporting requires a completed branch audit. The timer checks
   quarantine directories, checkout and recovery files before publishing
   expirable entries. Status reports unavailable settings when jq is missing.
+- Scheduled audits check for Git even on empty scans. A configured
+  origin without a fetch URL no longer interrupts other settings checks.

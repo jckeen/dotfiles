@@ -526,6 +526,42 @@ touch "$HOME/contact"; exit 2
                     result.stdout, records((b"skipped", b"linked", 0), (b"skipped", b"sample", 0))
                 )
 
+    @unittest.skipIf(BASH3, "gh-bootstrap uses Bash associative arrays")
+    def test_origin_without_fetch_url(self):
+        self.producer()
+        (self.home / "git").unlink()
+        self.git("remote", "set-url", "origin", "https://github.com/org/sample.git")
+        for name, value in (
+            ("pushurl", "https://github.com/org/linked.git"),
+            ("fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ):
+            repo = self.scan / name
+            self.git("init", "-q", repo)
+            self.git("config", "remote.origin." + name, value, cwd=repo)
+        rewrite = "url.https://github.com/org/linked.git.insteadOf"
+        self.git("config", rewrite, "origin", cwd=self.scan / "fetch")
+        args = ["--check", "--all", self.scan, "--records"]
+        clean = (b"clean", b"org/sample", 0)
+        result = self.bootstrap(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            records((b"skipped", b"fetch", 0), clean, (b"skipped", b"pushurl", 0), clean),
+        )
+        self.assertEqual((self.home / "queries").read_bytes(), b"repos/org/sample\n" * 2)
+        self.tool(
+            "git",
+            r"""if [ "$2" = "$HOME/dev/pushurl" ]; then
+    if [ "$5" = get-url ]; then exit 2; fi
+    if [ "$BAD_LIST" = yes ] && [ "$#" = 4 ]; then printf '\norigin\n'; exit 0; fi
+fi
+exec "$HOME/local-git" "$@" """,
+        )
+        self.assertEqual(self.bootstrap(*args).stdout, result.stdout)
+        bad = self.bootstrap(*args, BAD_LIST="yes")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertEqual(bad.stdout, b"")
+
     @timer
     def test_timer_rejects_git_overrides(self):
         self.producer()
@@ -733,6 +769,25 @@ touch "$HOME/contact"; exit 2
                 env={**self.env, "PATH": str(self.home)},
             )
             self.assertEqual(result, b"settings unavailable\n")
+
+    @timer
+    def test_scheduled_audit_requires_git_even_without_repositories(self):
+        root = self.home / "empty"
+        root.mkdir()
+        (self.home / "python3").symlink_to(sys.executable)
+        git = self.home / "git"
+        for linked in (False, True):
+            if linked:
+                (root / "excluded").symlink_to(self.repo)
+            for mode in ("missing", "nonexecutable", "available"):
+                with self.subTest(linked=linked, mode=mode):
+                    git.unlink(missing_ok=True)
+                    if mode != "missing":
+                        self.tool("git", ': > "$HOME/contact"')
+                        if mode == "nonexecutable":
+                            git.chmod(0o600)
+                    result = self.invoke("--scheduled-audit", root, PATH=str(self.home))
+                    self.assertEqual(result.returncode, 40 if mode == "available" else 1)
 
     @timer
     def test_incomplete_audit_preserves_expiry(self):

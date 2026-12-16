@@ -256,23 +256,32 @@ def origin(entry):
         return subprocess.run(git + list(args), capture_output=True,
                               env=dict(os.environ, LC_ALL="C"))
 
-    resolved = lookup("remote", "get-url", "origin")
-    if resolved.returncode == 2 and not resolved.stdout and resolved.stderr in (
-            b"", b"error: No such remote 'origin'\n"):
-        # Confirm absence separately. A failed URL lookup alone isn't evidence.
+    def listed():
         listing = lookup("remote")
         listing.check_returncode()
         names = listing.stdout
-        if (not listing.stderr and (not names or names.endswith(b"\n"))
-                and b"origin" not in names.split(b"\n")):
+        records = names.split(b"\n")
+        if listing.stderr or records.pop() or b"\0" in names or b"" in records or records.count(b"origin") > 1:
+            raise ValueError("invalid remote list")
+        return b"origin" in records
+
+    resolved = lookup("remote", "get-url", "origin")
+    missing = resolved.returncode == 2 and not resolved.stdout and resolved.stderr in (
+        b"", b"error: No such remote 'origin'\n")
+    if missing:
+        if not listed():
             return None
-    resolved.check_returncode()
-    if resolved.stderr or not resolved.stdout.endswith(b"\n") or b"\0" in resolved.stdout:
+    elif (resolved.returncode or resolved.stderr or not resolved.stdout.endswith(b"\n")
+          or b"\0" in resolved.stdout):
         raise ValueError("invalid origin lookup")
 
     # Require one configured checkout URL, including any global/system
     # alternatives in the ambiguity check. Reject insteadOf redirection.
     config = lookup("config", "--show-scope", "--null", "--get-all", "remote.origin.url")
+    # A push-only or refspec-only origin can resolve to its name, even rewritten.
+    if config.returncode == 1 and not config.stderr and not config.stdout and (missing or listed()):
+        return entry.name, False
+    resolved.check_returncode()
     config.check_returncode()
     if config.stderr or not config.stdout.endswith(b"\0"):
         raise ValueError("invalid origin config")

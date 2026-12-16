@@ -668,7 +668,8 @@ returns a failure. Check the timestamp and `cron.log` in the same directory.
 Without jq it reports cached settings as unavailable.
 The timer checks only a single unambiguous GitHub.com HTTPS or Git SSH
 origin. Unsupported origins, rewritten URLs and repositories with no
-visible settings are skipped. Directories without an origin are omitted.
+visible settings are skipped. A listed origin without a fetch URL is also
+skipped. Directories without an origin are omitted.
 The interactive settings commands retain their existing behavior.
 Invalid UTF-8 in display names becomes the Unicode replacement character.
 The settings check verifies repository identity and field types in the raw
@@ -684,9 +685,11 @@ Branch audit streams directly to the log. On timeout or capture overflow
 the supervisor discards buffered output and stops its own group.
 A failed settings or branch scan makes the run fail. A completed audit
 with repository errors still permits expiry reporting. Failure to start
-or finish the audit stops the run before expiry. Expirable entries need
+or finish the audit stops the run before expiry. Scheduled audits require
+Git on PATH even for an empty directory. Expirable entries need
 a directory in the private archive with a recovery file and a checkout
-containing a regular Git metadata file. An unavailable worktree helper leaves the previous snapshot in place
+containing a regular Git metadata file. An unavailable worktree helper
+leaves the previous snapshot in place
 and logs the failure. Even partial repository discovery errors prevent
 publication of the affected worktree report. Check the log before relying
 on retained reports. Release and archive identities must be unambiguous
