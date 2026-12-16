@@ -182,9 +182,14 @@ class Containment(unittest.TestCase):
 
     def test_closed_diagnostics(self):
         cmd = [SHELL, "-c", 'exec "$@" 2>&-', "test", SHELL, ROOT / "git-hygiene.sh"]
-        for args in (["clean"], ["audit", "prune"], ["audit", self.home / "missing"]):
+        self.env["PATH"] = str(self.home)  # Includes no Python for the normal audit.
+        self.assertEqual(self.invoke("audit").returncode, 127)
+        for args in (["clean"], ["audit", "prune"], ["audit", self.home / "missing"], ["audit"]):
             result = subprocess.run([*cmd, *args], env=self.env, capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 74)
+        (self.home / "python3").touch()
+        denied = subprocess.run([*cmd, "audit"], env=self.env, capture_output=True, timeout=5)
+        self.assertEqual(denied.returncode, 74)
 
     def test_decimal_settings_counts(self):
         (self.home / "jq").symlink_to(shutil.which("jq"))

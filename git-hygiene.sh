@@ -26,8 +26,7 @@ Local observations require Python 3 and Git. Missing refs may be omitted by Git.
 EOF
 }
 
-# Private timer invocation. Its directory is literal, even if it resembles
-# an option. Only the final Python exit below acknowledges a completed scan.
+# The scheduled directory is literal, even if it resembles an option.
 invocation=manual
 if [[ "${1:-}" == --scheduled-audit ]]; then
   [[ $# -eq 2 && -n "${2:-}" ]] || exit 1
@@ -85,12 +84,11 @@ fi
 
 ROOT="${ROOT:-$HOME/dev}"
 
-# A ROOT that doesn't exist would silently scan zero repos (#196) — fail loudly.
 [[ -d "$ROOT" ]] || { diagnose "error: no such directory: $ROOT"; usage >&2; exit 1; }
 
-# Explicit gitdir prevents discovery of an enclosing repository. Do not
-# read commit objects, resolve remotes, refresh the index or run status.
-exec python3 -IBS - "$ROOT" "$invocation" <<'PYTHON' || exit 74
+inventory_status=0
+# Keep the parent to diagnose launch errors even if exec would exit Bash.
+python3 -IBS - "$ROOT" "$invocation" <<'PYTHON' || inventory_status=$?
 import os
 from pathlib import Path
 import re
@@ -190,7 +188,8 @@ for entry in entries:
     for line in lines:
         oid, name = line.split(b"\t")
         deliver(f"  {oid.decode('ascii')} {ascii(os.fsdecode(name))}")
-# Public statuses stay 0/1. The timer reserves 40/41 so a startup error
-# or early interpreter exit cannot be confused with either scan result.
+# Only the scheduled timer consumes the 40/41 acknowledgement.
 sys.exit((40 if scheduled else 0) + int(failed))
 PYTHON
+case "$inventory_status" in 1|126|127) diagnose "Branch inventory failed" ;; esac
+exit "$inventory_status"
