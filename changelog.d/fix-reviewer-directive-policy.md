@@ -24,3 +24,4 @@
   Codex claim stops without erasing a newer approval. Uncertain and
   blocking claims still retire conflicting approvals.
 - Reject invalid cancellation declarations on review receipts.
+- Warn and skip harvesting if the shared library is unavailable or exits early.

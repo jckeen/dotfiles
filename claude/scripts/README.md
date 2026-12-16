@@ -484,6 +484,9 @@ author on an otherwise valid record cannot identify a bot and is skipped.
 Line comments must include both line and position. Explicit nulls signal
 outdated anchors. File comments need neither. A missing issue lookup
 function or failed prefetch stops the harvest before any writes.
+The harvester expects a stable, trusted installation. It rejects a nonregular
+or unreadable library before sourcing it. An early shell exit during loading,
+prefetch or classification warns the caller and leaves issues untouched.
 A newline inside a filename cannot create another path. The harvester
 sanitizes displayed locations separately. The Codex gate applies the
 ordinary review rule to paths that require TSV escaping, even when the

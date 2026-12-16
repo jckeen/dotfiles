@@ -66,14 +66,18 @@ if ! SCRIPT_DIR="$(cd -P -- "${script_path%/*}/" && pwd -P && printf .)"; then
   exit 0
 fi
 SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
-# This script never blocks a caller, so a missing library degrades to a skip
-# rather than a hard failure — but it says so instead of running dedup-blind.
+# A sourced exit bypasses the caller's status check. Keep the workflow's
+# warning armed until the trusted library has supplied the required function.
+trap 'echo "harvest-codex-comments: could not load gate-lib.sh beside this script — skipping." >&2; exit 0' EXIT
+[[ -f "$SCRIPT_DIR/gate-lib.sh" && -r "$SCRIPT_DIR/gate-lib.sh" ]] || exit 0
+unset -f gate_codex_instruction_surface gate_issue_prefetch || exit 0
+# A conditional source would mask a failed setup command followed by success.
+set -e
 # shellcheck source=gate-lib.sh
-if ! unset -f gate_codex_instruction_surface gate_issue_prefetch ||
-   ! . "$SCRIPT_DIR/gate-lib.sh" || ! declare -F gate_issue_prefetch >/dev/null; then
-  echo "harvest-codex-comments: could not load gate-lib.sh beside this script — skipping." >&2
-  exit 0
-fi
+. "$SCRIPT_DIR/gate-lib.sh"
+set +e
+declare -F gate_issue_prefetch >/dev/null || exit 0
+trap - EXIT
 
 BOT="chatgpt-codex-connector[bot]"
 PR=""
@@ -193,10 +197,11 @@ skipped=0 obsolete=0
 # "number<TAB>state<TAB>state_reason<TAB>body".
 #
 # Require this call to supply the index, including a legitimate empty one.
+trap 'warn "harvest-codex-comments: could not pre-fetch existing issues — nothing harvested."; exit 0' EXIT
 if ! unset GATE_ISSUE_INDEX || ! gate_issue_prefetch "$REPO" || [[ -z "${GATE_ISSUE_INDEX+x}" ]]; then
-  warn "harvest-codex-comments: could not pre-fetch existing issues — nothing harvested."
   exit 0
 fi
+trap - EXIT
 existing_bodies="$GATE_ISSUE_INDEX"
 
 # Markers include the closing ` -->`, so `#1` never matches `#12` and comment
@@ -229,6 +234,7 @@ resolved_ids="$(gh api graphql \
         | select(.isResolved) | .comments.nodes[].databaseId' 2>/dev/null || true)"
 
 IT_FULL=() IT_COMPACT=() IT_MARKER=() new_count=0 surface_any=false
+trap 'warn "harvest-codex-comments: could not classify comments — nothing harvested."; exit 0' EXIT
 for rec in "${COMMENTS[@]}"; do
   IFS=$'\t' read -r cid policy_path path line fresh b64 <<<"$rec"
   [[ -z "${cid:-}" ]] && continue
@@ -303,6 +309,7 @@ ${quoted}
   IT_MARKER+=("$marker")
   new_count=$((new_count+1))
 done
+trap - EXIT
 
 labels=(codex-finding)
 [[ "$surface_any" == "true" ]] && labels+=(instruction-surface)

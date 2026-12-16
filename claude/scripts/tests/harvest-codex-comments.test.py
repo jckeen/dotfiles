@@ -174,7 +174,7 @@ class Harness:
         self.state = self.root / "state.json"
         self.posts = self.root / "posts.jsonl"
 
-    def run(self, *extra, script=SCRIPT, cdpath="", startup=None, **config):
+    def run(self, *extra, script=SCRIPT, cdpath="", startup=None, timeout=30, **config):
         """Run the script once; return (write calls made by THIS run, result)."""
         budget = config.pop("budget", 60000)
         self.fixture.write_text(json.dumps(config))
@@ -198,7 +198,7 @@ class Harness:
             cwd=self.root,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=timeout,
         )
         if result.returncode != 0:
             raise AssertionError(result.stderr)
@@ -499,6 +499,22 @@ class HarvestTests(unittest.TestCase):
                 self.assertEqual(len(calls), 1, result.stderr)
                 self.assertIn("instruction-surface", h.issues()[0]["labels"])
 
+    def test_library_load_failure_warns_without_harvesting(self):
+        for failure in ("exit 0", "exit 7", "return 1", "false\n:", "if (", "fifo", "directory"):
+            with self.subTest(failure=failure):
+                h = self.harness()
+                script = shutil.copy2(SCRIPT, h.root)
+                library = h.root / "gate-lib.sh"
+                if failure == "fifo":
+                    os.mkfifo(library)
+                elif failure == "directory":
+                    library.mkdir()
+                else:
+                    library.write_text('gate_issue_prefetch() { GATE_ISSUE_INDEX=""; }\n' + failure)
+                calls, result = h.run("--quiet", script=script, timeout=5)
+                self.assertEqual(calls, [])
+                self.assertEqual(result.stderr.count("could not load gate-lib.sh"), 1)
+
     def test_partial_policy_install(self):
         h = self.harness()
         script = shutil.copy2(SCRIPT, h.root)
@@ -525,6 +541,9 @@ class HarvestTests(unittest.TestCase):
     def test_unavailable_dedup_never_writes(self):
         for library in (
             "GATE_ISSUE_INDEX=''",
+            "gate_issue_prefetch() { exit 0; }",
+            'gate_issue_prefetch() { GATE_ISSUE_INDEX=""; }\n'
+            "gate_codex_instruction_surface() { exit 7; }",
             "gate_issue_prefetch() { return 1; }",
             "gate_issue_prefetch() { :; }",
         ):
