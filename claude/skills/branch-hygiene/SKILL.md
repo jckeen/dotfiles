@@ -46,12 +46,12 @@ after** any successful create/clone you do, so the new repo doesn't drift.
 
 ## Local branch deletion is paused
 
-A concurrent checkout or repository replacement can invalidate evidence
-before branch removal. Until exclusive access can be established, `clean`
-and `prune` refuse live requests even with `--yes` or `--gh`. Audit and
-dry runs display only local observations. Git may omit invalid refs.
-These reports cannot establish eligibility, refresh remote tracking refs
-or update `origin/HEAD`. Do not substitute manual deletion for a refused run.
+Concurrent checkouts or repository swaps can invalidate evidence. Without exclusive access,
+`clean` and `prune` refuse live runs even with `--yes` or `--gh`. Never substitute manual deletion.
+The current branch and any branch checked out in another worktree are always skipped for deletion.
+A `--dry-run` preview writes nothing. Like audit, it reports only local observations.
+Git may omit invalid refs. Neither report establishes eligibility, refreshes remote tracking refs
+or updates `origin/HEAD`.
 
 For task worktrees, inspect `hygiene-status.sh --worktrees` or run
 `python3 ~/dev/dotfiles/claude/scripts/worktree-lifecycle.py inventory --repo /path/to/repo`.
