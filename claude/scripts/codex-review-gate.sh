@@ -483,15 +483,17 @@ degrade() {
   exit 0
 }
 
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || degrade "not inside a git work tree."
-
-# Retire this lane before loading policy. A partial install must not leave
-# a previous approval usable. The receipt helper owns the lock and layout.
-if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$RECEIPT_HELPER" ]] ||
-   ! python3 "$RECEIPT_HELPER" invalidate --repo . --reviewer codex; then
-  red "Could not invalidate the Codex receipt. Check Python 3 and $RECEIPT_HELPER."
+# The helper discovers the repository and retires this lane under lock.
+# A separate discovery probe can fail while the approval is still usable.
+if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$RECEIPT_HELPER" ]]; then
+  red "Cannot retire the Codex receipt. Check Python 3 and $RECEIPT_HELPER."
   exit 3
 fi
+python3 "$RECEIPT_HELPER" invalidate --repo . --reviewer codex || {
+  if [[ $? == 4 ]]; then degrade "not inside a git work tree."; fi
+  red "Could not invalidate the Codex receipt. Check Python 3 and $RECEIPT_HELPER."
+  exit 3
+}
 
 # Resolve the absolute path only after retirement. The initial helper
 # path already follows the filesystem, including directory links and "..".

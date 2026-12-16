@@ -622,7 +622,9 @@ def repo_root(repo):
     # `lane` and `stats` are read-only; resolving the work tree root here keeps
     # them from provisioning the receipt directory that layout() creates.
     return Path(
-        os.fsdecode(git(repo, "rev-parse", "--show-toplevel").removesuffix(b"\n"))
+        os.fsdecode(
+            git(repo, "rev-parse", "--show-toplevel", extra_env={"LC_ALL": "C"}).removesuffix(b"\n")
+        )
     ).resolve()
 
 
@@ -1754,6 +1756,29 @@ def stable_committed_objects(repo, base, base_commit=None):
     if first != second or patch != patch2:
         raise ValueError("repository changed during review snapshot")
     return first, patch
+
+
+def outside_worktree(repo, failure):
+    # Only initial discovery can yield the advisory outside-repo result.
+    # Git reports the same error for a damaged checkout (e.g. missing HEAD).
+    if (
+        failure.cmd[-2:] != ["rev-parse", "--show-toplevel"]
+        or failure.returncode != 128
+        or failure.output
+        or not failure.stderr.startswith(b"fatal: not a git repository (or any ")
+    ):
+        return False
+    root = Path(repo).resolve(strict=True)
+    for parent in (root, *root.parents):
+        marker = parent / ".git"
+        try:
+            mode = marker.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        # A sandbox may mount an empty .git directory above scratch space.
+        if not stat.S_ISDIR(mode) or any(marker.iterdir()):
+            return False
+    return True
 
 
 def layout(repo):
@@ -3429,7 +3454,12 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "invalidate":
-            _, _, receipts = layout(args.repo)
+            try:
+                _, _, receipts = layout(args.repo)
+            except subprocess.CalledProcessError as exc:
+                if args.reviewer == "codex" and outside_worktree(args.repo, exc):
+                    return 4
+                raise
             # Locked at the call site, never inside invalidate(): supersede()
             # already holds the lock when it calls it.
             with attempt_lock(receipts):

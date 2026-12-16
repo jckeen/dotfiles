@@ -546,7 +546,7 @@ assert "relative retry with CDPATH retires approval" '! prior_receipt_valid'
 assert "relative retry never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
 # A valid attempt must retire the old receipt even if the installation
 # directory cannot subsequently be resolved for loading the policy.
-for fault in dirname cd pwd CDPATH SCRIPT_DIR GATE_REVIEWER GATE_CLI GATE_MODEL_EVIDENCE GATE_LIBRARY_READY; do
+for fault in git dirname cd pwd CDPATH SCRIPT_DIR GATE_REVIEWER GATE_CLI GATE_MODEL_EVIDENCE GATE_LIBRARY_READY; do
   check "seed approval before failed $fault" 0 "Review receipt recorded" --committed --require --no-issues
   assert "approval usable before failed $fault" prior_receipt_valid
   rm -f "$CODEX_FAKE_DIR/invoked"
@@ -556,6 +556,9 @@ for fault in dirname cd pwd CDPATH SCRIPT_DIR GATE_REVIEWER GATE_CLI GATE_MODEL_
       CDPATH|SCRIPT_DIR|GATE_*)
         printf 'readonly %s=.\n' "$fault" > .git/readonly-startup
         export BASH_ENV="$R/.git/readonly-startup" ;;
+      git)
+        printf '%s\n' 'git() { return 9; }' > .git/probe-startup
+        export BASH_ENV="$R/.git/probe-startup" ;;
       dirname) dirname() { return 9; }; export -f dirname ;;
       cd) cd() { return 9; }; export -f cd ;;
       pwd) pwd() { return 9; }; export -f pwd ;;
@@ -3772,6 +3775,10 @@ R="$(mktemp -d)" || exit 1
 [[ -n "$R" && -d "$R" ]] || exit 1
 check "outside Git keeps advisory warning" 0 "not inside a git work tree"
 check "outside Git blocks required review" 3 "treating as a hard failure" --require
+mkdir -p "$R/.git/objects" "$R/sub" || exit 1
+check "damaged repository cannot degrade open" 3 "Could not invalidate" --no-issues
+outer="$R"
+GIT_CEILING_DIRECTORIES="$outer" R="$outer/sub" check "nested discovery failure cannot degrade open" 3 "Could not invalidate" --no-issues
 rm -rf "$R"
 
 echo "$pass passed, $failed failed"
