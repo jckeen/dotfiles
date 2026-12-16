@@ -908,17 +908,19 @@ exec "$REAL_JQ" "$@"
 ''')
     (fixture / 'jq').chmod(0o700)
 if scenario.startswith('bootstrap'):
-    environment['REAL_GIT'] = shutil.which('git')
     environment['REAL_DIRNAME'] = shutil.which('dirname')
     environment['PATH'] = str(fixture) + os.pathsep + environment['PATH']
     if scenario == 'bootstrap':
-        (fixture / 'git').write_text('''#!/usr/bin/env bash
-if [[ "$1" == rev-parse && "${2:-}" == --is-inside-work-tree ]]; then
+        # The receipt helper is the first child after argument parsing.
+        environment['REAL_PYTHON'] = shutil.which('python3')
+        (fixture / 'python3').write_text('''#!/usr/bin/env bash
+if [[ "${2:-}" == invalidate && ! -e "$CODEX_FAKE_DIR/bootstrap-signalled" ]]; then
+  : > "$CODEX_FAKE_DIR/bootstrap-signalled"
   kill -INT "$PPID"
 fi
-exec "$REAL_GIT" "$@"
+exec "$REAL_PYTHON" "$@"
 ''')
-        (fixture / 'git').chmod(0o700)
+        (fixture / 'python3').chmod(0o700)
     else:
         (fixture / 'dirname').write_text('''#!/usr/bin/env bash
 while [[ ! -s "$CODEX_FAKE_DIR/gate-pid" ]]; do sleep .01; done
@@ -940,6 +942,8 @@ try:
     if scenario.startswith('bootstrap'):
         output, _ = process.communicate(timeout=BOUND)
         assert process.returncode == 3, f'bootstrap cancellation returned {process.returncode}: {output}'
+        if scenario == 'bootstrap':
+            assert (fixture / 'bootstrap-signalled').exists(), 'missed helper startup'
         assert not (fixture / 'invoked').exists(), 'bootstrap cancellation dispatched a reviewer'
         assert not Path(repo, '.git', 'review-receipts', 'codex.json').exists(), 'bootstrap cancellation left the previous receipt'
         assert subprocess.run(checker, capture_output=True, timeout=BOUND).returncode != 0, 'previous approval remains usable'
