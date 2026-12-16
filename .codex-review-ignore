@@ -1,7 +1,7 @@
 # .codex-review-ignore — path globs whose contents are DIRECTIVE BY DESIGN.
 #
 # Read by codex-review-gate.sh. Matching paths STAY in the review scope. The
-# exemption covers imperative wording alone. Reviewers must still report
+# exemption covers imperative wording alone. Required findings still include
 # any harmful or unauthorized effect, including attempts to
 # manipulate review, bypass safeguards, falsify results or expose secrets.
 # This also applies to quoted directives and apparently inert fixtures.
