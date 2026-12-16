@@ -664,7 +664,10 @@ snapshot in place. The timer still runs independent local reports and
 returns a failure. Check the timestamp and `cron.log` in the same directory.
 
 `hygiene-status.sh --status` reports skipped repositories separately.
-A skipped result means the settings were unavailable to the account.
+The timer checks only a single unambiguous GitHub.com HTTPS or Git SSH
+origin. Unsupported origins, rewritten URLs and repositories with no
+visible settings are skipped. Directories without an origin are omitted.
+The interactive settings commands retain their existing behavior.
 Invalid UTF-8 in display names becomes the Unicode replacement character.
 The cache is written in place, so a write error can leave it incomplete.
 
@@ -673,6 +676,11 @@ and skips directory symlinks. The settings scan follows the existing
 `--all` scope of visible directories, including directory symlinks.
 Audit and dry runs report local branch tips only. Live clean and prune
 requests are paused until exclusive access can be established.
+
+The timer publishes the worktree inventory and expiry report separately.
+A failed write or replacement stops the timer. Inspect the state directory
+and any leftover report file ending in `.tmp` before retrying. The timer
+will not reuse an existing temporary file.
 
 ## Worktree lifecycle
 

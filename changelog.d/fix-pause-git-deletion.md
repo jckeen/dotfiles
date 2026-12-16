@@ -16,3 +16,6 @@
   separately and flags unreadable reports. Update the producer and timer together.
 - Local branch inventory includes hidden directories and skips directory
   symlinks. The settings check retains its existing discovery scope.
+- Machine checks reject inherited Git routing settings and skip unsupported
+  or ambiguous remotes. The timer reports worktree publication failures
+  and stops without reusing an existing temporary file.

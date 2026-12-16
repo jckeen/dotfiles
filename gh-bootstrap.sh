@@ -175,7 +175,6 @@ check_repo() {
 check_records() {
   local field
   local -a settings=()
-  require_gh >&2
   for field in "${FIELDS[@]}"; do
     settings+=("$field=${DESIRED[$field]}")
   done
@@ -191,14 +190,98 @@ settings = dict(arg.split("=", 1) for arg in sys.argv[2:])
 query = "[" + ", ".join("." + key for key in settings) + "] | @tsv"
 
 
-def emit(*fields):
-    data = b"".join(field + b"\0" for field in fields)
+def write(fd, data):
     try:
-        if os.write(1, data) == len(data):
+        if os.write(fd, data) == len(data):
             return
     except OSError:
         pass
     sys.exit(74)
+
+
+def emit(*fields):
+    write(1, b"".join(field + b"\0" for field in fields))
+
+
+def fail(message, code=1):
+    write(2, b"gh-bootstrap: " + message + b"\n")
+    sys.exit(code)
+
+
+# Match git-hygiene's routing exclusions before even checking GitHub auth.
+overrides = {
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
+    "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_NAMESPACE",
+    "GIT_ATTR_SOURCE", "GIT_CONFIG",
+}
+if overrides.intersection(os.environ) or any(k.startswith("GIT_CONFIG_") for k in os.environ):
+    fail(b"Git routing or configuration overrides prevent settings discovery")
+
+# Trace destinations can write outside the report directory.
+for key in list(os.environ):
+    if key.startswith("GIT_TRACE"):
+        del os.environ[key]
+
+try:
+    auth = subprocess.run(["gh", "auth", "status", "--hostname", "github.com"],
+                          stdin=subprocess.DEVNULL, capture_output=True)
+except OSError:
+    fail(b"cannot run gh", 2)
+if auth.returncode:
+    fail(b"GitHub authentication unavailable", 2)
+
+
+def github_id(url):
+    # Full matches only. Do not guess from suffixes, decode escapes or
+    # forward an untrusted URL as an API endpoint or diagnostic.
+    match = re.fullmatch(
+        rb"(?:https://github\.com/|ssh://git@github\.com(?::22)?/|git@github\.com:)"
+        rb"([A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38})/([A-Za-z0-9_.-]+)", url)
+    if not match:
+        return None
+    repo = match[2]
+    if repo.endswith(b".git"):
+        repo = repo[:-4]
+    if not 1 <= len(repo) <= 100 or repo.endswith(b".") or repo.lower().endswith(b".git"):
+        return None
+    return match[1] + b"/" + repo
+
+
+def origin(entry):
+    git = ["git", "-C", entry.path, "--git-dir=.git"]
+
+    def lookup(*args):
+        return subprocess.run(git + list(args), capture_output=True,
+                              env=dict(os.environ, LC_ALL="C"))
+
+    resolved = lookup("remote", "get-url", "origin")
+    if resolved.returncode == 2 and not resolved.stdout and resolved.stderr in (
+            b"", b"error: No such remote 'origin'\n"):
+        # Confirm absence separately. A failed URL lookup alone isn't evidence.
+        listing = lookup("remote")
+        listing.check_returncode()
+        names = listing.stdout
+        if (not listing.stderr and (not names or names.endswith(b"\n"))
+                and b"origin" not in names.split(b"\n")):
+            return None
+    resolved.check_returncode()
+    if resolved.stderr or not resolved.stdout.endswith(b"\n") or b"\0" in resolved.stdout:
+        raise ValueError("invalid origin lookup")
+
+    # Require one configured checkout URL, including any global/system
+    # alternatives in the ambiguity check. Reject insteadOf redirection.
+    config = lookup("config", "--show-scope", "--null", "--get-all", "remote.origin.url")
+    config.check_returncode()
+    if config.stderr or not config.stdout.endswith(b"\0"):
+        raise ValueError("invalid origin config")
+    fields = config.stdout[:-1].split(b"\0")
+    url = resolved.stdout[:-1]
+    if len(fields) == 2 and fields[0] in (b"local", b"worktree") and fields[1] == url:
+        name = github_id(url)
+        if name:
+            return name, True
+    return entry.name, False
 
 
 def origins():
@@ -211,26 +294,14 @@ def origins():
             if entry.name.startswith(b".") or not entry.is_dir():
                 continue
             try:
-                mode = os.stat(os.path.join(entry.path, b".git")).st_mode
+                mode = os.lstat(os.path.join(entry.path, b".git")).st_mode
             except FileNotFoundError:
                 continue
             if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                 raise ValueError("unexpected Git storage")
-            remote = ["git", "-C", entry.path, "remote"]
-            result = subprocess.run(remote + ["get-url", "origin"], capture_output=True)
-            if result.returncode == 2 and not result.stdout:
-                # Confirm an unconfigured origin independently of Git's
-                # translated diagnostic. Other failures are not absence.
-                names = subprocess.check_output(remote)
-                if (not names or names.endswith(b"\n")) and b"origin" not in names.split(b"\n"):
-                    continue
-            result.check_returncode()
-            url = result.stdout
-            if not url.endswith(b"\n") or len(url) == 1 or b"\0" in url:
-                raise ValueError("invalid origin")
-            # Match resolve_repo's HTTPS and SSH suffixes, without decoding.
-            match = re.search(rb"[:/]([^/:]+/[^/]+?)(?:\.git)?\Z", url[:-1])
-            yield match[1] if match else url[:-1]
+            record = origin(entry)
+            if record is not None:
+                yield record
 
 
 options = {
@@ -240,8 +311,11 @@ options = {
 
 
 def check(name):
-    result = subprocess.run(["gh", "api", b"repos/" + name, "--jq", query],
-                            stdout=subprocess.PIPE)
+    try:
+        result = subprocess.run(["gh", "api", b"repos/" + name, "--hostname", "github.com",
+                                 "--jq", query], stdin=subprocess.DEVNULL, capture_output=True)
+    except OSError:
+        return b"error", 0
     row = result.stdout
     if result.returncode or not row.endswith(b"\n") or row.count(b"\n") != 1 or b"\0" in row:
         return b"error", 0
@@ -261,15 +335,15 @@ def check(name):
 try:
     repos = list(origins())
 except (OSError, ValueError, subprocess.SubprocessError):
-    sys.exit("gh-bootstrap: cannot enumerate repository origins")
+    fail(b"cannot enumerate repository origins")
 total = str(len(repos)).encode()
 counts = dict.fromkeys((b"clean", b"drift", b"skipped", b"error"), 0)
 emit(b"gh-bootstrap", b"1", total)
-for name in repos:
-    state, count = check(name)
+for name, supported in repos:
+    state, count = check(name) if supported else (b"skipped", 0)
     counts[state] += 1
     emit(state, name, str(count).encode())
-    print(f"{name!r}: {state.decode()} ({count} drift)", file=sys.stderr)
+    write(2, f"{name!r}: {state.decode()} ({count} drift)\n".encode("ascii"))
 emit(b"end", total, *(str(count).encode() for count in counts.values()))
 sys.exit(int(bool(counts[b"error"])))
 PYTHON

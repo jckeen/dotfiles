@@ -86,7 +86,7 @@ except OSError:
     sys.exit(0)
 if result.stderr and os.write(2, result.stderr) != len(result.stderr):
     sys.exit(74)
-if result.returncode == 74:
+if result.returncode in (74, 120):  # EX_IOERR or Python stream flush failure
     sys.exit(74)
 try:
     result.check_returncode()
@@ -118,17 +118,68 @@ case "$written" in
   *) log "cannot verify hygiene status"; exit 74 ;;
 esac
 
-# Worktree disposition is separate from GitHub settings drift. Inventory is
-# read-only: the timer never releases or removes another session's worktree.
+# Keep helper failure separate from failure to publish a completed report.
+# Open the temporary name exclusively. A leftover file needs inspection.
 worktree_helper="$SCRIPT_DIR/claude/scripts/worktree-lifecycle.py"
-if [[ -f "$worktree_helper" ]] && command -v python3 >/dev/null 2>&1; then
-  if python3 "$worktree_helper" inventory --root "$DEV_DIR" > "$LOG_DIR/worktrees.json.tmp"; then
-    mv "$LOG_DIR/worktrees.json.tmp" "$LOG_DIR/worktrees.json"
-    log "wrote $LOG_DIR/worktrees.json (worktree disposition inventory)"
-  else
-    rm -f "$LOG_DIR/worktrees.json.tmp"
-    log "worktree inventory unavailable; previous snapshot retained"
+publish_report() {
+  local name=$1 result
+  shift
+  if ! result="$(python3 -IBS - "$LOG_DIR" "$name" "$worktree_helper" "$@" <<'PYTHON'
+import json
+import os
+import stat
+import subprocess
+import sys
+
+directory, name, helper, *args = sys.argv[1:]
+child = subprocess.run([sys.executable, helper, *args], stdin=subprocess.DEVNULL,
+                       capture_output=True)
+if child.stderr and os.write(2, child.stderr) != len(child.stderr):
+    sys.exit(74)
+if child.returncode in (74, 120):
+    sys.exit(74)
+if child.returncode:
+    print("unavailable")
+    sys.exit(0)
+
+def reject_constant(value):
+    raise ValueError("invalid JSON number in worktree report")
+
+json.loads(child.stdout.decode("utf-8"), parse_constant=reject_constant)
+
+parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+except FileNotFoundError:
+    pass
+else:
+    if not stat.S_ISREG(mode):
+        sys.exit("Unexpected report destination")
+tmp = name + ".tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+with os.fdopen(fd, "wb", buffering=0) as stream:
+    if stream.write(child.stdout) != len(child.stdout):
+        sys.exit("Incomplete worktree report")
+    os.fsync(fd)
+    opened = os.fstat(fd)
+if not os.path.samestat(opened, os.stat(tmp, dir_fd=parent, follow_symlinks=False)):
+    sys.exit("Worktree report temporary file changed")
+os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
+print("written")
+PYTHON
+)"; then
+    log "cannot publish $LOG_DIR/$name; inspect the output directory"
+    exit 74
   fi
+  case "$result" in
+    written) log "wrote $LOG_DIR/$name" ;;
+    unavailable) log "worktree $1 unavailable; previous snapshot retained" ;;
+    *) log "cannot verify $LOG_DIR/$name"; exit 74 ;;
+  esac
+}
+
+if [[ -f "$worktree_helper" ]]; then
+  publish_report worktrees.json inventory --root "$DEV_DIR"
 fi
 
 # Layer B — continue independent reporting even if one repository fails.
@@ -142,18 +193,12 @@ log "── git-hygiene audit (deletion paused) ──"
 }
 
 # Layer C — retired-worktree expiry REPORT (never --apply; see header)
-if [[ -f "$worktree_helper" ]] && command -v python3 >/dev/null 2>&1; then
+if [[ -f "$worktree_helper" ]]; then
   archive_dir="$LOG_DIR/worktree-archive"
   window="${HYGIENE_EXPIRE_WINDOW:-30d}"
   log "── worktree-lifecycle expire --older-than $window (report only) ──"
-  if python3 "$worktree_helper" expire --root "$DEV_DIR" --archive-dir "$archive_dir" \
-      --older-than "$window" --trust-process-manager > "$LOG_DIR/retired-worktrees.json.tmp"; then
-    mv "$LOG_DIR/retired-worktrees.json.tmp" "$LOG_DIR/retired-worktrees.json"
-    log "wrote $LOG_DIR/retired-worktrees.json (report only; nothing deleted)"
-  else
-    rm -f "$LOG_DIR/retired-worktrees.json.tmp"
-    log "retired-worktree report unavailable; previous snapshot retained"
-  fi
+  publish_report retired-worktrees.json expire --root "$DEV_DIR" --archive-dir "$archive_dir" \
+      --older-than "$window" --trust-process-manager
 fi
 
 log "═══ hygiene-cron done ═══"

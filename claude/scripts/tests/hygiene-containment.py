@@ -375,16 +375,19 @@ cat "$HOME/records"
 case "$*" in
   "--git-dir=.git "*" for-each-ref "*) exec "$HOME/local-git" "$@" ;;
 esac
-if [ "$1" = -C ] && [ "$3" = remote ]; then
+if [ "$1" = -C ]; then
     name=$(basename "$2")
     case "$name" in linked|sample) ;; *) touch "$HOME/contact"; exit 2 ;; esac
+    shift 2
+    if [ "$1" = --git-dir=.git ]; then shift; fi
     case "$GIT_CASE" in
-        absent) [ "$#" = 3 ] && exit 0; exit 2 ;;
-        broken) [ "$#" = 3 ] && exit 0; exit 9 ;;
+        absent) [ "$*" = remote ] && exit 0; exit 2 ;;
+        broken) [ "$*" = remote ] && exit 0; exit 9 ;;
     esac
-    if [ "$#" = 5 ] && [ "$4" = get-url ] && [ "$5" = origin ]; then
-        printf 'git@github.com:%s/%s.git\n' "${ORG:-org}" "$name"; exit 0
-    fi
+    case "$*" in
+        "remote get-url origin") printf 'git@github.com:org/%s.git\n' "$name"; exit 0 ;;
+        "config --show-scope --null --get-all remote.origin.url") printf 'local\0git@github.com:org/%s.git\0' "$name"; exit 0 ;;
+    esac
 fi
 touch "$HOME/contact"; exit 2
 """,
@@ -392,10 +395,22 @@ touch "$HOME/contact"; exit 2
         self.tool(
             "gh",
             r"""
-if [ "$*" = "auth status" ]; then exit "${AUTH:-0}"; fi
+if [ "$1" = auth ] && [ "$2" = status ]; then
+    if [ "$*" = "auth status --hostname github.com" ] || [ "$HUMAN" = yes ]; then
+        exit "${AUTH:-0}"
+    fi
+fi
+if [ "$1" = api ]; then
+    printf '%s\n' "$2" >> "$HOME/queries"
+    if [ "$#" = 6 ] && [ "$3" = --hostname ] && [ "$4" = github.com ]; then
+        set -- "$1" "$2" "$5" "$6"
+    elif [ "$HUMAN" != yes ]; then
+        touch "$HOME/contact"; exit 2
+    fi
+fi
 if [ "$#" = 4 ] && [ "$1" = api ] && [ "$3" = --jq ]; then
     case "$2" in
-        "repos/${ORG:-org}/linked"|"repos/${ORG:-org}/sample")
+        repos/org/linked|repos/org/sample)
             if [ "$GIT_CASE" = absent ]; then touch "$HOME/contact"; exit 2; fi
             cat "$HOME/${2##*/}.tsv" || exit 2
             if [ "$2" = repos/org/sample ]; then exit "${API:-0}"; fi
@@ -407,6 +422,90 @@ touch "$HOME/contact"; exit 2
         )
         for name in ("linked", "sample"):
             (self.home / f"{name}.tsv").write_bytes(CLEAN)
+
+    @unittest.skipIf(BASH3, "gh-bootstrap uses Bash associative arrays")
+    def test_settings_use_selected_github_origins(self):
+        self.producer()
+        (self.home / "git").unlink()  # Real Git against the private checkout and its worktree.
+        args = ["--check", "--all", self.scan, "--records"]
+        queries = self.home / "queries"
+        status = self.log / "status.json"
+        self.git(
+            "remote", "add", "origin", "git@github.com:org/linked.git", cwd=self.home / "origin"
+        )
+        for url in (
+            "git@github.com:org/sample.git",
+            "ssh://git@github.com/org/sample",
+            "https://github.com/org/sample.git",
+        ):
+            with self.subTest(url=url):
+                self.git("remote", "set-url", "origin", url)
+                result = self.bootstrap(*args, GH_HOST="example.org")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, records(*[(b"clean", b"org/sample", 0)] * 2))
+        for override in (
+            {"GIT_DIR": str(self.home / "origin/.git")},
+            {"GIT_WORK_TREE": str(self.home / "origin")},
+            {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "remote.origin.url",
+                "GIT_CONFIG_VALUE_0": "git@github.com:org/linked.git",
+            },
+        ):
+            with self.subTest(override=override):
+                queries.write_bytes(b"")
+                status.write_bytes(b"previous")
+                self.assertNotEqual(self.invoke(cron=True, **override).returncode, 0)
+                self.assertEqual(queries.read_bytes(), b"")
+                self.assertEqual(status.read_bytes(), b"previous")
+        for url in (
+            "/srv/mirrors/org/sample.git",
+            "https://example.org/org/sample.git",
+            "https://github.com.example.org/org/sample.git",
+            "https://github.com/org/sample?ref=test",
+            "https://github.com/org/sub/sample.git",
+            "https://github.com/org/../sample",
+            "https://github.com/org/sample.git",
+        ):
+            with self.subTest(unsupported=url):
+                self.git("remote", "set-url", "origin", url)
+                if url == "https://github.com/org/sample.git":
+                    self.git("config", "url.git@github.com:org/linked.git.insteadOf", url)
+                queries.write_bytes(b"")
+                result = self.bootstrap(*args)
+                self.assertEqual(queries.read_bytes(), b"")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    result.stdout, records((b"skipped", b"linked", 0), (b"skipped", b"sample", 0))
+                )
+
+    @unittest.skipIf(BASH3, "gh-bootstrap uses Bash associative arrays")
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
+    def test_producer_stops_on_output_failure(self):
+        self.producer()
+        queries = self.home / "queries"
+        with open("/dev/full", "wb") as sink:
+            for stream, expected in (("stdout", b""), ("stderr", b"repos/org/linked\n")):
+                with self.subTest(stream=stream):
+                    queries.write_bytes(b"")
+                    dest = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, stream: sink}
+                    result = subprocess.run(
+                        [
+                            SHELL,
+                            self.home / "gh-bootstrap.sh",
+                            "--check",
+                            "--all",
+                            self.scan,
+                            "--records",
+                        ],
+                        cwd=self.home,
+                        env=self.env,
+                        timeout=10,
+                        **dest,
+                    )
+                    self.assertEqual(result.returncode, 74)
+                    self.assertEqual(queries.read_bytes(), expected)
+                    self.assertFalse((self.home / "contact").exists())
 
     @unittest.skipIf(BASH3, "gh-bootstrap uses Bash associative arrays")
     def test_records_check_only(self):
@@ -440,7 +539,7 @@ touch "$HOME/contact"; exit 2
                     result.stdout,
                     records((b"skipped", b"org/linked", 0), (state, b"org/sample", count)),
                 )
-        human = self.bootstrap(*args[:-1])
+        human = self.bootstrap(*args[:-1], HUMAN="yes")
         self.assertEqual(human.returncode, 0)
         self.assertIn(b"8 drift:", human.stdout)
         self.assertIn(b"skipped", human.stdout)
@@ -495,11 +594,8 @@ touch "$HOME/contact"; exit 2
                 self.assertIn(self.tip.encode(), (self.log / "cron.log").read_bytes())
                 for name, action in (("worktrees", "inventory"), ("retired-worktrees", "expire")):
                     self.assertEqual(json.loads((self.log / f"{name}.json").read_bytes()), action)
-        for locale in ("C", "C.UTF-8"):
-            owner = b'\xff"org'
-            recovered = self.invoke(cron=True, LC_ALL=locale, ORG=os.fsdecode(owner))
-            self.assertEqual(recovered.returncode, 0, recovered.stderr)
-            self.check_status(self.scan, [owner.decode("utf-8", "replace") + "/linked"])
+        self.assertEqual(self.invoke(cron=True).returncode, 0)
+        self.check_status(self.scan, ["org/linked"])
 
     @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_incomplete_records(self):
@@ -531,11 +627,11 @@ touch "$HOME/contact"; exit 2
                 self.fake_records(bad)
                 self.assertEqual(self.invoke(cron=True).returncode, 1)
                 self.assertEqual(status.read_bytes(), b"previous")
-        for code in (1, 2, 74, None):
+        for code in (1, 2, 74, 120, None):
             with self.subTest(code=code):
                 self.fake_records(data, code)
                 status.write_bytes(b"previous")
-                self.assertEqual(self.invoke(cron=True).returncode, 74 if code == 74 else 1)
+                self.assertEqual(self.invoke(cron=True).returncode, 74 if code in (74, 120) else 1)
                 self.assertEqual(status.read_bytes(), b"previous")
 
     def read_summary(self, locale, mode="--status"):
@@ -623,6 +719,81 @@ touch "$HOME/contact"; exit 2
         if Path("/dev/full").exists():
             status.symlink_to("/dev/full")
             self.assertEqual(self.invoke(cron=True).returncode, 74)
+
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_report_publication_failure(self):
+        helper = self.home / "claude/scripts/worktree-lifecycle.py"
+        helper.parent.mkdir(parents=True)
+        helper.write_text(r"""import json, os, sys
+from pathlib import Path
+if sys.argv[1] not in ("inventory", "expire"):
+    sys.exit(2)
+Path.home().joinpath(sys.argv[1]).touch()
+fault = os.environ["FAULT"] if os.environ["FAILED_STAGE"] == sys.argv[1] else ""
+if fault == "encoding":
+    sys.stdout.buffer.write(b'"\xff"')
+elif fault == "nan":
+    print('{"count":NaN}')
+else:
+    print(json.dumps(sys.argv[1]))
+    if fault.isdigit():
+        sys.exit(int(fault))
+""")
+        # Failure to publish a report must stop subsequent scans.
+        self.tool("git-hygiene.sh", 'touch "$HOME/audit"')
+        for action, fault in product(
+            ("inventory", "expire"),
+            ("tmpdir", "file", "link", "publish", "74", "120", "encoding", "nan"),
+        ):
+            with self.subTest(action=action, fault=fault):
+                for stage in ("inventory", "audit", "expire"):
+                    (self.home / stage).unlink(missing_ok=True)
+                log = self.log / "cron.log"
+                log.write_bytes(b"")
+                inventory = self.log / "worktrees.json"
+                expiry = self.log / "retired-worktrees.json"
+                target = inventory if action == "inventory" else expiry
+                for path in (inventory, expiry):
+                    path.write_bytes(b"previous")
+                temp = Path(str(target) + ".tmp")
+                if fault == "publish":
+                    target.unlink()
+                    target.mkdir()
+                    (target / "sentinel").write_bytes(b"preserve")
+                elif fault == "link":
+                    temp.symlink_to(target)
+                elif fault == "file":
+                    temp.write_bytes(b"abandoned")
+                elif fault == "tmpdir":
+                    temp.mkdir()
+                try:
+                    result = self.invoke(cron=True, FAILED_STAGE=action, FAULT=fault)
+                    self.assertTrue((self.home / action).exists())
+                    self.assertEqual(result.returncode, 74)
+                    self.assertNotIn(b"wrote " + os.fsencode(target), log.read_bytes())
+                    if fault == "publish":
+                        self.assertEqual(snapshot(target), {Path("sentinel"): b"preserve"})
+                    else:
+                        self.assertEqual(target.read_bytes(), b"previous")
+                        if fault == "link":
+                            self.assertEqual(os.readlink(temp), str(target))
+                        elif fault == "file":
+                            self.assertEqual(temp.read_bytes(), b"abandoned")
+                        elif fault == "tmpdir":
+                            self.assertTrue(temp.is_dir())
+                    if action == "inventory":
+                        self.assertFalse((self.home / "audit").exists())
+                        self.assertFalse((self.home / "expire").exists())
+                        self.assertEqual(expiry.read_bytes(), b"previous")
+                    else:
+                        self.assertTrue((self.home / "audit").exists())
+                        self.assertEqual(json.loads(inventory.read_bytes()), "inventory")
+                finally:
+                    for path in (temp, target):
+                        if path.is_dir() and not path.is_symlink():
+                            shutil.rmtree(path)
+                        else:
+                            path.unlink(missing_ok=True)
 
     @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_timer(self):
