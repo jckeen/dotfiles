@@ -2428,6 +2428,10 @@ def cancel(args):
 
 
 def assert_attempt(record, claimed=False):
+    if "scoped_cancellation" in record and (
+        record["reviewer"]["name"] != "codex" or record["scoped_cancellation"] is not True
+    ):
+        raise ValueError("malformed scoped_cancellation capability")
     _, _, receipts = layout(record["repository"])
     marker = read_json(receipts / (record["reviewer"]["name"] + ".attempt.json"))
     if record["reviewer"]["name"] == "codex":

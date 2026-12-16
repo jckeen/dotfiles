@@ -2814,6 +2814,31 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         self.assertNotEqual(marker.read_bytes(), saved[1])
         self.check(False)
 
+    def test_scoped_cancellation_is_codex_only_and_literal_true(self):
+        for lane in ("codex", "antigravity"):
+            self.complete(self.begin(reviewer=lane))
+            path = self.receipts_dir() / (lane + ".json")
+            record = json.loads(path.read_bytes())
+            self.check(True, "--reviewer", lane)
+            if lane == "codex":
+                self.assertIs(record.get("scoped_cancellation"), True)
+            else:
+                self.assertNotIn("scoped_cancellation", record)
+            for value in (False, 1, "true", None, [], {}, True):
+                if lane == "codex" and value is True:
+                    continue
+                with self.subTest(lane=lane, value=value):
+                    record["scoped_cancellation"] = value
+                    path.write_text(json.dumps(record))
+                    self.check(False, "--reviewer", lane)
+            del record["scoped_cancellation"]
+            path.write_text(json.dumps(record))
+            self.check(True, "--reviewer", lane)
+            if lane == "codex":
+                # A legacy receipt without the capability still obeys a veto.
+                (path.parent / ("cancelled-" + record["attempt"])).mkdir()
+                self.check(False, "--reviewer", lane)
+
     def test_emergency_cancellation_blocks_only_that_attempt(self):
         current = self.begin()
         self.complete(current)

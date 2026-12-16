@@ -361,6 +361,8 @@ does not repeat that step. After capture, cancellation checks ownership under
 the receipt lock before retiring the attempt. If the helper fails, the gate
 tries to mark the specific attempt cancelled so receipt checks reject it.
 If both operations fail, stop and inspect the receipt directory before retrying.
+Only Codex receipts may declare `scoped_cancellation`, and the value must be
+`true`. Older receipts without the field still honor cancellation markers.
 
 The transitions are serialized by an exclusive `flock` on
 `<git-dir>/review-receipts/.lock`, held by every writer of the shared attempt and

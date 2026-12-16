@@ -23,3 +23,4 @@
 - Check ownership again before capturing a diff. A superseded clean
   Codex claim stops without erasing a newer approval. Uncertain and
   blocking claims still retire conflicting approvals.
+- Reject invalid cancellation declarations on review receipts.
