@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # sync-plugins.sh — Install any plugins listed in the dotfiles plugin manifest
 # that are not currently installed, and uninstall any it marks removed.
-# Idempotent.
+# Idempotent. Python 3 verifies user state for removals and per-project
+# enablement. Global installs can fall back to the CLI without Python.
+# Self-test: claude/scripts/tests/plugin-drift.test.sh
 #
 # Source of truth: $DOTFILES_DIR/claude/plugins.txt (one
 # `<plugin>@<marketplace>` per line). The manifest stays in the dotfiles repo
@@ -29,9 +31,11 @@
 # may have installed plugins of their own that the manifest never listed. To
 # retire a plugin on every machine, replace its line with a whole-line comment
 # `# removed: <plugin>@<marketplace>`; this script then uninstalls its
-# USER-scope install. An active manifest line for the same id wins.
+# USER-scope install when its services are selected. An active line wins.
 
 set -eo pipefail
+# Inherited matching options must not change removal or service eligibility.
+shopt -u nocasematch extglob
 
 # Resolve the dotfiles repo via the real (symlink-resolved) path of this script:
 # $DOTFILES_DIR/claude/scripts/sync-plugins.sh. resolve_script_path (from
@@ -67,204 +71,254 @@ fi
 # shellcheck source=lib-checks.sh
 . "$LIB_CHECKS"
 
-# The saved selection, or every service when none was saved. A damaged file is
-# refused, not guessed at: "all" would reinstall what the operator opted out of.
-if ! selected_services="$(services_effective)"; then
+# Only the pinned reader can establish absence. Without Python, accept
+# explicit saved preferences only, never infer "all" from failed tests.
+py_timeout=()
+command -v timeout >/dev/null 2>&1 && py_timeout=(timeout 5)
+sync_selection() {
+  local LC_ALL=C path reply text
+  path="$(services_config_path)" || return 1
+  [[ "$path" == /* ]] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    reply="$("${py_timeout[@]}" python3 -IBS "$SCRIPT_DIR/sync-plugin-state.py" --selection "$path" |
+      LC_ALL=C tr '\000' '\001' && printf .)" || return 1
+    if [[ "$reply" == $'A\n.' ]]; then
+      printf '%s\n' "$DOTFILES_ALL_SERVICES"
+      return
+    fi
+    text="${reply#*:}"
+    text="${text%$'\n.'}"
+    [[ "$reply" == "S${#text}:$text"$'\n.' ]] || return 1
+  else
+    if [[ ! -f "$path" || ! -r "$path" ]]; then
+      echo "✘ python3 is not on PATH; a readable saved service selection is required" >&2
+      return 1
+    fi
+    # This fallback assumes a stable regular file and a successful cat.
+    text="$(cat -- "$path" | LC_ALL=C tr '\000' '\001' && printf .)" || return 1
+    text="${text%.}"
+  fi
+  [[ "$text" != *$'\001'* ]] || return 1
+  printf '%s\n' "$text" | services_parse_stream "$path" "$((${#text} + 1))"
+}
+
+# Unknown selection authorizes no actions. Still enumerate the pending
+# removals so a failed launch cannot silently lose them.
+selection_unknown=0
+if ! selected_services="$(sync_selection)" || [[ -z "$selected_services" ]]; then
   echo "✘ Cannot read the agent service selection; fix it with setup.sh --select-services" >&2
+  selection_unknown=1
+elif [[ ",$selected_services," != *,claude,* ]]; then
+  exit 0
+fi
+
+# Convert NUL before Bash can silently drop it. Require one final SOH
+# and reject it anywhere else, even in a comment. Keep incomplete data
+# only for reporting pending removals.
+invalid=0
+if ! manifest_text="$( { cat -- "$MANIFEST" && printf '\001'; } | LC_ALL=C tr '\000' '\001')" ||
+   [[ "$manifest_text" != *$'\001' ]]; then
+  invalid=1
+fi
+manifest_text="${manifest_text%$'\001'}"$'\n'
+[[ "$manifest_text" != *$'\001'* ]] || invalid=1
+
+# Match setup's selection rule for every action, including uninstalls.
+# Claude was checked above. The shared filter verifies the full plan below.
+eligible() {
+  [[ "$1" != *@openai-codex ]] || DOTFILES_SELECTED_SERVICES="$selected_services" service_selected codex
+}
+
+# One event per validated ID. Keep the complete per-project sequence for
+# comparison with setup, but never plan two actions for the same entry.
+removed=()
+wanted=()
+projects=()
+active_all=""
+per_project=""
+record_plugin() {
+  local kind="$1" id="$2" previous=global
+  if [[ "$kind" == removed ]]; then
+    removed+=("$id")
+    return
+  fi
+  if [[ $'\n'"$active_all" == *$'\n'"$id"$'\n'* ]]; then
+    if [[ $'\n'"$per_project" == *$'\n'"$id"$'\n'* ]]; then previous=project; fi
+    [[ "$kind" == "$previous" ]] || invalid=1
+  else
+    active_all+="$id"$'\n'
+    if eligible "$id"; then
+      wanted+=("$id")
+      if [[ "$kind" == project ]]; then projects+=("$id"); fi
+    fi
+  fi
+  if [[ "$kind" == project ]]; then per_project+="$id"$'\n'; fi
+}
+
+collect_manifest() {
+  local LC_ALL=C line p section=global consumed=0
+  local id='[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9_][a-zA-Z0-9_.-]*'
+  local global='[Gg][Ll][Oo][Bb][Aa][Ll]'
+  local project='[Pp][Ee][Rr]-[Pp][Rr][Oo][Jj][Ee][Cc][Tt]'
+  # Non-ASCII JS whitespace can hide real directives from C-locale awk.
+  # Bracketed prose such as [notes] is never a section marker.
+  local space=$'\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf'
+  local prefix='^[[:space:]]*#[[:space:]]*'
+  local directive="\\[($global|$project)\\]"
+  local ambiguous="$prefix($space)([[:space:]]|$space)*($directive|removed:)"
+  while IFS= read -r line; do
+    consumed=$((consumed + ${#line} + 1))
+    if [[ "$line" =~ $prefix$directive ]]; then
+      case "${BASH_REMATCH[1]}" in
+        [Gg]*) section=global ;;
+        *) section=project ;;
+      esac
+    elif [[ "$line" =~ ${prefix}removed:[[:space:]]*($id)[[:space:]]*$ ]]; then
+      record_plugin removed "${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ $ambiguous || "$line" =~ ${prefix}removed: ]]; then
+      invalid=1
+    else
+      p="${line%%#*}"
+      [[ "$p" =~ ^[[:space:]]*$ ]] && continue
+      if [[ "$p" =~ ^[[:space:]]*($id)[[:space:]]*$ ]]; then
+        record_plugin "$section" "${BASH_REMATCH[1]}"
+      else
+        invalid=1
+      fi
+    fi
+  done <<<"$manifest_text"
+  # A here-string adds one newline. A partial read cannot authorize action.
+  (( consumed == ${#manifest_text} + 1 ))
+}
+collect_manifest || invalid=1
+
+# An active entry always wins over a removal, even if deselected.
+pending=()
+candidates="$active_all"
+for p in "${removed[@]}"; do
+  [[ $'\n'"$candidates" == *$'\n'"$p"$'\n'* ]] && continue
+  candidates+="$p"$'\n'
+  if (( selection_unknown )) || eligible "$p"; then pending+=("$p"); fi
+done
+
+# Both existing parsers must agree with the plan. Compare all output,
+# including a final non-ID marker, before trusting even an empty result.
+check_plan() {
+  local scope selected expected
+  scope="$(printf '%s# [per-project]\n!\n' "$manifest_text" |
+    LC_ALL=C manifest_per_project_plugins | LC_ALL=C tr '\000' '\001' && printf .)" || return 1
+  [[ "$scope" == "$per_project"$'!\n.' ]] || return 1
+  selected="$(printf '%s!\n' "$candidates" | services_filter_plugins "$selected_services" |
+    LC_ALL=C tr '\000' '\001' && printf .)" || return 1
+  expected="$(printf '%s\n' "${wanted[@]}" "${pending[@]}" '!')" || return 1
+  [[ "$selected" == "$expected"$'\n.' ]]
+}
+if (( selection_unknown || invalid )) || ! check_plan; then
+  if (( !selection_unknown || invalid )); then
+    echo "✘ Cannot determine plugin scopes from manifest" >&2
+  fi
+  for p in "${pending[@]}"; do
+    echo "✘ $p is marked removed but was not checked" >&2
+  done
   exit 1
 fi
 
-# Parse the manifest once. wanted: active lines whose service is selected
-# (services_filter_plugins). removed: ids named by a `# removed:` line.
-# active_all: every active line, selected or not, so an active line always
-# outranks a `# removed:` one.
-removed=()
-active_all=""
-while IFS= read -r line || [[ -n "$line" ]]; do
-  if [[ "$line" =~ ^[[:space:]]*#[[:space:]]*removed:[[:space:]]*([^[:space:]]+)[[:space:]]*$ ]]; then
-    removed+=("${BASH_REMATCH[1]}")
-    continue
+# The helper answers in request order, never by copying JSON keys into a
+# shell list. K plus one bit per ID means known, F nonregular, U unknown.
+# Each request contains unique IDs. An empty request has only one answer.
+valid_flags() {
+  local flags="$1" size="$2"
+  if (( size == 0 )); then [ "$flags" = K ]; return; fi
+  case "$flags" in F|U) return 0 ;; esac
+  (( ${#flags} == size + 1 ))
+}
+
+# Bash drops NULs and strips trailing newlines in command substitution.
+# Reject bytes outside the protocol alphabet before locale-sensitive matching.
+# Only a successful pipeline appends the dot preserving the final newline.
+frame_end=$'\n.'
+registry=U
+settings=U
+reason="is unreadable or not the expected JSON shape"
+count=$((${#wanted[@]} + ${#pending[@]}))
+(( count > 0 || ${#projects[@]} > 0 )) || exit 0
+if ! command -v python3 >/dev/null 2>&1; then
+  reason="cannot be checked because python3 is not on PATH"
+elif result="$(printf '%s\0' "${wanted[@]}" "${pending[@]}" "${projects[@]}" |
+       "${py_timeout[@]}" python3 -IBS "$SCRIPT_DIR/sync-plugin-state.py" "$count" "${#projects[@]}" |
+       LC_ALL=C tr -c 'K01FU:end\012' '?' && printf .)" &&
+     [[ "$result" == *"$frame_end" && "${result%"$frame_end"}" =~ ^(K[01]*|F|U):(K[01]*|F|U):end$ ]]; then
+  registry="${BASH_REMATCH[1]}"
+  settings="${BASH_REMATCH[2]}"
+  if ! valid_flags "$registry" "$count" ||
+     ! valid_flags "$settings" "${#projects[@]}"; then
+    registry=U
+    settings=U
   fi
-  p="${line%%#*}"
-  # Strip all whitespace (spaces, tabs, and CR from CRLF line endings)
-  p="${p//[[:space:]]/}"
-  [[ -z "$p" ]] && continue
-  active_all+="$p"$'\n'
-done < "$MANIFEST"
-wanted=()
-while IFS= read -r p; do
-  [[ -n "$p" ]] && wanted+=("$p")
-done < <(printf '%s' "$active_all" | services_filter_plugins "$selected_services")
-# Plugins are Claude Code's: with it deselected there is nothing to manage.
-case ",$selected_services," in
-  *,claude,*) ;;
-  *) exit 0 ;;
-esac
-
-# Fast path: if every manifest plugin already has a USER-scope install, there is
-# nothing to do — exit silently without touching the network. Keys in
-# installed_plugins.json are the same `<plugin>@<marketplace>` strings as the
-# manifest lines. This keeps the every-fresh-launch sync in cc() near-instant
-# and quiet when there's no drift.
-#
-# Scope matters, and the rule mirrors PluginDriftCheck.hook.ts exactly: only a
-# `--scope user` record satisfies the manifest, because this script installs at
-# user scope and a fresh clone reproduces user scope only. `project` and
-# `local` records belong to a checkout. Matching on the bare key would let the
-# fast path exit 0 on a plugin the hook reports as missing — a warning whose
-# suggested remedy (run this script) does nothing, every session.
-#
-# `user` is an allowlist, so an unrecognised scope asks for a redundant
-# idempotent install rather than silently satisfying the manifest. Records
-# whose shape we don't recognise (non-array value, or no string `scope`) count
-# as installed, so an older installed_plugins.json behaves as before.
-# Without python3 the fast path is skipped entirely rather than guessed at: the
-# install loop below is idempotent, so the cost is launch latency, not
-# correctness. python3 is already required by the pre-push receipt checker.
-# Both interpreter calls run with -I so a json.py planted in the current
-# directory (sync-plugins runs from wherever the operator is) cannot hijack
-# the import.
-#
-# installed_state says whether $user_scoped can be trusted: "known" (read, or
-# no file at all — nothing installed yet) or the reason it could not be read.
-# An unreadable state is never treated as "nothing installed": installs fall
-# back to the idempotent slow path, and removals fail loudly below.
-INSTALLED_JSON="$HOME/.claude/plugins/installed_plugins.json"
-user_scoped=""
-installed_state="known"
-#
-# Present means it exists or is a symlink. Only a regular file (after following
-# links) is read: a dangling link, directory, device or FIFO is unreadable — a
-# FIFO would block open() and hang cc's launch. The timeout covers a file
-# swapped for a FIFO after the check, where timeout(1) exists.
-py_timeout=()
-command -v timeout >/dev/null 2>&1 && py_timeout=(timeout 5)
-if [[ ! -e "$INSTALLED_JSON" && ! -L "$INSTALLED_JSON" ]]; then
-  :
-elif [[ ! -f "$INSTALLED_JSON" ]]; then
-  installed_state="$INSTALLED_JSON is not a regular file"
-elif ! command -v python3 >/dev/null 2>&1; then
-  installed_state="python3 is not on PATH, so $INSTALLED_JSON cannot be read"
-elif ! user_scoped="$(${py_timeout[@]+"${py_timeout[@]}"} python3 -I -c '
-import json, sys
-try:
-    data = json.load(open(sys.argv[1]))
-except Exception:
-    sys.exit(1)
-plugins = data.get("plugins")
-if not isinstance(plugins, dict):
-    sys.exit(1)
-for name, records in plugins.items():
-    if not isinstance(records, list) or any(
-        (not isinstance(r, dict)) or not isinstance(r.get("scope"), str)
-        or r.get("scope") == "user"
-        for r in records
-    ):
-        print(name)
-' "$INSTALLED_JSON" 2>/dev/null)"; then
-  user_scoped=""
-  installed_state="$INSTALLED_JSON is unreadable or not the expected JSON shape"
-fi
-if [[ "$installed_state" != "known" ]]; then
-  echo "⚠ $installed_state; installing every manifest plugin instead of checking" >&2
 fi
 
-# Removals need to know what is installed at user scope. When that state could
-# not be read, each pending removal is reported as a failure (exit 1) instead
-# of being skipped: guessing "installed" could uninstall at the wrong scope.
+# Report unevaluated removals before any failure in the independent
+# enablement check or CLI lookup can end the run.
 to_remove=()
-unevaluated=()
-for p in ${removed[@]+"${removed[@]}"}; do
-  grep -qxF "$p" <<<"$active_all" && continue
-  if [[ "$installed_state" != "known" ]]; then
-    unevaluated+=("$p")
-  elif grep -qxF "$p" <<<"$user_scoped"; then
+failed=()
+installed_state="$HOME/.claude/plugins/installed_plugins.json $reason"
+if [[ "$registry" == F ]]; then
+  installed_state="$HOME/.claude/plugins/installed_plugins.json is not a regular file"
+fi
+if [[ "$registry" != K* ]]; then
+  echo "⚠ $installed_state" >&2
+fi
+for i in "${!pending[@]}"; do
+  p="${pending[i]}"
+  if [[ "$registry" != K* ]]; then
+    echo "✘ $p is marked removed but was not checked: $installed_state" >&2
+    failed+=("$p")
+  elif [[ "${registry:1+${#wanted[@]}+i:1}" == 1 ]]; then
     to_remove+=("$p")
   fi
 done
 
-# [per-project] plugins must never be enabled in the user settings.json. A
-# disable that failed right after an install (or an install from before #720)
-# would otherwise be masked by the installed-only fast path below on every
-# later run, so each run re-reads the map and disables what it finds; a
-# failure here fails the run, before anything can report success.
-# Only the selected services' plugins: a deselected service's plugins are
-# left exactly as they are, enabled or not, like everywhere else in this
-# script.
-per_project="$(manifest_per_project_plugins < "$MANIFEST" | services_filter_plugins "$selected_services")"
-SETTINGS_JSON="$HOME/.claude/settings.json"
-enabled_per_project=""
-if [[ -n "$per_project" && -e "$SETTINGS_JSON" ]]; then
-  # Only a regular file (through a symlink: settings.json is one) is opened;
-  # a FIFO or socket there would hang the read, and a directory is not a
-  # settings file. Either is a failure, not "nothing enabled".
-  if [[ ! -f "$SETTINGS_JSON" ]]; then
-    echo "✘ $SETTINGS_JSON is not a regular file; cannot confirm [per-project] plugins are disabled" >&2
-    exit 1
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "✘ python3 is not on PATH, so $SETTINGS_JSON cannot be checked for enabled [per-project] plugins" >&2
-    exit 1
-  fi
-  # A settings file that exists but cannot be read or parsed is a failure,
-  # not "nothing enabled": the fast path below would otherwise report success
-  # without having checked enablement at all.
-  if ! enabled_all="$(${py_timeout[@]+"${py_timeout[@]}"} python3 -I -c '
-import json, sys
-data = json.load(open(sys.argv[1]))
-enabled = data.get("enabledPlugins") if isinstance(data, dict) else None
-if enabled is None:
-    sys.exit(0)
-if not isinstance(enabled, dict):
-    sys.exit(1)
-for name, val in enabled.items():
-    if val is True and isinstance(name, str):
-        print(name)
-' "$SETTINGS_JSON" 2>/dev/null)"; then
-    echo "✘ $SETTINGS_JSON is unreadable or not the expected JSON shape; cannot confirm [per-project] plugins are disabled" >&2
-    exit 1
-  fi
-  enabled_per_project="$(grep -xF -f <(printf '%s\n' "$per_project") <<<"$enabled_all" || true)"
+stop_before_removals() {
+  local id
+  for id in "${to_remove[@]}"; do
+    echo "✘ $id is marked removed but was not uninstalled" >&2
+  done
+  exit 1
+}
+
+if (( ${#projects[@]} > 0 )) && [[ "$settings" != K* ]]; then
+  [[ "$settings" != F ]] || reason="is not a regular file"
+  echo "✘ $HOME/.claude/settings.json $reason; cannot confirm [per-project] plugins are disabled" >&2
+  stop_before_removals
 fi
-if [[ -n "$enabled_per_project" ]]; then
+disable_failed=0
+for i in "${!projects[@]}"; do
+  [[ "${settings:1+i:1}" == 1 ]] || continue
   if ! command -v claude >/dev/null 2>&1; then
     echo "✘ claude CLI not on PATH; cannot disable [per-project] plugins enabled at user scope" >&2
-    exit 1
+    stop_before_removals
   fi
-  disable_failed=0
-  while IFS= read -r p; do
-    [[ -n "$p" ]] || continue
-    echo "── $p is enabled at user scope but listed [per-project]; disabling"
-    if ! claude plugin disable --scope user "$p" 2>&1 | tail -1; then
-      echo "  ✘ could not disable $p at user scope" >&2
-      disable_failed=1
-    fi
-  done <<<"$enabled_per_project"
-  (( disable_failed == 0 )) || exit 1
-fi
-
-if [[ -n "$user_scoped" ]] && (( ${#to_remove[@]} == 0 )) \
-  && (( ${#unevaluated[@]} == 0 )); then
-  missing=0
-  for p in ${wanted[@]+"${wanted[@]}"}; do
-    if ! grep -qxF "$p" <<<"$user_scoped"; then
-      missing=1
-      break
-    fi
-  done
-  if [[ "$missing" -eq 0 ]]; then
-    exit 0
+  p="${projects[i]}"
+  echo "── $p is enabled at user scope but listed [per-project]; disabling"
+  if ! claude plugin disable --scope user "$p" 2>&1 | tail -1; then
+    echo "  ✘ could not disable $p at user scope" >&2
+    disable_failed=1
   fi
-fi
+done
+(( disable_failed == 0 )) || stop_before_removals
 
+# Reuse the fast path only when all wanted IDs are installed at user scope.
+if [[ "$registry" == K* && "${registry:1:${#wanted[@]}}" != *0* ]] &&
+   (( ${#to_remove[@]} == 0 )); then
+  exit 0
+fi
 if ! command -v claude >/dev/null 2>&1; then
   echo "✘ claude CLI not on PATH" >&2
-  exit 1
+  stop_before_removals
 fi
 
 installed=()
 uninstalled=()
-failed=()
 
 for p in ${wanted[@]+"${wanted[@]}"}; do
   echo "── $p"
@@ -272,7 +326,7 @@ for p in ${wanted[@]+"${wanted[@]}"}; do
     # Install enables the plugin in the user enabledPlugins map; a
     # [per-project] one must be enabled only by a project's settings (#720).
     # A failed disable leaves the plugin globally enabled, so it fails the run.
-    if grep -qxF "$p" <<<"$per_project" \
+    if [[ $'\n'"$per_project"$'\n' == *$'\n'"$p"$'\n'* ]] \
       && ! claude plugin disable --scope user "$p" 2>&1 | tail -1; then
       failed+=("$p")
       continue
@@ -290,11 +344,6 @@ for p in ${to_remove[@]+"${to_remove[@]}"}; do
   else
     failed+=("$p")
   fi
-done
-
-for p in ${unevaluated[@]+"${unevaluated[@]}"}; do
-  echo "✘ $p is marked removed but was not checked: $installed_state" >&2
-  failed+=("$p")
 done
 
 echo

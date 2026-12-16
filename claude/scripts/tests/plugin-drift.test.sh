@@ -1134,6 +1134,8 @@ assert "rescan: SessionStart prunes state older than 30 days" \
   '[ ! -e "$PH/.local/state/plugin-drift/s2" ] && [ -f "$PH/.local/state/plugin-drift/s3" ]'
 rm -rf "$PD" "$PH" "$PP"
 
+python3 -IB "$SCRIPT_DIR/plugin-sync-failures.py" || die "plugin sync failure controls"
+
 # ── sync-plugins.sh agrees with the hook on what "installed" means ──────
 # The hook's remedy is "run sync-plugins.sh". If its fast path treated a
 # project-scoped record as satisfying the manifest, it would exit 0 without
@@ -1482,7 +1484,7 @@ assert "malformed installed_plugins.json uninstalls nothing" \
 
 # python3 missing: a PATH holding only the tools sync-plugins.sh needs.
 NOPY_BIN="$(mktemp -d)" || die "mktemp -d for the no-python PATH"
-for tool in bash env dirname cat grep tail mktemp rm tr pwd readlink; do
+for tool in bash env dirname cat grep tail mktemp rm tr pwd readlink awk; do
   tool_path="$(command -v "$tool")" || die "missing tool $tool"
   ln -s "$tool_path" "$NOPY_BIN/$tool" || die "link $tool"
 done
@@ -1492,6 +1494,12 @@ SYNC_PATH="$NOPY_BIN" run_sync "$MANIFEST_REMOVED" "{\"version\":2,\"plugins\":{
 assert "missing python3 fails a pending removal" \
   '[ $sync_rc -ne 0 ] && grep -qF "python3 is not on PATH" <<<"$sync_out"'
 assert "missing python3 uninstalls nothing" '[ -z "$sync_uninstalls" ]'
+SYNC_PATH="$NOPY_BIN" run_sync "$MANIFEST_GLOBAL" "<absent>"
+assert "without Python an unsaved selection cannot authorize global installs" \
+  '[ $sync_rc -ne 0 ] && [ -z "$sync_installs" ] && [ -z "$sync_disables" ] && [ -z "$sync_uninstalls" ]'
+SYNC_PATH="$NOPY_BIN" run_sync "$MANIFEST_GLOBAL" "<absent>" 'services=claude'
+assert "without Python a saved selection still permits the global install" \
+  '[ $sync_rc -eq 0 ] && [ "$sync_installs" = typescript-lsp@claude-plugins-official ]'
 rm -rf "$NOPY_BIN"
 
 # A dangling symlink is present but unreadable, not a fresh machine.
