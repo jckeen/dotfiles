@@ -82,6 +82,7 @@ if [[ -n "$git_environment_overrides" ]]; then
   exit 1
 fi
 
+[[ -n "$ROOT" || -n "${HOME:-}" ]] || { diagnose "error: HOME required without DIR"; exit 1; }
 ROOT="${ROOT:-$HOME/dev}"
 
 [[ -d "$ROOT" ]] || { diagnose "error: no such directory: $ROOT"; usage >&2; exit 1; }
@@ -132,8 +133,10 @@ def observe(repo):
             deliver("Cannot launch or finish Git for branch inventory", fd=2)
             sys.exit(1)
         raise
-    if scheduled and result.returncode < 0:
-        deliver("Git terminated during branch inventory", fd=2)
+    # Trusted launchers preserve Git exits (including 128), signals and timeout codes.
+    code = result.returncode
+    if scheduled and (code < 0 or code in (74, 120) or (code >= 124 and code != 128)):
+        deliver("Git did not complete branch inventory", fd=2)
         sys.exit(1)
     result.check_returncode()
     if result.stderr or (result.stdout and not result.stdout.endswith(b"\n")):

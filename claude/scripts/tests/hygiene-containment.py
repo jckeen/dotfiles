@@ -180,6 +180,16 @@ class Containment(unittest.TestCase):
                     self.assertEqual(self.invoke(mode, root, "--dry-run", **env).returncode, 1)
         self.assertEqual(self.invoke("clean", "--gh").returncode, 1)
 
+    def test_default_root_requires_home(self):
+        self.tool("mkdir", "exit 1")
+        del self.env["HOME"]
+        for env in ({}, {"HOME": ""}):
+            self.env.update(env)
+            self.assertIn("HOME", self.invoke("audit").stderr)
+            if sys.platform == "linux" and not BASH3:
+                self.assertEqual(self.invoke(cron=True).returncode, 74)
+            self.assertEqual(self.invoke("clean").returncode, 2)
+
     def test_closed_diagnostics(self):
         cmd = [SHELL, "-c", 'exec "$@" 2>&-', "test", SHELL, ROOT / "git-hygiene.sh"]
         self.env["PATH"] = str(self.home)  # Includes no Python for the normal audit.
@@ -355,23 +365,14 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
             self.assertEqual(self.invoke(mode, "--yes").returncode, 2)
 
     def test_errors(self):
-        for args in (
-            ["audit", "clean"],
-            ["audit", ""],
-            ["", self.scan],
-            ["clean", "--gh"],
-            ["prune", "--bad"],
-            [self.scan, self.scan],
-            [self.home / "missing"],
-        ):
+        invalid = [("audit", "clean"), ("audit", ""), ("", self.scan), ("clean", "--gh")]
+        for args in invalid + [
+            ("prune", "--bad"),
+            (self.scan, self.scan),
+            (self.home / "missing",),
+        ]:
             self.assertNotEqual(self.invoke(*args).returncode, 0)
-        for key in (
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_CONFIG_COUNT",
-            "GIT_SHALLOW_FILE",
-        ):
+        for key in "GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG_COUNT GIT_SHALLOW_FILE".split():
             p = self.invoke("audit", **{key: "private-value"})
             self.assertNotEqual(p.returncode, 0)
             self.assertIn(key, p.stderr)
@@ -851,6 +852,17 @@ exec "$HOME/local-git" "$@" """,
         for path in reports:
             self.assertEqual(path.read_bytes(), b"previous")
         self.assertEqual(self.invoke("--scheduled-audit", root).returncode, 1)
+
+    @timer
+    def test_git_launcher_failures_stop_expiry(self):
+        target, _ = self.report_fixtures()["expire"]
+        target.write_bytes(b"previous")
+        for code in (74, 120, 124, 125, 126, 127, 137, 143):
+            with self.subTest(code=code):
+                self.tool("git", f"exit {code}")
+                self.assertEqual(self.invoke(cron=True).returncode, 74)
+                self.assertFalse((self.home / "expire").exists())
+                self.assertEqual(target.read_bytes(), b"previous")
 
     @timer
     def test_incomplete_audit_preserves_expiry(self):
@@ -1585,25 +1597,10 @@ if action == os.environ.get("FAIL_REPORT"):
         reports = self.report_fixtures()
         # Failure to publish a report must stop subsequent scans.
         self.tool("git-hygiene.sh", 'touch "$HOME/audit"; exit 40')
-        for action, fault in product(
-            ("inventory", "expire"),
-            (
-                "tmpdir",
-                "file",
-                "link",
-                "publish",
-                "74",
-                "120",
-                "encoding",
-                "nan",
-                "object",
-                "null",
-                "scalar",
-                "counts",
-                "identity",
-                "scope",
-            ),
-        ):
+        faults = (
+            "tmpdir file link publish 74 120 encoding nan object null scalar counts identity scope"
+        )
+        for action, fault in product(("inventory", "expire"), faults.split()):
             with self.subTest(action=action, fault=fault):
                 for stage in ("inventory", "audit", "expire"):
                     (self.home / stage).unlink(missing_ok=True)

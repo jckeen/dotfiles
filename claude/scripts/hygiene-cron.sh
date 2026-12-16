@@ -25,6 +25,7 @@
 #                         (default: $HYGIENE_DEV_DIR/dotfiles; tests point it at
 #                         a stub directory)
 set -uo pipefail
+[[ -n "${HOME:-}" ]] || exit 74
 
 DEV_DIR="${HYGIENE_DEV_DIR:-$HOME/dev}"
 # State file is XDG-neutral (not under ~/.claude/) so Codex/Claude/CLI all share one source
