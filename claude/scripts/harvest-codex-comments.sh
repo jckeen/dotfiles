@@ -56,20 +56,22 @@
 
 set -uo pipefail
 
-# gate-lib.sh ships beside this script in BOTH install locations (the repo's
-# claude/scripts/ and the ~/.claude/scripts symlink farm), so a plain dirname
-# is sufficient and portable — no readlink -f (absent on stock macOS). It
-# provides the shared issue prefetch used for dedup below.
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}" && printf .)" || exit 0
-SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
-SCRIPT_DIR="$(cd -- "$SCRIPT_DIR" && pwd && printf .)" || exit 0
+# Use the physical parent of the invoked script, including when a directory
+# link is followed by "..". Prefix relative paths to protect leading dashes.
+unset CDPATH
+script_path="${BASH_SOURCE[0]}"
+case "$script_path" in /*) ;; *) script_path="./$script_path" ;; esac
+if ! SCRIPT_DIR="$(cd -P -- "${script_path%/*}/" && pwd -P && printf .)"; then
+  echo "harvest-codex-comments: could not locate the script directory — skipping." >&2
+  exit 0
+fi
 SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
 # This script never blocks a caller, so a missing library degrades to a skip
 # rather than a hard failure — but it says so instead of running dedup-blind.
 unset -f gate_codex_instruction_surface
 # shellcheck source=gate-lib.sh
 if ! . "$SCRIPT_DIR/gate-lib.sh"; then
-  echo "harvest-codex-comments: gate-lib.sh not found beside this script — skipping." >&2
+  echo "harvest-codex-comments: could not load gate-lib.sh beside this script — skipping." >&2
   exit 0
 fi
 
@@ -118,7 +120,7 @@ fi
 [[ "$PR" =~ ^[0-9]+$ ]] || { warn "harvest-codex-comments: --pr must be a number, got '$PR' — skipping."; exit 0; }
 
 # Fetch the bot's inline review comments. jq selects only the bot's, emitting one
-# TSV record per comment: id, path, line, freshness, then the body base64-encoded
+# TSV record per comment: id, path, display path, line, freshness and base64 body
 # (last, so an empty body cannot shift a field) — the full text survives
 # newlines and tabs and is decoded per item below.
 #
@@ -131,23 +133,37 @@ fi
 # comments (subject_type "file"), so those are exempt from both signals.
 # A failed fetch is reported, never mistaken for "no comments": the close-time
 # workflow fails its run on the "could not" wording.
-if ! raw_comments="$(gh api "repos/$REPO/pulls/$PR/comments" --paginate 2>/dev/null)"; then
-  warn "harvest-codex-comments: could not fetch the review comments of $REPO#$PR — nothing harvested."
-  exit 0
-fi
-mapfile -t COMMENTS < <(
-  jq -r --arg bot "$BOT" '
-        .[] | select(.user.login == $bot)
-        | [ (.id|tostring),
-            ((.path // "?") | gsub("[\t\r\n]"; " ")),
+# Validate all pages before processing any comments. Keep the lossless TSV
+# path for the shared classifier and sanitize only the displayed location.
+if ! rows="$(
+  gh api "repos/$REPO/pulls/$PR/comments" --paginate 2>/dev/null |
+    jq -sr --arg bot "$BOT" '
+      if length == 0 or any(.[]; type != "array") then error("invalid page") else . end
+      | (.[][] | select(.user.login == $bot)
+        | if (.path | type != "string" or length == 0 or index("\u0000") != null)
+          then error("invalid path") else . end
+        | [ (.id|tostring), .path,
+            (.path | gsub("[\t\r\n]"; " ")),
             ((.line // .original_line // 0)|tostring),
             (if (.subject_type // "line") == "file" then "current"
              elif (.position == null) or (.line == null) then "outdated"
              else "current" end),
             ((.body // "") | @base64)
-          ] | @tsv' <<<"$raw_comments" 2>/dev/null
-)
-
+          ] | @tsv), "end"' 2>/dev/null
+)"; then
+  warn "harvest-codex-comments: could not fetch or decode the review comments of $REPO#$PR — nothing harvested."
+  exit 0
+fi
+COMMENTS=()
+row=""
+while IFS= read -r row; do
+  [[ "$row" == end ]] && break
+  COMMENTS+=("$row")
+done <<<"$rows"
+if [[ "${row:-}" != end ]]; then
+  warn "harvest-codex-comments: could not read the complete review comments — nothing harvested."
+  exit 0
+fi
 if [[ "${#COMMENTS[@]}" -eq 0 ]]; then
   note "harvest-codex-comments: no $BOT comments on $REPO#$PR."
   exit 0
@@ -204,7 +220,7 @@ resolved_ids="$(gh api graphql \
 
 IT_FULL=() IT_COMPACT=() IT_MARKER=() new_count=0 surface_any=false
 for rec in "${COMMENTS[@]}"; do
-  IFS=$'\t' read -r cid path line fresh b64 <<<"$rec"
+  IFS=$'\t' read -r cid policy_path path line fresh b64 <<<"$rec"
   [[ -z "${cid:-}" ]] && continue
 
   marker="<!-- codex-comment-id:${REPO}#${PR}:${cid} -->"
@@ -217,7 +233,7 @@ for rec in "${COMMENTS[@]}"; do
   # only once it survives those skips: an obsolete one is never filed.
   surface=false
   # A partial install with an old library still routes findings to human review.
-  if ! declare -F gate_codex_instruction_surface >/dev/null || gate_codex_instruction_surface "$path"; then
+  if ! declare -F gate_codex_instruction_surface >/dev/null || gate_codex_instruction_surface "$policy_path"; then
     surface=true
   fi
   [[ "$surface" == true && "$tracked" == true ]] && surface_any=true
@@ -253,11 +269,11 @@ for rec in "${COMMENTS[@]}"; do
   # that swallows the real one after it), so its `<!--` is escaped. The
   # replacement is quoted: bash 5.2's patsub_replacement makes a bare `&` in it
   # mean "the matched text".
-  body="${body//<!--/"&lt;!--"}"
+  body=${body//<!--/"&lt;!--"}
   # The path is equally untrusted (any valid git path) and lands in the same
   # marker-indexed body, so it gets the same escape. The instruction-surface
-  # match above already ran on the raw path.
-  path="${path//<!--/"&lt;!--"}"
+  # match above already ran on the lossless TSV field.
+  path=${path//<!--/"&lt;!--"}
   prio="$(grep -oE 'P[0-3] Badge' <<<"$body" | head -1 | cut -c1-2 || true)"
   link="https://github.com/${REPO}/pull/${PR}#discussion_r${cid}"
   head_line="- [ ] ${prio:+**[$prio]** }\`${path}:${line}\` — [comment]($link)"
@@ -312,6 +328,7 @@ consume_packed() { pending=("${pending[@]:PACKED_N}"); }
 # are already tracked, so no later run has anything new to file.
 ensure_labels() {
   [[ "$DRY_RUN" != "true" ]] || return 0
+  [[ "${#PR_ISSUES[@]}" -gt 0 ]] || return 0
   local n have l missing
   for n in "${PR_ISSUES[@]}"; do
     if ! have="$(gh api "repos/$REPO/issues/$n" --jq '.labels[].name' 2>/dev/null)"; then
@@ -500,12 +517,12 @@ if [[ -n "$existing_num" ]]; then
       fresh_pending+=("$i")
     fi
   done
-  pending=("${fresh_pending[@]}")
-  if [[ "${#pending[@]}" -eq 0 ]]; then
+  if [[ "${#fresh_pending[@]}" -eq 0 ]]; then
     ensure_labels
     summary "nothing new after re-reading #$existing_num"
     exit 0
   fi
+  pending=("${fresh_pending[@]}")
   pack_items "${current}
 
 " ""

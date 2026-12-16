@@ -10,3 +10,6 @@
 - The Codex gate retires its previous approval before locating the shared
   policy library and stops if either step fails. Update the gate, library
   and receipt helper together.
+- The gate and harvester preserve filename boundaries and resolve the same
+  physical library directory. Escaped pathnames retain ordinary review.
+  The harvester reports an incomplete comment feed before filing issues.

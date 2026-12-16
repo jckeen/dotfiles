@@ -464,6 +464,12 @@ The Codex self-review guard operates independently of these declarations.
 definitions, runtime briefs, `agents/canon/`, `claude/MULTI-AGENT.md`,
 the AgentPack guide, manifest and metadata, and scripts carrying prompts.
 The harvester uses the same rule to label findings for human review.
+Both callers encode each path as a single TSV field before classification.
+A newline inside a filename cannot create another path. The harvester
+sanitizes displayed locations separately. The Codex gate applies the
+ordinary review rule to paths that require TSV escaping, even when the
+ignore file contains a matching glob. Both scripts resolve their shared
+library from the physical directory of the invoked script.
 Receipt checks cover a wider set of inputs. For example, a change to a
 nested note under `claude/agents/` or `antigravity/` can receive a full
 Codex review. A dirty copy still blocks review of a committed change.

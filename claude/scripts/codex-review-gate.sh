@@ -521,7 +521,7 @@ SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
 SCHEMA="$SCRIPT_DIR/codex-review-schema.json"
 RECEIPT_HELPER="$SCRIPT_DIR/review-receipt.py"
 unset GATE_LIBRARY_READY
-unset -f gate_codex_instruction_surface
+unset -f gate_codex_instruction_surface gate_codex_changed_paths
 [[ -f "$SCRIPT_DIR/gate-lib.sh" && -r "$SCRIPT_DIR/gate-lib.sh" ]] || exit 3
 # Keep errexit active inside the library. Only its final line confirms load.
 # shellcheck source=gate-lib.sh
@@ -654,7 +654,10 @@ fi
 # instruction-like text in, so a diff that widens it could hide the very
 # finding its own review should raise: it is guarded like the other inputs.
 # Guard installed prompts independently of the repository's ignore list.
-CHANGED_PATHS="$(gate_changed_paths)"
+if ! CHANGED_PATHS="$(gate_codex_changed_paths)" || [[ -z "$CHANGED_PATHS" ]]; then
+  red "Cannot classify changed paths. Check the snapshot and installed gate library."
+  exit 2
+fi
 if gate_codex_instruction_surface "$CHANGED_PATHS"; then
   if [[ "${CODEX_GATE_ALLOW_INSTRUCTION_DIFF:-0}" != "1" ]]; then
     red "✖ Diff touches the Codex reviewer's own instruction surface (AGENTS*.md / codex/ / agents/skills/ / .agents/skills/ /"

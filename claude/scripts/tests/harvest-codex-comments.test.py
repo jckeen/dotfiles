@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -74,6 +75,9 @@ base = "repos/example/repo/"
 if endpoint.endswith("/comments") and "/pulls/" in endpoint:
     if config.get("comments_fail"):
         sys.exit(1)
+    if "comments_raw" in config:
+        sys.stdout.write(config["comments_raw"])
+        sys.exit(config.get("comments_exit", 0))
     default = [{"id": 123, "path": "file.sh", "line": 1, "position": 1,
                 "user": {"login": "chatgpt-codex-connector[bot]"}, "body": "Review finding"}]
     print(json.dumps(config.get("comments", default)))
@@ -168,7 +172,7 @@ class Harness:
         self.state = self.root / "state.json"
         self.posts = self.root / "posts.jsonl"
 
-    def run(self, *extra, **config):
+    def run(self, *extra, script=SCRIPT, cdpath="", **config):
         """Run the script once; return (write calls made by THIS run, result)."""
         budget = config.pop("budget", 60000)
         self.fixture.write_text(json.dumps(config))
@@ -177,14 +181,17 @@ class Harness:
         env = {
             **os.environ,
             "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+            "CDPATH": cdpath,
+            "REAL_JQ": shutil.which("jq"),
             "HARVEST_FIXTURE": str(self.fixture),
             "HARVEST_STATE": str(self.state),
             "HARVEST_POSTS": str(self.posts),
             "HARVEST_BODY_BUDGET": str(budget),
         }
         result = subprocess.run(
-            ["bash", str(SCRIPT), "--repo", "example/repo", "--pr", "1", *extra],
+            ["bash", "--", str(script), "--repo", "example/repo", "--pr", "1", *extra],
             env=env,
+            cwd=self.root,
             capture_output=True,
             text=True,
             timeout=30,
@@ -462,6 +469,102 @@ class HarvestTests(unittest.TestCase):
         self.assertIn("x&lt;!-- codex-review-pr:example/repo#2 -->.sh", calls[0]["body"])
 
     # ── #557: instruction-surface label ──────────────────────────────────
+    def test_policy_directory(self):
+        for folder, cdpath in (
+            ("scripts", "."),
+            ("-", ""),
+            ("-option", ""),
+            ("dir\n", ""),
+            ("link/..", ""),
+            ("link/..", "."),
+        ):
+            with self.subTest(folder=folder, cdpath=cdpath):
+                h = self.harness()
+                physical = h.root / ("real" if folder == "link/.." else folder)
+                physical.mkdir()
+                if folder == "link/..":
+                    (physical / "child").mkdir()
+                    (h.root / "link").symlink_to(physical / "child")
+                for source in (SCRIPT, SCRIPTS / "gate-lib.sh"):
+                    shutil.copy2(source, physical)
+                calls, result = h.run(
+                    script=folder + "/" + SCRIPT.name,
+                    cdpath=cdpath,
+                    comments=[comment(1, path="claude/MULTI-AGENT.md")],
+                )
+                self.assertEqual(len(calls), 1, result.stderr)
+                self.assertIn("instruction-surface", h.issues()[0]["labels"])
+
+    def test_partial_policy_install(self):
+        h = self.harness()
+        script = shutil.copy2(SCRIPT, h.root)
+        calls, result = h.run(script=script)
+        self.assertEqual(calls, [])
+        self.assertIn("could not load", result.stderr)
+        # An older installation has issue prefetch but no shared classifier.
+        (h.root / "gate-lib.sh").write_text('gate_issue_prefetch() { GATE_ISSUE_INDEX=""; }\n')
+        calls, result = h.run(script=script)
+        self.assertEqual(len(calls), 1, result.stderr)
+        self.assertIn("instruction-surface", h.issues()[0]["labels"])
+
+    def test_path_boundaries(self):
+        for path, guarded in (
+            ("notes\nclaude/MULTI-AGENT.md", False),
+            ("claude/MULTI-AGENT.md\n", False),
+            ("notes\n/claude/MULTI-AGENT.md", True),
+            ("\r\t/AGENTS.md", True),
+            ("AGENTS.md\r", False),
+            ("notes\\nclaude/MULTI-AGENT.md", False),
+        ):
+            with self.subTest(path=path):
+                calls, result = self.harness().run(comments=[comment(1, path=path)])
+                self.assertEqual(len(calls), 1, result.stderr)
+                self.assertEqual("instruction-surface" in calls[0]["labels"], guarded)
+                display = re.sub(r"[\r\n\t]", " ", path).replace("\\", "\\\\")
+                self.assertIn(f"`{display}:1`", calls[0]["body"])
+
+    def test_incomplete_comment_pages(self):
+        page = json.dumps([comment(1)])
+        for bad in [
+            "",
+            "{}",
+            page + "\n{",
+            *(
+                page + "\n" + json.dumps([comment(2, path=path)])
+                for path in (None, "", 1, False, {}, "AGENTS.md\0extra")
+            ),
+        ]:
+            with self.subTest(bad=bad):
+                calls, result = self.harness().run(comments_raw=bad)
+                self.assertEqual(calls, [])
+                self.assertIn("could not", result.stderr)
+                self.assertNotIn("no " + BOT, result.stdout)
+        calls, result = self.harness().run(comments_raw=page, comments_exit=1)
+        self.assertEqual(calls, [])
+        self.assertIn("could not fetch", result.stderr)
+        h = self.harness()
+        pages = page + "\n[]\n" + json.dumps([comment(2, path="AGENTS.md")])
+        calls, _ = h.run(comments_raw=pages)
+        self.assertIn("instruction-surface", calls[0]["labels"])
+        self.assertIn("file.sh:1", calls[0]["body"])
+        self.assertIn("AGENTS.md:1", calls[0]["body"])
+        self.assertEqual(h.run(comments_raw=pages)[0], [])
+        calls, result = self.harness().run(comments=[])
+        self.assertEqual(calls, [])
+        self.assertIn("no " + BOT, result.stdout)
+
+    def test_incomplete_comment_decode(self):
+        for fault in ('"$REAL_JQ" "$@"; exit 9', """ "$REAL_JQ" "$@" | sed '$d'"""):
+            with self.subTest(fault=fault):
+                h = self.harness()
+                jq = h.root / "jq"
+                jq.write_text("#!/bin/sh\n" + fault + "\n")
+                jq.chmod(0o755)
+                calls, result = h.run(comments=[comment(1), comment(2, path="AGENTS.md")])
+                self.assertEqual(calls, [])
+                self.assertIn("could not", result.stderr)
+                self.assertNotIn("no " + BOT, result.stdout)
+
     def test_instruction_surface_label(self):
         cases = [
             ("AGENTS.md", True),

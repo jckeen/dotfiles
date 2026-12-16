@@ -282,8 +282,26 @@ gate_changed_paths() {
   jq -r '.artifact.changed_paths[]' "$GATE_RUN_DIR/snapshot.json"
 }
 
+# Keep each Git name on one line. TSV escapes tab, CR, LF and backslash,
+# leaving slash boundaries and the policy's literal names unchanged.
+gate_codex_changed_paths() {
+  local records
+  # A raw tab cannot occur in an encoded field. Require this final marker
+  # before trusting a capture, even if a broken jq exits successfully.
+  records="$(jq -ers '
+    if length == 1 and (.[0].artifact.changed_paths | type == "array") then
+      .[0].artifact.changed_paths
+    else error("invalid path list") end
+    | if length > 0 and all(.[]; type == "string" and length > 0 and index("\u0000") == null)
+      then map([.] | @tsv) | join("\n") + "\t"
+      else error("invalid changed path") end
+  ' "$GATE_RUN_DIR/snapshot.json")" || return 1
+  [[ "$records" == *$'\t' ]] || return 1
+  printf '%s' "${records%$'\t'}"
+}
+
 # One policy for the Codex guard and the harvester's instruction-surface
-# label. Accept either a single path or the gate's newline-separated list.
+# label. Accept one TSV field per line from either caller.
 # Keep prompt names explicit so unrelated scripts and agent notes stay clear.
 gate_codex_instruction_surface() {
   local pattern
@@ -963,6 +981,9 @@ gate_match_ignored_paths() {
   local globs="$1" paths="$2" path glob
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
+    # Escaped fields cannot be matched as literal pathnames here.
+    # Keep the ordinary review rule for those paths.
+    [[ "$path" != *\\* ]] || continue
     while IFS= read -r glob; do
       [[ -n "$glob" ]] || continue
       # shellcheck disable=SC2053  # The unquoted right-hand side is the glob on purpose.

@@ -392,6 +392,81 @@ for retry in --committed --uncommitted --dry-run; do
   rm -rf "$R"
 done
 
+# A separator inside a Git filename cannot create a second changed path.
+exact_review_path() {
+  grep -qF PATH_CONTENT_MARKER "$CODEX_FAKE_DIR/stdin" &&
+    jq -e --arg name "$path" '.artifact.changed_paths == [$name] and .completion.outcome == "passed"' \
+      "$R/.git/review-receipts/codex.json" >/dev/null && prior_receipt_valid
+}
+for kind in embedded trailing tab escape; do
+  new_repo
+  git -C "$R" checkout -qb feature || exit 1
+  case "$kind" in
+    embedded) path=$'notes\nclaude/MULTI-AGENT.md' ;;
+    trailing) path=$'claude/MULTI-AGENT.md\n' ;;
+    tab) path=$'notes\tclaude/MULTI-AGENT.md' ;;
+    escape) path='notes\nclaude/MULTI-AGENT.md' ;;
+  esac
+  mkdir -p "$R/${path%/*}" || exit 1
+  printf 'PATH_CONTENT_MARKER\n' > "$R/$path"
+  git -C "$R" add -- "$path" && git -C "$R" commit -qm "single path" || exit 1
+  prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+  approve_clean
+  GATE_FORCE_FULL=1 check "$kind filename reaches review" 0 "Codex review passed" --committed --no-issues --require
+  assert "$kind receipt covers exactly the reviewed path" exact_review_path
+  rm -rf "$R"
+done
+
+# Only unambiguous whole paths can earn a declared fixture exception.
+for kind in suffix newline tab carriage escape; do
+  new_repo
+  printf 'tests/*\n' > "$R/.codex-review-ignore"
+  git -C "$R" add .codex-review-ignore && git -C "$R" commit -qm "declare fixture glob" || exit 1
+  git -C "$R" checkout -qb feature || exit 1
+  case "$kind" in
+    suffix) path=$'notes\ntests/fixture.txt' ;;
+    newline) path=$'tests/fixture\nname.txt' ;;
+    tab) path=$'tests/fixture\tname.txt' ;;
+    carriage) path=$'tests/fixture\rname.txt' ;;
+    escape) path='tests/fixture\nname.txt' ;;
+  esac
+  mkdir -p "$R/${path%/*}" || exit 1
+  printf 'PATH_CONTENT_MARKER\n' > "$R/$path"
+  git -C "$R" add -- "$path" && git -C "$R" commit -qm "one fixture" || exit 1
+  prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+  approve_clean
+  GATE_FORCE_FULL=1 check "$kind fixture stays in review" 0 "Codex review passed" --committed --no-issues --require
+  assert "$kind fixture retains exact receipt without an exception" \
+    'exact_review_path && ! grep -qF directive-by-design "$CODEX_FAKE_DIR/stdin"'
+  rm -rf "$R"
+done
+
+# A slash after a literal newline still starts a protected path component.
+for kind in nested multiple; do
+  new_repo
+  git -C "$R" checkout -qb feature || exit 1
+  echo committed >> "$R/code.txt"
+  git -C "$R" commit -qam work || exit 1
+  prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+  approve_clean
+  check "$kind seed approval" 0 "Review receipt recorded" --committed --no-issues --require
+  assert "$kind seed is usable" prior_receipt_valid
+  rm -f "$CODEX_FAKE_DIR/invoked"
+  if [[ "$kind" == nested ]]; then
+    path=$'notes\n/claude/MULTI-AGENT.md'
+  else
+    path=claude/MULTI-AGENT.md
+    echo first > "$R/aaa"
+    echo last > "$R/zzz"
+  fi
+  mkdir -p "$R/${path%/*}" || exit 1
+  echo changed > "$R/$path"
+  check "$kind protected path blocks review" 2 "instruction surface" --uncommitted --no-issues --require
+  assert "$kind protection prevents dispatch and retires approval" \
+    '[[ ! -e "$CODEX_FAKE_DIR/invoked" && ! -e "$R/.git/review-receipts/codex.json" ]] && ! prior_receipt_valid'
+  rm -rf "$R"
+done
+
 # Help has no review attempt. Even cancellation during rendering must
 # preserve the current receipt. A real relative retry must retire it,
 # regardless of directory search settings and a broken policy install.
