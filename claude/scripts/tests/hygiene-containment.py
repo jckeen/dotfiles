@@ -1,6 +1,7 @@
 """Exercise git-hygiene and the scheduled wrapper without live services."""
 
 from datetime import datetime, timezone
+import hashlib
 from itertools import product
 import json
 import os
@@ -839,6 +840,18 @@ esac""",
             "gh-bootstrap.sh",
             'cat "$HOME/records"; if [ "$FAILED_STAGE" = settings ]; then sleep 4; fi',
         )
+        self.check_rejected_stage(reports, "stall")
+
+    @timer
+    def test_oversized_diagnostics_preserve_reports(self):
+        self.tool(
+            "gh-bootstrap.sh",
+            'cat "$HOME/records"; if [ "$FAILED_STAGE" = settings ]; then head -c 5000000 /dev/zero >&2; fi',
+        )
+        self.check_rejected_stage(self.report_fixtures(), "oversized")
+        self.assertEqual((self.log / "cron.log").read_bytes().count(b"capture limit"), 3)
+
+    def check_rejected_stage(self, reports, fault):
         self.tool("git-hygiene.sh", 'touch "$HOME/audit"')
         status = self.log / "status.json"
         for stage in ("settings", "inventory", "expire"):
@@ -848,7 +861,7 @@ esac""",
                 for path, _ in reports.values():
                     path.write_bytes(b"previous")
                 result = self.invoke(
-                    cron=True, REAL=sys.executable, FAILED_STAGE=stage, FAULT="stall"
+                    cron=True, REAL=sys.executable, FAILED_STAGE=stage, FAULT=fault
                 )
                 self.assertEqual(result.returncode, int(stage == "settings"))
                 self.assertTrue((self.home / "audit").exists())
@@ -936,6 +949,9 @@ elif fault in ("encoding", "nan", "null", "object", "scalar"):
     data = {"encoding": b'"\xff"', "nan": b'{"count":NaN}', "null": b"null",
             "object": b"{}", "scalar": b'"success"'}[fault]
 sys.stdout.buffer.write(data)
+if fault == "oversized":
+    sys.stdout.flush()
+    sys.stderr.buffer.write(b"x" * 5000000)
 if fault == "stall":
     import time
     sys.stdout.flush()
@@ -1080,6 +1096,8 @@ if action == os.environ.get("FAIL_REPORT"):
             [dict(row, path=row["path"] + "é"), dict(row, path=row["path"] + "\udcc3\udca9")],
             [dict(row, path=row["path"] + "\udcfe"), dict(stale, path=row["path"] + "\udcff")],
             [dict(row, path=row["path"] + "\ufffd"), dict(row, path=row["path"] + "\udcfe")],
+            [dict(stale, path="/old\udcfe"), dict(stale, path="/old\udcff")],
+            [dict(primary, path="/old\ufffd"), dict(stale, path="/old\udcfe")],
             [row, dict(row, owner="other", pr=2)],
             [stale, row],
             [row, stale],
@@ -1177,10 +1195,85 @@ if action == os.environ.get("FAIL_REPORT"):
                 ],
                 False,
             )
+        child = dict(row, archive=str(root / "child\udcff"))
+        parent = dict(orphan, archive=str(root / "child\udcfe"))
+        other = dict(kept, archive=str(root / "other"))
+        check([child, parent], False)
+        check([parent, child], False)
+        check([parent, dict(orphan, archive=str(root / "child\ufffd"))], False)
+        check([dict(row, path="/old\udcfe"), dict(other, path="/old\udcff")], False)
+        check([child, dict(other, path=parent["archive"])], False)
+        check([child, dict(other, path=str(root).replace("\udcff", "\udcfe"))], False)
+        check([parent, parent, dict(child, archive=parent["archive"]), other], True)
         check([kept, row], False)
         check([dict(orphan, path=row["path"], pr=1, age_days=55)], False)
         check([dict(orphan, path=row["path"], pr=1)], False)
         check([orphan, row, orphan, dict(kept, archive=str(root / "old"))], True)
+
+    @timer
+    def test_timer_does_not_fetch_promised_tree(self):
+        self.worktree_helper()
+        origin = self.home / "origin"
+        (origin / "file").write_text("local evidence")
+        self.git("add", "file", cwd=origin)
+        self.git("commit", "-qm", "nonempty tree", cwd=origin)
+        self.git("config", "uploadpack.allowFilter", "true", cwd=origin)
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=origin)
+        tree = self.git("rev-parse", "HEAD^{tree}", cwd=origin).strip()
+        clone = self.scan / "partial"
+        self.git("clone", "-q", "--filter=tree:0", "--no-checkout", origin.as_uri(), clone)
+
+        # Reach the real expiry cleanliness check with a promised tree.
+        # Keep the checkout empty so setup itself never demands the tree.
+        root = self.log / "worktree-archive"
+        root.mkdir(mode=0o700)
+        archive = root / "old"
+        archive.mkdir()
+        checkout = archive / "worktree"
+        self.git("worktree", "add", "-q", "--detach", "--no-checkout", checkout, "HEAD", cwd=clone)
+        lock = "retained quarantine: " + str(archive)
+        self.git("worktree", "lock", "--reason", lock, checkout, cwd=clone)
+        admin = Path(self.git("rev-parse", "--absolute-git-dir", cwd=checkout).removesuffix("\n"))
+        head = self.git("rev-parse", "HEAD", cwd=checkout).strip()
+        identity = dict(head=head, github_repo="test/task", pr=1)
+        release = admin / "worktree-release.json"
+        release.write_text(json.dumps(dict(identity, schema=1, owner="team")))
+        release.chmod(0o600)
+        files = {}
+        for name in ("repository.bundle", "worktree-metadata.tar"):
+            (archive / name).write_bytes(b"fixture")
+            files[name] = hashlib.sha256(b"fixture").hexdigest()
+        record = dict(
+            identity,
+            files=files,
+            quarantine=str(checkout),
+            git_metadata=str(admin),
+            path="/retired",
+            retired_at="2001-01-01T00:00:00+00:00",
+        )
+        (archive / "recovery.json").write_text(json.dumps(record))
+
+        def missing():
+            return (
+                "?" + tree
+                in self.git(
+                    "rev-list", "--objects", "--missing=print", "HEAD", cwd=clone
+                ).splitlines()
+            )
+
+        self.assertTrue(missing())
+        before = snapshot(root)
+        result = self.invoke(cron=True, GIT_NO_LAZY_FETCH="0")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(snapshot(root), before)
+        self.assertTrue(missing())
+        report = json.loads((self.log / "retired-worktrees.json").read_bytes())
+        (entry,) = report["entries"]
+        self.assertEqual((entry["kind"], entry["disposition"]), ("quarantine", "retained"))
+        self.assertIn("git could not verify evidence", entry["reason"])
+        # The same object is retrievable from this disposable file-only origin.
+        self.assertIn("file", self.git("ls-tree", "-r", "HEAD", cwd=checkout))
+        self.assertFalse(missing())
 
     @timer
     def test_real_worktree_discovery_errors(self):

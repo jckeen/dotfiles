@@ -677,8 +677,11 @@ The publisher replaces each snapshot only after a complete write.
 
 The scheduled reports require Linux with a visible `/proc`. Run trusted
 foreground helpers that keep descendants in their process group. Each
-stage has a deadline. On timeout the supervisor discards buffered output
-and stops its own group. A failed settings or branch scan makes the run
+stage has a deadline. The supervisor limits combined captured output and
+diagnostics per helper to the byte budget in `hygiene_supervisor.py`.
+Branch audit streams directly to the log. On timeout or capture overflow
+the supervisor discards buffered output and stops its own group.
+A failed settings or branch scan makes the run
 fail. An unavailable worktree helper leaves the previous snapshot in place
 and logs the failure. Even partial repository discovery errors prevent
 publication of the affected worktree report. Check the log before relying
@@ -696,6 +699,8 @@ and skips directory symlinks. The settings scan follows the existing
 `--all` scope of visible directories, including directory symlinks.
 Audit and dry runs report local branch tips only. Live clean and prune
 requests are paused until exclusive access can be established.
+The timer disables Git transports and lazy fetching for local worktree
+reports. Missing promised objects can leave a checkout marked for retention.
 
 The timer publishes the worktree inventory and expiry report separately.
 A failed write or replacement stops the timer. Inspect the state directory

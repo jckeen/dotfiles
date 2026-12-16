@@ -12,7 +12,12 @@ import subprocess
 import sys
 import time
 
+_CAPTURE_LIMIT = 4 * 1024 * 1024
 _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+
+
+class CaptureOverflow(Exception):
+    """Combined report and diagnostics exceed the timer budget."""
 
 
 def _quiet(pid):
@@ -72,6 +77,8 @@ def _collect(child, deadline, cancelled):
                 except BlockingIOError:
                     continue
                 if chunk:
+                    if len(stdout) + len(stderr) + len(chunk) > _CAPTURE_LIMIT:
+                        raise CaptureOverflow
                     event.data.extend(chunk)
                 else:
                     poll.unregister(event.fileobj)
@@ -115,8 +122,11 @@ def run(argv, timeout=180, *, _stream=False):
             return subprocess.CompletedProcess(argv, 1, b"", b"cannot launch hygiene helper\n")
 
         output = None
+        failure = b"hygiene helper timeout\n"
         try:
             output = _collect(child, deadline, lambda: cancelled)
+        except CaptureOverflow:
+            failure = b"hygiene helper exceeded capture limit\n"
         finally:
             # No Popen context manager: __exit__ waits without a deadline.
             try:
@@ -148,7 +158,7 @@ def run(argv, timeout=180, *, _stream=False):
 
     if output is None:
         code = code if code in (74, 120) else 1
-        output = b"", b"hygiene helper timeout\n"
+        output = b"", failure
     return subprocess.CompletedProcess(argv, code, *output)
 
 

@@ -135,6 +135,12 @@ def absolute(path):
     )
 
 
+def record_path(paths, path):
+    # Repeated observations may share a label only for the same raw path.
+    require(absolute(path))
+    require(paths.setdefault(display(path), path) == path)
+
+
 def object_id(value):
     return (
         isinstance(value, str)
@@ -150,15 +156,16 @@ def positive_pr(value):
 def inventory(report):
     items = report["worktrees"]
     require(isinstance(items, list))
+    paths = {}
     checkouts = {}
     for item in items:
-        require(absolute(item["path"]) and isinstance(item["reason"], str))
+        path = item["path"]
+        record_path(paths, path)
+        require(isinstance(item["reason"], str))
         disposition, head, owner = item["disposition"], item["head"], item["owner"]
         require(disposition in ("primary", "released", "retained"))
         # Repositories can share stale registrations, but a release must
         # identify one unambiguous checkout in this report.
-        # Compare the exact spelling readers will see after serialization.
-        path = display(item["path"])
         if path in checkouts:
             require("released" not in (checkouts[path], disposition))
         checkouts[path] = disposition
@@ -183,12 +190,14 @@ def expiry(report, args):
     require(report["archive_dir"] == root)
     require(window.endswith("d") and window[:-1].isascii() and window[:-1].isdigit())
     count(report, "older_than_days", int(window[:-1]))
+    paths = {display(root): root}
     scanned = set()
     ages = []
     live = 0
     for item in items:
         folder = item["archive"]
-        require(absolute(folder) and isinstance(item["reason"], str))
+        record_path(paths, folder)
+        require(isinstance(item["reason"], str))
         # Unmatched registrations name the checkout's parent, possibly the
         # archive root or a nested directory. Every scanned entry is a direct child.
         if item["kind"] == "orphan-registration":
@@ -196,9 +205,8 @@ def expiry(report, args):
             require(item["path"] is None)
         else:
             require(folder != root and os.path.dirname(folder) == root)
-            label = display(folder)
-            require(label not in scanned)
-            scanned.add(label)
+            require(folder not in scanned)
+            scanned.add(folder)
         require(
             item["kind"]
             in (
@@ -212,7 +220,8 @@ def expiry(report, args):
         if item["path"] is None:
             require(item["pr"] is None and item["age_days"] is None)
         else:
-            require(absolute(item["path"]) and positive_pr(item["pr"]))
+            record_path(paths, item["path"])
+            require(positive_pr(item["pr"]))
         require(item["age_days"] is None or type(item["age_days"]) is int)
         require(item["disposition"] in ("kept", "expirable", "retained"))
         if item["disposition"] == "expirable":

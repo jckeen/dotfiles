@@ -45,6 +45,41 @@ raise SystemExit(7)
         self.assertEqual(result.stdout, b"\0\xff" * 90000)
         self.assertEqual(result.stderr, b"x" * 180000)
 
+    def test_capture_limit(self):
+        # One budget across both streams. Exact fit succeeds.
+        limit = 4 * 1024 * 1024
+        for out, err in ((limit, 0), (limit + 1, 0), (0, limit + 1), (limit // 2, limit // 2 + 1)):
+            with self.subTest(out=out, err=err):
+                result = supervisor.run(
+                    helper(f"import os; os.write(1,b'a'*{out}); os.write(2,b'b'*{err})")
+                )
+                if out + err == limit:
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(len(result.stdout), limit)
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(len(result.stdout), 0)
+                    self.assertTrue(b"limit" in result.stderr and len(result.stderr) < 100)
+
+    def test_overflow_cleans_foreground_group(self):
+        program = """import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.fork():
+    raise SystemExit(int(sys.argv[2]))
+with open(sys.argv[1], "w") as f:
+    f.write(str(os.getpid()))
+os.write(1,b"complete")
+os.write(2,b"x"*5000000)
+time.sleep(6)
+"""
+        for code in (0, 74, 120):
+            with self.subTest(code=code):
+                result = supervisor.run(helper(program, self.pid, str(code)), timeout=3)
+                self.assertEqual(result.returncode, code or 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertIn(b"limit", result.stderr)
+                self.assertFalse(live(int(self.pid.read_text())))
+
     def test_unavailable(self):
         result = supervisor.run([self.pid])
         self.assertEqual(result.returncode, 1)

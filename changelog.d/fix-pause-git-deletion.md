@@ -32,3 +32,7 @@
 - Partial or failed worktree discovery preserves prior reports. The publisher
   checks the displayed paths for conflicting release and archive identities.
   Timer integration tests require Linux and a supported Bash.
+- The supervisor limits each captured report and its diagnostics to a
+  combined 4 MiB. Local worktree checks disable Git transports and lazy
+  fetching. Displayed archive names must distinguish different raw paths,
+  including orphan registration parents.

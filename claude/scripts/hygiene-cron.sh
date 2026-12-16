@@ -84,6 +84,10 @@ case "$written" in
   *) log "cannot verify hygiene status"; exit 74 ;;
 esac
 
+# Inventory and expiry must never obtain missing objects from a promisor.
+# Disable transports too for Git releases without GIT_NO_LAZY_FETCH.
+export GIT_ALLOW_PROTOCOL='' GIT_NO_LAZY_FETCH=1
+
 # Keep helper failure separate from failure to publish a completed report.
 # Open the temporary name exclusively. A leftover file needs inspection.
 worktree_helper="$SCRIPT_DIR/claude/scripts/worktree-lifecycle.py"
