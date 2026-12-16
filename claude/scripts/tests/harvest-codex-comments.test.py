@@ -500,7 +500,16 @@ class HarvestTests(unittest.TestCase):
                 self.assertIn("instruction-surface", h.issues()[0]["labels"])
 
     def test_library_load_failure_warns_without_harvesting(self):
-        for failure in ("exit 0", "exit 7", "return 1", "false\n:", "if (", "fifo", "directory"):
+        for failure in (
+            "exit 0",
+            "exit 7",
+            "return 1",
+            "set +e; return 1",
+            "false\n:",
+            "if (",
+            "fifo",
+            "directory",
+        ):
             with self.subTest(failure=failure):
                 h = self.harness()
                 script = shutil.copy2(SCRIPT, h.root)

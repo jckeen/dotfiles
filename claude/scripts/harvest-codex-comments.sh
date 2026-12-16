@@ -75,6 +75,8 @@ unset -f gate_codex_instruction_surface gate_issue_prefetch || exit 0
 set -e
 # shellcheck source=gate-lib.sh
 . "$SCRIPT_DIR/gate-lib.sh"
+# A library can turn off errexit before returning a failure.
+case $? in 0) ;; *) exit 0 ;; esac
 set +e
 declare -F gate_issue_prefetch >/dev/null || exit 0
 trap - EXIT
