@@ -471,6 +471,9 @@ The shared receipt helper rejects ambiguous names before filtering assets
 or classifying documentation, including for clean-worktree requests.
 The harvester checks all comment records before filtering authors. A null
 author on an otherwise valid record cannot identify a bot and is skipped.
+Line comments must include both line and position. Explicit nulls signal
+outdated anchors. File comments need neither. A missing issue lookup
+function or failed prefetch stops the harvest before any writes.
 A newline inside a filename cannot create another path. The harvester
 sanitizes displayed locations separately. The Codex gate applies the
 ordinary review rule to paths that require TSV escaping, even when the

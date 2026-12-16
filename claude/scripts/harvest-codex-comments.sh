@@ -68,9 +68,9 @@ fi
 SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
 # This script never blocks a caller, so a missing library degrades to a skip
 # rather than a hard failure — but it says so instead of running dedup-blind.
-unset -f gate_codex_instruction_surface
 # shellcheck source=gate-lib.sh
-if ! . "$SCRIPT_DIR/gate-lib.sh"; then
+if ! unset -f gate_codex_instruction_surface gate_issue_prefetch ||
+   ! . "$SCRIPT_DIR/gate-lib.sh" || ! declare -F gate_issue_prefetch >/dev/null; then
   echo "harvest-codex-comments: could not load gate-lib.sh beside this script — skipping." >&2
   exit 0
 fi
@@ -149,6 +149,7 @@ if ! rows="$(
         (.path | type == "string" and length > 0 and index("\u0000") == null and index("\ufffd") == null) and
         (.body | type == "string" and index("\u0000") == null) and
         (has("subject_type") == false or .subject_type == "line" or .subject_type == "file") and
+        (.subject_type == "file" or (has("line") and has("position"))) and
         all(.line, .original_line, .position; . == null or positive_integer);
       if length == 0 or any(.[]; type != "array") then error("invalid page")
       elif all(.[][]; valid_comment) then . else error("invalid comment") end
@@ -191,12 +192,10 @@ skipped=0 obsolete=0
 # Cloud routine sandboxes) block. The index rows are
 # "number<TAB>state<TAB>state_reason<TAB>body".
 #
-# A failed prefetch leaves the index empty, which is the pre-existing posture
-# here: this script never blocks a caller, and its markers are the immutable
-# PR number and comment ids, so the worst case is a duplicate issue rather
-# than a wrong one.
-if ! gate_issue_prefetch "$REPO"; then
-  warn "harvest-codex-comments: could not pre-fetch existing issues — dedup is blind for this run."
+# Require this call to supply the index, including a legitimate empty one.
+if ! unset GATE_ISSUE_INDEX || ! gate_issue_prefetch "$REPO" || [[ -z "${GATE_ISSUE_INDEX+x}" ]]; then
+  warn "harvest-codex-comments: could not pre-fetch existing issues — nothing harvested."
+  exit 0
 fi
 existing_bodies="$GATE_ISSUE_INDEX"
 
@@ -244,7 +243,8 @@ for rec in "${COMMENTS[@]}"; do
   # only once it survives those skips: an obsolete one is never filed.
   surface=false
   # A partial install with an old library still routes findings to human review.
-  if ! declare -F gate_codex_instruction_surface >/dev/null || gate_codex_instruction_surface "$policy_path"; then
+  if ! declare -F gate_codex_instruction_surface >/dev/null ||
+     gate_codex_instruction_surface "$policy_path" || [[ $? != 1 ]]; then
     surface=true
   fi
   [[ "$surface" == true && "$tracked" == true ]] && surface_any=true

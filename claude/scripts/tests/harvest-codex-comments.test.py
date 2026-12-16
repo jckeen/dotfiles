@@ -84,6 +84,8 @@ if endpoint.endswith("/comments") and "/pulls/" in endpoint:
 elif endpoint == base + "pulls/1":
     print(config.get("title", "Fix the thing"))
 elif "issues?" in endpoint:
+    if config.get("prefetch_fail"):
+        sys.exit(1)
     lines = [config["existing"]] if config.get("existing") else []
     # The REST list is newest-first (sort=created, direction=desc by default).
     for x in reversed(state["issues"]):
@@ -172,7 +174,7 @@ class Harness:
         self.state = self.root / "state.json"
         self.posts = self.root / "posts.jsonl"
 
-    def run(self, *extra, script=SCRIPT, cdpath="", **config):
+    def run(self, *extra, script=SCRIPT, cdpath="", startup=None, **config):
         """Run the script once; return (write calls made by THIS run, result)."""
         budget = config.pop("budget", 60000)
         self.fixture.write_text(json.dumps(config))
@@ -188,6 +190,8 @@ class Harness:
             "HARVEST_POSTS": str(self.posts),
             "HARVEST_BODY_BUDGET": str(budget),
         }
+        if startup:
+            env["BASH_ENV"] = str(startup)
         result = subprocess.run(
             ["bash", "--", str(script), "--repo", "example/repo", "--pr", "1", *extra],
             env=env,
@@ -506,6 +510,63 @@ class HarvestTests(unittest.TestCase):
         calls, result = h.run(script=script)
         self.assertEqual(len(calls), 1, result.stderr)
         self.assertIn("instruction-surface", h.issues()[0]["labels"])
+
+    def test_failed_policy_lookup_requires_human_review(self):
+        h = self.harness()
+        script = shutil.copy2(SCRIPT, h.root)
+        (h.root / "gate-lib.sh").write_text(
+            'gate_issue_prefetch() { GATE_ISSUE_INDEX=""; }\n'
+            "gate_codex_instruction_surface() { return 2; }\n"
+        )
+        calls, result = h.run(script=script)
+        self.assertEqual(len(calls), 1, result.stderr)
+        self.assertIn("instruction-surface", h.issues()[0]["labels"])
+
+    def test_unavailable_dedup_never_writes(self):
+        for library in (
+            "GATE_ISSUE_INDEX=''",
+            "gate_issue_prefetch() { return 1; }",
+            "gate_issue_prefetch() { :; }",
+        ):
+            with self.subTest(library=library):
+                h = self.harness()
+                script = shutil.copy2(SCRIPT, h.root)
+                (h.root / "gate-lib.sh").write_text(library + "\n")
+                calls, result = h.run(script=script)
+                self.assertEqual(calls, [])
+                self.assertIn("could not", result.stderr)
+        calls, result = self.harness().run(prefetch_fail=True)
+        self.assertEqual(calls, [])
+        self.assertIn("could not pre-fetch", result.stderr)
+
+    def test_partial_install_rejects_stale_dedup(self):
+        for inherited, library in (
+            ('gate_issue_prefetch() { GATE_ISSUE_INDEX=""; }\nreadonly -f gate_issue_prefetch', ""),
+            ('readonly GATE_ISSUE_INDEX=""', "gate_issue_prefetch() { :; }"),
+        ):
+            with self.subTest(inherited=inherited):
+                h = self.harness()
+                script = shutil.copy2(SCRIPT, h.root)
+                (h.root / "gate-lib.sh").write_text(library + "\n")
+                startup = h.root / "startup"
+                startup.write_text(inherited + "\n")
+                calls, result = h.run(script=script, startup=startup)
+                self.assertEqual(calls, [])
+                self.assertIn("could not", result.stderr)
+
+    def test_missing_line_anchors_abort_before_writes(self):
+        for key in ("line", "position"):
+            with self.subTest(missing=key):
+                row = comment(2)
+                del row[key]
+                calls, result = self.harness().run(comments=[comment(1), row])
+                self.assertEqual(calls, [])
+                self.assertIn("could not", result.stderr)
+        file_comment = comment(3, subject_type="file")
+        del file_comment["line"], file_comment["position"]
+        calls, result = self.harness().run(comments=[file_comment])
+        self.assertEqual(len(calls), 1, result.stderr)
+        self.assertIn("codex-comment-id:example/repo#1:3", calls[0]["body"])
 
     def test_path_boundaries(self):
         for path, guarded in (
