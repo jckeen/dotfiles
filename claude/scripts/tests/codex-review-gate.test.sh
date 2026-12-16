@@ -817,7 +817,8 @@ fixture = Path(os.environ['CODEX_FAKE_DIR'])
 # happens. The bound only turns a hang into a failure, so it is generous: a
 # slow runner (macOS CI ran a whole gate in about 8 s) must never hit it.
 BOUND = 300
-if scenario.startswith('bootstrap'):
+racing = scenario in ('bootstrap-newer', 'bootstrap-captured', 'bootstrap-fault')
+if scenario.startswith('bootstrap') or scenario == 'receipt-fault':
     seed = subprocess.run([gate, '--committed', '--base', 'main', '--require', '--no-issues'],
                           cwd=repo, env=dict(os.environ, HOME=home), capture_output=True, text=True, timeout=BOUND)
     assert seed.returncode == 0, seed.stdout + seed.stderr
@@ -910,13 +911,33 @@ exec "$REAL_JQ" "$@"
 if scenario.startswith('bootstrap'):
     environment['REAL_DIRNAME'] = shutil.which('dirname')
     environment['PATH'] = str(fixture) + os.pathsep + environment['PATH']
-    if scenario == 'bootstrap':
+    if racing:
+        (fixture / 'hang').unlink()
+        environment.update(REAL_PYTHON=sys.executable,
+                           PHASE={'bootstrap-newer': 'invalidate', 'bootstrap-captured': 'capture',
+                                  'bootstrap-fault': 'complete'}[scenario])
+        (fixture / 'python3').write_text('''#!/usr/bin/env bash
+if [[ "$1" == */review-receipt.py && "${2:-}" == "$PHASE" && ! -e "$CODEX_FAKE_DIR/paused" ]]; then
+  "$REAL_PYTHON" "$@" || exit $?
+  touch "$CODEX_FAKE_DIR/paused"
+  while [[ ! -f "$CODEX_FAKE_DIR/resume" ]]; do sleep .02; done
+  exit 0
+fi
+exec "$REAL_PYTHON" "$@"
+''')
+        (fixture / 'python3').chmod(0o700)
+    elif scenario in ('bootstrap', 'bootstrap-group'):
+        environment['BOOTSTRAP'] = scenario
         # The receipt helper is the first child after argument parsing.
         environment['REAL_PYTHON'] = shutil.which('python3')
         (fixture / 'python3').write_text('''#!/usr/bin/env bash
 if [[ "${2:-}" == invalidate && ! -e "$CODEX_FAKE_DIR/bootstrap-signalled" ]]; then
   : > "$CODEX_FAKE_DIR/bootstrap-signalled"
-  kill -INT "$PPID"
+  if [[ "$BOOTSTRAP" == bootstrap-group ]]; then
+    kill -TERM -- "-$PPID"
+  else
+    kill -INT "$PPID"
+  fi
 fi
 exec "$REAL_PYTHON" "$@"
 ''')
@@ -928,21 +949,56 @@ kill -INT "$(cat "$CODEX_FAKE_DIR/gate-pid")"
 exec "$REAL_DIRNAME" "$@"
 ''')
         (fixture / 'dirname').chmod(0o700)
+if scenario in ('bootstrap-fault', 'receipt-fault'):
+    environment['PYTHONPATH'] = str(fixture)
+    with (fixture / 'sitecustomize.py').open('a') as hook:
+        hook.write('''
+import os, sys
+if sys.argv[1:2] == ['cancel']:
+    from pathlib import Path
+    Path(os.environ['CODEX_FAKE_DIR'], 'cancel-failed').touch()
+    os._exit(7)
+''')
 stop_signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGTSTP)
 def default_signals():
     for signum in stop_signals:
         signal.signal(signum, signal.SIG_DFL)
 diagnostics = []
-scope = '--committed' if scenario == 'receipt-diagnostic-failure' or scenario.startswith('bootstrap') else '--uncommitted'
+scope = '--committed' if scenario in ('receipt-diagnostic-failure', 'receipt-fault') or scenario.startswith('bootstrap') else '--uncommitted'
 process = subprocess.Popen([gate, scope, '--no-issues'], cwd=repo, env=environment,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                            start_new_session=True, preexec_fn=default_signals)
 (fixture / 'gate-pid').write_text(str(process.pid))
 try:
+    if racing:
+        deadline = time.monotonic() + BOUND
+        while not (fixture / 'paused').exists():
+            assert process.poll() is None and time.monotonic() < deadline, 'helper never paused'
+            time.sleep(.02)
+        valid = subprocess.run(checker, capture_output=True, timeout=BOUND).returncode == 0
+        assert valid == (scenario == 'bootstrap-fault')
+        newer = subprocess.run(seed.args, cwd=repo, env=dict(os.environ, HOME=home),
+                               capture_output=True, text=True, timeout=BOUND)
+        assert newer.returncode == 0, newer.stdout + newer.stderr
+        assert subprocess.run(checker, capture_output=True, timeout=BOUND).returncode == 0
+        (fixture / 'invoked').unlink()
+        store = Path(repo, '.git', 'review-receipts')
+        def approval():
+            return [(store / name).read_bytes() for name in ('codex.attempt.json', 'codex.json')]
+        expected = approval()
+        process.terminate()
+        (fixture / 'resume').touch()
+        output, _ = process.communicate(timeout=BOUND)
+        assert process.returncode == 3 and not (fixture / 'invoked').exists(), output
+        if scenario == 'bootstrap-fault':
+            assert (fixture / 'cancel-failed').exists(), output
+        assert approval() == expected, 'delayed cancellation changed a newer approval'
+        assert subprocess.run(checker, capture_output=True, timeout=BOUND).returncode == 0
+        sys.exit(0)
     if scenario.startswith('bootstrap'):
         output, _ = process.communicate(timeout=BOUND)
         assert process.returncode == 3, f'bootstrap cancellation returned {process.returncode}: {output}'
-        if scenario == 'bootstrap':
+        if scenario in ('bootstrap', 'bootstrap-group'):
             assert (fixture / 'bootstrap-signalled').exists(), 'missed helper startup'
         assert not (fixture / 'invoked').exists(), 'bootstrap cancellation dispatched a reviewer'
         assert not Path(repo, '.git', 'review-receipts', 'codex.json').exists(), 'bootstrap cancellation left the previous receipt'
@@ -990,7 +1046,13 @@ try:
         failures.append('the gate\'s child stopped waiting before the harness signalled')
     if process.returncode != 3:
         failures.append(f'expected exit 3, got {process.returncode}')
-    if Path(repo, '.git', 'review-receipts', 'codex.json').exists():
+    if scenario == 'receipt-fault':
+        assert (fixture / 'cancel-failed').exists(), output
+        store = Path(repo, '.git', 'review-receipts')
+        token = json.loads((store / 'codex.json').read_text())['attempt']
+        assert (store / ('cancelled-' + token)).is_dir(), output
+        assert subprocess.run(checker, capture_output=True, timeout=BOUND).returncode != 0
+    elif Path(repo, '.git', 'review-receipts', 'codex.json').exists():
         failures.append('cancelled wrapper left a review receipt')
     if (fixture / 'reviewer-ready').exists():
         identity = json.loads((fixture / 'reviewer-ready').read_text())
@@ -1000,20 +1062,21 @@ try:
             failures.append('Bash-only cancellation interrupted the native foreground reviewer')
     assert not failures, '; '.join(failures) + '\n' + output
 finally:
+    (fixture / 'resume').touch()
     if process.poll() is None:
         process.kill()
     process.wait(timeout=2)
     for diagnostic in diagnostics:
         diagnostic.unlink(missing_ok=True)
 PYWRAPPER
-for cancellation in SIGINT SIGTERM SIGHUP SIGQUIT SIGTSTP repeated bootstrap bootstrap-dirname startup receipt receipt-tier1 receipt-no-diff receipt-diagnostic-failure; do
+for cancellation in SIGINT SIGTERM SIGHUP SIGQUIT SIGTSTP repeated bootstrap bootstrap-group bootstrap-newer bootstrap-captured bootstrap-fault bootstrap-dirname startup receipt receipt-fault receipt-tier1 receipt-no-diff receipt-diagnostic-failure; do
   new_repo
   if [[ "$cancellation" == receipt-tier1 ]]; then
     echo '# Documentation' > "$R/README.md"
   elif [[ "$cancellation" != receipt-no-diff ]]; then
     echo "change" >> "$R/code.txt"
   fi
-  if [[ "$cancellation" == receipt-diagnostic-failure || "$cancellation" == bootstrap* ]]; then
+  if [[ "$cancellation" == receipt-diagnostic-failure || "$cancellation" == receipt-fault || "$cancellation" == bootstrap* ]]; then
     git -C "$R" checkout -qb feature
     git -C "$R" commit -qam 'reviewable committed change'
   fi

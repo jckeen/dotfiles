@@ -2388,9 +2388,52 @@ def supersede(receipts, record):
     atomic_json(receipts / (lane + ".attempt.json"), claimed)
 
 
+def cancel(args):
+    """Retire only this Codex capture, never a later attempt or the other lane."""
+    snapshot = Path(args.snapshot)
+    record = read_json(snapshot)
+    if (
+        record["reviewer"]["name"] != "codex"
+        or not re.fullmatch("[0-9a-f]{32}", args.attempt)
+        or record["attempt"] != args.attempt
+    ):
+        raise ValueError("cancellation does not match the captured Codex attempt")
+    _, _, receipts = layout(record["repository"])
+    if snapshot.parent.parent != receipts or snapshot.parent.is_symlink():
+        raise ValueError("wrong receipt directory for cancellation")
+    with attempt_lock(receipts):
+        path = receipts / "codex.attempt.json"
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return
+        marker = read_json(path)
+        if not re.fullmatch("[0-9a-f]{32}", marker["attempt"]):
+            raise ValueError("malformed Codex attempt marker")
+        if marker["attempt"] != args.attempt:
+            return
+        if marker["sequence"] != record["captured_sequence"] or is_clean_worktree(
+            marker
+        ) != is_clean_worktree(record):
+            raise ValueError("inconsistent Codex attempt marker")
+        invalidate(receipts, "codex")
+
+
 def assert_attempt(record, claimed=False):
     _, _, receipts = layout(record["repository"])
     marker = read_json(receipts / (record["reviewer"]["name"] + ".attempt.json"))
+    if record["reviewer"]["name"] == "codex":
+        # If the helper could not retire a cancelled approval, the gate can
+        # still veto that exact token. Even a dangling link must fail closed.
+        token = record["attempt"]
+        if not re.fullmatch("[0-9a-f]{32}", token):
+            raise ValueError("malformed Codex attempt token")
+        try:
+            (receipts / ("cancelled-" + token)).lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("Codex review cancelled; rerun the gate")
     clean = is_clean_worktree(record)
     if "clean_worktree" in marker and marker["clean_worktree"] is not True:
         raise ValueError("malformed clean_worktree attempt marker")
@@ -3203,6 +3246,8 @@ def capture_attempt(args):
         if launcher:
             record["capture_launcher"] = launcher
         record["clean_worktree"] = True
+    if args.reviewer == "codex":
+        record["scoped_cancellation"] = True
     atomic_json(run / "snapshot.json", record)
     return run
 
@@ -3426,6 +3471,9 @@ def main():
     for name in ("claim", "verify", "classify", "block"):
         sub = commands.add_parser(name)
         sub.add_argument("--snapshot", required=True)
+    sub = commands.add_parser("cancel")
+    sub.add_argument("--snapshot", required=True)
+    sub.add_argument("--attempt", required=True)
     sub = commands.add_parser("retain")
     sub.add_argument("--snapshot", required=True)
     sub.add_argument("--output", required=True)

@@ -2718,6 +2718,51 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         self.run_helper("invalidate", "--repo", str(self.repo), "--reviewer", "codex")
         self.complete(second, ok=False)
 
+    def test_cancel_only_retires_the_matching_codex_attempt(self):
+        first = self.begin()
+        current = self.begin()
+        self.complete(current)
+        self.check()
+        store = current.parent.parent
+        receipt, marker = store / "codex.json", store / "codex.attempt.json"
+        saved = receipt.read_bytes(), marker.read_bytes()
+
+        def cancel(snapshot, attempt=None, ok=True):
+            token = attempt or json.loads(snapshot.read_bytes())["attempt"]
+            self.run_helper("cancel", "--snapshot", str(snapshot), "--attempt", token, ok=ok)
+
+        cancel(first)
+        cancel(first, json.loads(saved[1])["attempt"], ok=False)
+        self.assertEqual((receipt.read_bytes(), marker.read_bytes()), saved)
+        self.check()
+        marker.write_text("{}")
+        cancel(current, ok=False)
+        self.assertEqual(marker.read_text(), "{}")
+        marker.unlink()
+        cancel(current)
+        self.assertFalse(marker.exists())
+        self.assertEqual(receipt.read_bytes(), saved[0])
+        marker.write_bytes(saved[1])
+        cancel(current)
+        self.assertFalse(receipt.exists())
+        self.assertNotEqual(marker.read_bytes(), saved[1])
+        self.check(False)
+
+    def test_emergency_cancellation_blocks_only_that_attempt(self):
+        current = self.begin()
+        self.complete(current)
+        self.check()
+        token = json.loads(current.read_bytes())["attempt"]
+        veto = current.parent.parent / ("cancelled-" + token)
+        veto.mkdir()
+        self.check(False)
+        self.complete(current, ok=False)
+        veto.rmdir()
+        veto.symlink_to("absent")
+        self.check(False)
+        self.complete(self.begin())
+        self.check()
+
     def test_failed_new_run_invalidates_prior_lane_receipt(self):
         self.complete(self.begin())
         self.check()

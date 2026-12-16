@@ -259,12 +259,14 @@ The gate runs Codex in the foreground and validates its exit status, structured
 result, and artifact receipt. Native Codex handles terminal cancellation and
 its tool processes. Send cancellation to the foreground job; a signal sent
 only to the Bash wrapper may wait until the current command returns. Observed
-cancellation invalidates approval, including during receipt creation.
+cancellation retires the current attempt's approval, including during receipt
+creation. It does not revoke a newer attempt's receipt. Blocking findings
+still apply to the reviewed artifact even if the attempt was superseded.
 Exit 2 is only ever an exit a gate chose (#515). Bash 5.2 can fail to run a
 signal handler when the signal lands while it re-parses a command substitution
 (fixed in bash 5.3), and the shell then ends with status 2 by itself. Each gate's
 EXIT handler catches a status 2 that no `exit` command produced: the Codex gate
-ends it as a cancellation (exit 3, lane invalidated), the Antigravity gate exits
+ends it as a cancellation (exit 3, attempt retired), the Antigravity gate exits
 1, and either still exits 2 when the reviewer's output already carries a
 verdict. Where bash is not checking command status (a condition, a `set +e`
 region) the same signal is dropped and the gate runs on to its verdict.
@@ -350,8 +352,12 @@ review is not evidence, and neither does a clean run whose pin could not be
 verified, which records no receipt either; its blocking exits still claim. Two consequences remain: a review already in flight in
 the other lane can no longer record its outcome once a newer one claims, and a
 supplementary second opinion belongs **before** the shipping review, because one
-that reaches a verdict afterwards retires the shipping receipt. A gate's
-cancellation trap uses `invalidate`, which stays own-lane.
+that reaches a verdict afterwards retires the shipping receipt. The Codex gate
+retires its previous approval once at startup. A cancellation before capture
+does not repeat that step. After capture, cancellation checks ownership under
+the receipt lock before retiring the attempt. If the helper fails, the gate
+tries to mark the specific attempt cancelled so receipt checks reject it.
+If both operations fail, stop and inspect the receipt directory before retrying.
 
 The transitions are serialized by an exclusive `flock` on
 `<git-dir>/review-receipts/.lock`, held by every writer of the shared attempt and

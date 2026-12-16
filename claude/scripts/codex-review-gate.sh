@@ -71,6 +71,7 @@
 
 set -euo pipefail
 GATE_RUN_DIR=""
+CANCEL_ATTEMPT=""
 # shellcheck disable=SC2034  # Initialized before traps; shared with gate-lib.sh.
 GATE_CLEAN_WT=""
 # shellcheck disable=SC2034  # Initialized before traps; shared with gate-lib.sh.
@@ -86,8 +87,8 @@ KEEP_DIAGNOSTIC=false
 # Set by the cancellation handler once it has chosen the exit status; never
 # inherited (finish_review, below).
 GATE_EXIT_DECIDED=0
-# Establish the helper without subprocesses so the first cancellation trap can
-# invalidate an earlier receipt even during script-directory discovery.
+# Establish the helper without subprocesses to retire the previous approval
+# before script-directory discovery.
 # Prefix relative names so a leading dash is always a path component.
 gate_path="${BASH_SOURCE[0]}"
 case "$gate_path" in /*) ;; *) gate_path="./$gate_path" ;; esac
@@ -309,12 +310,31 @@ def for_issue_item:
   + (places("  ") | if . == "" then "" else .[1:] end)
   + "  **Recommendation:** \(advice | hang("  "))";
 '
+# Capture the cancellation token before any approval can be published.
+# Refuse an older helper that cannot enforce a per-attempt veto.
+read_attempt() {
+  local token
+  token="$(jq -er 'select(.scoped_cancellation == true) | .attempt | strings' "$GATE_RUN_DIR/snapshot.json")" || return 1
+  [[ "$token" =~ ^[0-9a-f]{32}$ ]] || return 1
+  CANCEL_ATTEMPT="$token"
+}
+
+cancel_attempt() {
+  # Startup already retired the previous approval. Before capture there
+  # is nothing of ours to cancel, even if another gate has since finished.
+  [[ -n "$GATE_RUN_DIR" ]] || return 0
+  [[ -n "$CANCEL_ATTEMPT" ]] || read_attempt || return 0
+  python3 "$RECEIPT_HELPER" cancel --snapshot "$GATE_RUN_DIR/snapshot.json" --attempt "$CANCEL_ATTEMPT" && return 0
+  # Never unlink the lane without the lock. A persistent token-specific
+  # veto survives cleanup even when the receipt helper cannot run.
+  mkdir -m 700 "${GATE_RUN_DIR%/*}/cancelled-$CANCEL_ATTEMPT" ||
+    printf 'Could not retire cancelled approval. Stop and inspect %s before retrying.\n' "${GATE_RUN_DIR%/*}" >&2
+}
 # abort_review <headline> — end an attempt that reached no verdict of its own:
 # a cancellation (cancel_review), or an exit the gate did not choose
 # (finish_review).
 abort_review() {
-  # Repeated signals must not interrupt receipt invalidation or cleanup. The
-  # existing receipt API invalidates the whole lane.
+  # Repeated signals must not interrupt cancellation or cleanup.
   # Nor may a closed terminal: with PIPE ignored a failed write is an error
   # status, and with errexit off that status ends nothing here.
   trap '' INT TERM HUP QUIT TSTP PIPE
@@ -335,9 +355,7 @@ abort_review() {
     # running inside the EXIT handler, where nothing would follow it.
     (gate_claim) || true
   fi
-  if ! python3 "$RECEIPT_HELPER" invalidate --repo "${GATE_RECEIPT_REPO:-.}" --reviewer codex; then
-    [[ -z "$GATE_RUN_DIR" ]] || rm -f -- "${GATE_RUN_DIR%/*}/codex.json"
-  fi
+  cancel_attempt
   report_retained
   if [[ -n "$ERR_FILE" ]] && declare -F report_diagnostic >/dev/null; then
     report_diagnostic || true
@@ -489,7 +507,9 @@ if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$RECEIPT_HELPER" ]]; then
   red "Cannot retire the Codex receipt. Check Python 3 and $RECEIPT_HELPER."
   exit 3
 fi
-python3 "$RECEIPT_HELPER" invalidate --repo . --reviewer codex || {
+# Let the first retirement finish even on foreground-group cancellation.
+# Bash handles its pending signal afterwards without repeating the write.
+(trap '' INT TERM HUP QUIT TSTP; exec python3 "$RECEIPT_HELPER" invalidate --repo . --reviewer codex) || {
   if [[ $? == 4 ]]; then degrade "not inside a git work tree."; fi
   red "Could not invalidate the Codex receipt. Check Python 3 and $RECEIPT_HELPER."
   exit 3
@@ -618,6 +638,10 @@ fi
 # shellcheck disable=SC2034
 GATE_EXIT_HANDLER=finish_review
 gate_extract_diff
+if ! read_attempt; then
+  red "Cannot identify the Codex attempt. Update the receipt helper together with this gate."
+  exit 3
+fi
 # The shared capture helper installs gate_cleanup as the EXIT trap; put this
 # gate's handler, which runs it, back.
 trap finish_review EXIT
