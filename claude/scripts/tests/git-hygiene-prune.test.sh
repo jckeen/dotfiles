@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Verify git-hygiene.sh and hygiene-cron.sh against disposable file-only repos.
 set -eu
-here="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolve the launcher itself. The suffix protects trailing newlines in its directory.
+here="$(python3 -IBS -c '
+import os, pathlib, sys
+sys.stdout.buffer.write(os.fsencode(pathlib.Path(sys.argv[1]).resolve(strict=True).parent) + b"/.")
+' "${BASH_SOURCE[0]}")"
 python3 -IB "$here/hygiene-containment.py" "$BASH"
-if [[ "$(uname -s)" == Linux ]]; then
+platform="$(uname -s)"
+if [[ "$platform" == Linux ]]; then
   python3 -IB "$here/hygiene-supervisor.test.py"
 fi

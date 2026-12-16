@@ -148,6 +148,24 @@ class Containment(unittest.TestCase):
         self.assertFalse((self.home / "contact").exists())
         return proc
 
+    def test_launcher_uses_physical_siblings(self):
+        physical = self.home / "suites\n"
+        physical.mkdir()
+        script = Path(__file__).with_name("git-hygiene-prune.test.sh")
+        shutil.copy(script, physical)
+        link = self.home / "launcher"
+        link.symlink_to(Path(physical.name) / script.name)
+        (physical / "hygiene-containment.py").write_text("import sys; print(sys.argv[1])")
+        (physical / "hygiene-supervisor.test.py").write_text("print('supervisor')")
+        expected = [SHELL] + (["supervisor"] if sys.platform.startswith("linux") else [])
+        (self.home / "relative").symlink_to(physical, target_is_directory=True)
+        for entry in (link.name, f"relative/{script.name}", f"{physical.name}/{script.name}"):
+            with self.subTest(entry=entry):
+                output = subprocess.check_output(
+                    [SHELL, entry], cwd=self.home, env=dict(self.env, CDPATH="."), text=True
+                )
+                self.assertEqual(output.splitlines(), expected)
+
     def test_live_refusal_precedes_inventory_checks(self):
         self.tool("git", 'touch "$HOME/contact"; exit 9')
         for mode in ("clean", "prune"):
@@ -1024,15 +1042,13 @@ esac""",
         ):
             args = [action, "--root", str(self.scan)]
             if action == "expire":
-                args.extend(
-                    [
-                        "--archive-dir",
-                        str(archive),
-                        "--older-than",
-                        "30d",
-                        "--trust-process-manager",
-                    ]
-                )
+                args += [
+                    "--archive-dir",
+                    str(archive),
+                    "--older-than",
+                    "30d",
+                    "--trust-process-manager",
+                ]
             raw = subprocess.check_output(
                 [sys.executable, helper, *args], cwd=self.home, env=self.env, timeout=10
             )
@@ -1141,33 +1157,54 @@ if action == os.environ.get("FAIL_REPORT"):
         (checkout / ".git").write_text("gitdir: fixture\n")
         (folder / "recovery.json").write_text("{}")
 
+    def expiry_report(self, root, rows):
+        live = [r for r in rows if r["disposition"] != "kept"]
+        return dict(
+            archive_dir=str(root),
+            applied=False,
+            older_than_days=30,
+            errors=[],
+            entries=rows,
+            kept=len(rows) - len(live),
+            retired=len(live),
+            expired=0,
+            retained=sum(r["disposition"] == "retained" for r in live),
+            expirable=sum(r["disposition"] == "expirable" for r in live),
+            oldest_days=max(
+                (r["age_days"] for r in live if r["age_days"] is not None), default=None
+            ),
+        )
+
+    def quarantine_row(self, folder, path, age):
+        return dict(
+            archive=str(folder),
+            kind="quarantine",
+            path=str(path),
+            reason="retired",
+            pr=1,
+            age_days=age,
+            disposition="expirable",
+        )
+
+    def orphan_row(self, archive, reason):
+        return dict(
+            archive=str(archive),
+            kind="orphan-registration",
+            reason=reason,
+            path=None,
+            pr=None,
+            age_days=None,
+            disposition="retained",
+        )
+
     @timer
     def test_expiry_identity(self):
         target, _ = self.report_fixtures()["expire"]
         root = self.log / "worktree-archive"
         root.mkdir(mode=0o700)
         (root / "alias").symlink_to(self.repo)
-        row = dict(
-            archive=str(root / "retired.01"),
-            kind="quarantine",
-            path=str(self.home / "old"),
-            reason="retired",
-            pr=1,
-            age_days=30,
-            disposition="expirable",
-        )
-        report = dict(
-            archive_dir=str(root),
-            applied=False,
-            older_than_days=30,
-            errors=[],
-            kept=0,
-            expired=0,
-            retired=1,
-            retained=0,
-            expirable=1,
-            oldest_days=30,
-        )
+        row = self.quarantine_row(root / "retired.01", self.home / "old", 30)
+        report = self.expiry_report(root, [row])
         folder = Path(row["archive"])
         self.quarantine_fixture(folder)
         self.check_report_identity("expire", dict(report, entries=[row]), target, True)
@@ -1232,21 +1269,8 @@ if action == os.environ.get("FAIL_REPORT"):
             root.unlink()
             redirected.rename(root)
         # Orphan registrations report a parent anywhere under the archive.
-        orphan = dict(
-            archive=str(root / "a" / "nested"),
-            kind="orphan-registration",
-            path=None,
-            pr=None,
-            age_days=None,
-            disposition="retained",
-            reason="missing record",
-        )
-        self.check_report_identity(
-            "expire",
-            dict(report, entries=[orphan], oldest_days=None, retained=1, expirable=0),
-            target,
-            True,
-        )
+        orphan = self.orphan_row(root / "a" / "nested", "missing record")
+        self.check_report_identity("expire", self.expiry_report(root, [orphan]), target, True)
 
     @timer
     def test_inventory_checkout_conflicts(self):
@@ -1313,43 +1337,12 @@ if action == os.environ.get("FAIL_REPORT"):
         root.mkdir(mode=0o700)
         for name in ("entry", "entryé", "entry\udcfe", "child\udcfe", "child\udcff"):
             self.quarantine_fixture(root / name)
-        row = dict(
-            archive=str(root / "entry"),
-            kind="quarantine",
-            path=str(self.repo),
-            pr=1,
-            age_days=55,
-            disposition="expirable",
-            reason="retired",
-        )
-        orphan = dict(
-            row,
-            kind="orphan-registration",
-            path=None,
-            pr=None,
-            age_days=None,
-            disposition="retained",
-            reason="unmatched",
-        )
+        row = self.quarantine_row(root / "entry", self.repo, 55)
+        orphan = self.orphan_row(row["archive"], "unmatched")
         kept = dict(row, kind="recovery-files", disposition="kept")
 
         def check(rows, valid):
-            live = [r for r in rows if r["disposition"] != "kept"]
-            report = dict(
-                archive_dir=str(root),
-                applied=False,
-                older_than_days=30,
-                errors=[],
-                entries=rows,
-                kept=len(rows) - len(live),
-                retired=len(live),
-                expired=0,
-                retained=sum(r["disposition"] == "retained" for r in live),
-                expirable=sum(r["disposition"] == "expirable" for r in live),
-                oldest_days=max(
-                    (r["age_days"] for r in live if r["age_days"] is not None), default=None
-                ),
-            )
+            report = self.expiry_report(root, rows)
             with self.subTest(rows=rows):
                 self.check_report_identity("expire", report, target, valid)
 

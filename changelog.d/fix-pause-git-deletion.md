@@ -15,3 +15,4 @@
 - Install the updated scripts, both sibling Python modules and the user
   unit together. Reload the user service manager to limit writes to state.
 - Status handles large reports without temporary files. Failed branch diagnostics return 74.
+- The test launcher follows its symlinks and ignores CDPATH when locating the Python suites.
