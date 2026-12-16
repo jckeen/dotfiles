@@ -281,17 +281,19 @@ def origin(entry):
     # A push-only or refspec-only origin can resolve to its name, even rewritten.
     if config.returncode == 1 and not config.stderr and not config.stdout and (missing or listed()):
         return entry.name, False
-    resolved.check_returncode()
     config.check_returncode()
     if config.stderr or not config.stdout.endswith(b"\0"):
         raise ValueError("invalid origin config")
     fields = config.stdout[:-1].split(b"\0")
-    url = resolved.stdout[:-1]
-    if len(fields) == 2 and fields[0] in (b"local", b"worktree") and fields[1] == url:
-        name = github_id(url)
-        if name:
-            return name, True
-    return entry.name, False
+    scopes = set(fields[::2])
+    if len(fields) % 2 or not scopes <= {b"local", b"worktree", b"global", b"system"}:
+        raise ValueError("invalid origin scopes")
+    # Git lists inherited remotes even when get-url only resolves checkout remotes.
+    if scopes <= {b"global", b"system"}:
+        return entry.name, False
+    resolved.check_returncode()
+    name = github_id(fields[1]) if len(fields) == 2 and fields[1] == resolved.stdout[:-1] else None
+    return (name, True) if name else (entry.name, False)
 
 
 def origins():

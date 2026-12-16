@@ -74,6 +74,7 @@ class Containment(unittest.TestCase):
         self.scan = home / "dev"
         self.repo = repo = self.scan / "sample"
         self.scan.mkdir()
+        self.record_args = ["--check", "--all", self.scan, "--records"]
         self.log = home / ".local/state/hygiene"
         self.log.mkdir(parents=True)
         self.report = self.log / "last-prune.tsv"
@@ -525,7 +526,6 @@ touch "$HOME/contact"; exit 2
     def test_settings_use_selected_github_origins(self):
         self.producer()
         (self.home / "git").unlink()  # Real Git against the private checkout and its worktree.
-        args = ["--check", "--all", self.scan, "--records"]
         queries = self.home / "queries"
         self.git(
             "remote", "add", "origin", "git@github.com:org/linked.git", cwd=self.home / "origin"
@@ -538,6 +538,7 @@ touch "$HOME/contact"; exit 2
             with self.subTest(url=url):
                 self.git("remote", "set-url", "origin", url)
                 self.git("config", "--global", "trace2.perfTarget", self.report)
+                args = self.record_args
                 result = self.bootstrap(*args, GH_HOST="example.org", GIT_TRACE=str(self.report))
                 (self.home / ".gitconfig").unlink()
                 self.assertEqual(self.report.read_bytes(), b"earlier recovery\n")
@@ -557,7 +558,7 @@ touch "$HOME/contact"; exit 2
                 if url == "https://github.com/org/sample.git":
                     self.git("config", "url.git@github.com:org/linked.git.insteadOf", url)
                 queries.write_bytes(b"")
-                result = self.bootstrap(*args)
+                result = self.bootstrap(*self.record_args)
                 self.assertEqual(queries.read_bytes(), b"")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
@@ -576,16 +577,18 @@ touch "$HOME/contact"; exit 2
             repo = self.scan / name
             self.git("init", "-q", repo)
             self.git("config", "remote.origin." + name, value, cwd=repo)
+        inherited = self.scan / "global"
+        self.git("init", "-q", inherited)
+        config = self.home / "global-only"
+        self.git("config", "--file", config, "remote.origin.url", "git@github.com:org/linked")
+        self.git("config", "--global", "includeIf.gitdir:**/global/.git.path", config)
         rewrite = "url.https://github.com/org/linked.git.insteadOf"
         self.git("config", rewrite, "origin", cwd=self.scan / "fetch")
-        args = ["--check", "--all", self.scan, "--records"]
         clean = (b"clean", b"org/sample", 0)
-        result = self.bootstrap(*args)
+        result = self.bootstrap(*self.record_args)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            result.stdout,
-            records((b"skipped", b"fetch", 0), clean, (b"skipped", b"pushurl", 0), clean),
-        )
+        fetch, inherited_row, push = ((b"skipped", n, 0) for n in b"fetch global pushurl".split())
+        self.assertEqual(result.stdout, records(fetch, inherited_row, clean, push, clean))
         self.assertEqual((self.home / "queries").read_bytes(), b"repos/org/sample\n" * 2)
         self.tool(
             "git",
@@ -595,8 +598,8 @@ touch "$HOME/contact"; exit 2
 fi
 exec "$HOME/local-git" "$@" """,
         )
-        self.assertEqual(self.bootstrap(*args).stdout, result.stdout)
-        bad = self.bootstrap(*args, BAD_LIST="yes")
+        self.assertEqual(self.bootstrap(*self.record_args).stdout, result.stdout)
+        bad = self.bootstrap(*self.record_args, BAD_LIST="yes")
         self.assertNotEqual(bad.returncode, 0)
         self.assertEqual(bad.stdout, b"")
 
@@ -637,14 +640,7 @@ exec "$HOME/local-git" "$@" """,
                     queries.write_bytes(b"")
                     dest = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, stream: sink}
                     result = subprocess.run(
-                        [
-                            SHELL,
-                            self.home / "gh-bootstrap.sh",
-                            "--check",
-                            "--all",
-                            self.scan,
-                            "--records",
-                        ],
+                        [SHELL, self.home / "gh-bootstrap.sh", *self.record_args],
                         cwd=self.home,
                         env=self.env,
                         timeout=10,
@@ -666,7 +662,6 @@ exec "$HOME/local-git" "$@" """,
     @unittest.skipIf(BASH3, "gh-bootstrap uses Bash associative arrays")
     def test_records(self):
         self.producer()
-        args = ["--check", "--all", self.scan, "--records"]
         (self.home / "linked.json").write_bytes(b'{"full_name":"ORG/Linked","id":1}')
         sample = self.home / "sample.json"
         flipped = {k: not v for k, v in CLEAN.items() if isinstance(v, bool)}
@@ -685,27 +680,27 @@ exec "$HOME/local-git" "$@" """,
         ):
             with self.subTest(count=count):
                 sample.write_bytes(row)
-                result = self.bootstrap(*args)
+                result = self.bootstrap(*self.record_args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
                     result.stdout,
                     records((b"skipped", b"org/linked", 0), (state, b"org/sample", count)),
                 )
-        human = self.bootstrap(*args[:-1], HUMAN="yes")
+        human = self.bootstrap(*self.record_args[:-1], HUMAN="yes")
         self.assertEqual(human.returncode, 0)
         self.assertIn(b"8 drift:", human.stdout)
         self.assertIn(b"skipped", human.stdout)
         self.assertNotIn(b"\0", human.stdout)
-        self.assertEqual(self.bootstrap(*args, AUTH="1").returncode, 2)
-        partial = self.bootstrap(*args, API="1")
+        self.assertEqual(self.bootstrap(*self.record_args, AUTH="1").returncode, 2)
+        partial = self.bootstrap(*self.record_args, API="1")
         self.assertEqual(partial.returncode, 1)
         self.assertEqual(
             partial.stdout, records((b"skipped", b"org/linked", 0), (b"error", b"org/sample", 0))
         )
-        absent = self.bootstrap(*args, GIT_CASE="absent")
+        absent = self.bootstrap(*self.record_args, GIT_CASE="absent")
         self.assertEqual((absent.returncode, absent.stdout), (0, records()))
         with self.subTest(fault="get-url error with empty remote list"):
-            self.assertNotEqual(self.bootstrap(*args, GIT_CASE="broken").returncode, 0)
+            self.assertNotEqual(self.bootstrap(*self.record_args, GIT_CASE="broken").returncode, 0)
         self.assertNotEqual(
             self.bootstrap("--check", "--all", self.home / "missing", "--records").returncode, 0
         )
@@ -728,7 +723,7 @@ exec "$HOME/local-git" "$@" """,
         ):
             with self.subTest(row=row):
                 sample.write_bytes(row)
-                self.assertEqual(self.bootstrap(*args).returncode, 1)
+                self.assertEqual(self.bootstrap(*self.record_args).returncode, 1)
 
     @timer
     def test_timer_keeps_status_on_drift_failure(self):
