@@ -22,17 +22,25 @@ def identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def require_same(parent, name, before, follow=False):
+def route_identity(info):
+    # Other users of /tmp or HOME can change directory timestamps. Pin
+    # directory identity, retaining the stricter check for symlink entries.
+    if stat.S_ISDIR(info.st_mode):
+        return info.st_dev, info.st_ino
+    return identity(info)
+
+
+def require_same(parent, name, before, key, follow=False):
     try:
         current = os.stat(name, dir_fd=parent, follow_symlinks=follow)
     except OSError as exc:
         raise EvidenceChanged from exc
-    if identity(before) != identity(current):
+    if key(before) != key(current):
         raise EvidenceChanged
 
 
 @contextmanager
-def opened(parent, name, directory=False):
+def opened(parent, name, directory=False, key=identity):
     # Test the entry relative to its pinned parent. A stable dangling
     # link is unreadable. Losing an entry we already saw invalidates both.
     try:
@@ -50,13 +58,13 @@ def opened(parent, name, directory=False):
         try:
             before = os.stat(name, dir_fd=parent)
         except OSError:
-            require_same(parent, name, entry)
+            require_same(parent, name, entry, key)
             raise
 
     def verify_name():
-        require_same(parent, name, entry)
+        require_same(parent, name, entry, key)
         if before is not entry:
-            require_same(parent, name, before, follow=True)
+            require_same(parent, name, before, key, follow=True)
 
     if not directory and not stat.S_ISREG(before.st_mode):
         raise NotRegular
@@ -67,11 +75,11 @@ def opened(parent, name, directory=False):
         verify_name()
         raise
     try:
-        if identity(before) != identity(os.fstat(fd)):
+        if key(before) != key(os.fstat(fd)):
             raise EvidenceChanged
         yield fd
         verify_name()
-        if identity(before) != identity(os.fstat(fd)):
+        if key(before) != key(os.fstat(fd)):
             raise EvidenceChanged
     except OSError as exc:
         raise EvidenceChanged from exc
@@ -86,12 +94,7 @@ def invalid_constant(value):
     raise ValueError(value)
 
 
-def read_map(evidence, parent, name, key):
-    if parent is None:
-        return {}
-    fd = evidence.enter_context(opened(parent, name))
-    if fd is None:
-        return {}
+def read_bytes(fd):
     size = os.fstat(fd).st_size
     if not 0 <= size <= MAX_BYTES:
         raise ValueError("unsupported size")
@@ -99,6 +102,42 @@ def read_map(evidence, parent, name, key):
         data = source.read(size + 1)
         if data is None or len(data) != size or source.read(1) != b"":
             raise EvidenceChanged
+    return data
+
+
+def selection(path):
+    if not os.path.isabs(path):
+        raise ValueError("expected absolute path")
+    # Walk literal components without collapsing a symlink followed by ..
+    # or treating a dangling ancestor as a missing selection.
+    with ExitStack() as evidence:
+        parent = os.open("/", DIRECTORY)
+        evidence.callback(os.close, parent)
+        parts = path.split("/")
+        for index, name in enumerate(parts[:-1]):
+            if not name:
+                continue
+            parent = evidence.enter_context(
+                opened(parent, name, directory=True, key=route_identity)
+            )
+            if parent is None:
+                if ".." in parts[index + 1 :]:
+                    raise ValueError("ambiguous missing path")
+                return b"A\n"
+        fd = evidence.enter_context(opened(parent, parts[-1]))
+        if fd is None:
+            return b"A\n"
+        data = read_bytes(fd)
+        return f"S{len(data)}:".encode("ascii") + data + b"\n"
+
+
+def read_map(evidence, parent, name, key):
+    if parent is None:
+        return {}
+    fd = evidence.enter_context(opened(parent, name))
+    if fd is None:
+        return {}
+    data = read_bytes(fd)
     doc = json.loads(data.decode("utf-8"), parse_constant=invalid_constant)
     if not isinstance(doc, dict):
         raise ValueError("invalid document")
@@ -139,6 +178,13 @@ def flags(evidence, profile, ids, registry):
 
 
 def main():
+    if sys.argv[1] == "--selection":
+        try:
+            response = selection(sys.argv[2])
+        except (EvidenceChanged, OSError, ValueError):
+            sys.exit(1)
+        sys.stdout.buffer.write(response)
+        return
     count, selected = map(int, sys.argv[1:])
     ids = sys.stdin.buffer.read().split(b"\0")
     if ids.pop() or len(ids) != count + selected or not all(ids):

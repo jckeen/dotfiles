@@ -63,6 +63,7 @@ class SyncTests(unittest.TestCase):
         for text in warnings:
             self.assertIn(text, result.stderr, result)
         self.assertEqual(self.calls.read_text().splitlines(), list(calls), result)
+        return result
 
     @unittest.skipIf(os.geteuid() == 0, "root can bypass directory permissions")
     def test_denied_ancestor(self):
@@ -108,6 +109,7 @@ class SyncTests(unittest.TestCase):
         self.check("settings.json")
 
     def test_ambiguous_manifest_refused_before_cli(self):
+        self.save_selection()
         self.registry.write_text('{"plugins":{"old@m":[{}],"other@m":[{}]}}')
         for python in (True, False):
             if not python:
@@ -142,6 +144,7 @@ class SyncTests(unittest.TestCase):
             )
 
     def test_unicode_prose_does_not_set_scope_or_block_global_fallback(self):
+        self.save_selection()
         self.shell_options = ["-O", "nocasematch", "-O", "extglob"]
         for python in (True, False):
             if not python:
@@ -178,10 +181,132 @@ class SyncTests(unittest.TestCase):
                 )
                 self.check("manifest", "old@m", "other@m")
 
+    def save_selection(self, data=b"services=claude,codex\n"):
+        selection = self.root / ".config/dotfiles/services"
+        selection.parent.mkdir(parents=True, exist_ok=True)
+        selection.write_bytes(data)
+        return selection
+
+    def test_selection_last_assignment_and_aliases(self):
+        selection = self.save_selection()
+        target = self.root / "saved"
+        selection.rename(target)
+        selection.symlink_to(target)
+        self.manifest.write_text("new@m\nskip@openai-codex\n")
+        for python in (True, False):
+            if not python:
+                self.python.unlink()
+            with self.subTest(python=python):
+                target.write_bytes(b"services=all\r\n services = CLAUDE-code, agy # chosen")
+                self.check(calls=["plugin install new@m"], success=True)
+                target.write_text("services=codex\n")
+                self.check(success=True)
+                target.write_bytes(b"services=claude\n# trailing\x00\n")
+                self.check("selection")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can bypass directory permissions")
+    def test_hidden_selection_cannot_authorize_sync(self):
+        selection = self.save_selection(b"services=codex\n")
+        for python in (True, False):
+            if not python:
+                self.python.unlink()
+            for path in (selection, selection.parent, selection.parent.parent):
+                with self.subTest(path=path, python=python):
+                    mode = path.stat().st_mode
+                    path.chmod(0)
+                    try:
+                        result = self.check("selection", "old@m", "other@m")
+                        self.assertNotIn("plugin scopes", result.stderr)
+                    finally:
+                        path.chmod(mode)
+                    self.check(success=True)
+
+    def test_unknown_selection_preserves_pending_names(self):
+        self.manifest.write_text(REMOVALS + "# removed: skip@openai-codex\n# removed: a@m\na@m\n")
+        config = self.root / ".config"
+        config.symlink_to("missing")
+        self.check("selection", "old@m", "other@m", "skip@openai-codex")
+        config.unlink()
+        config.touch()
+        self.check("selection", "old@m", "other@m", "skip@openai-codex")
+        config.unlink()
+        selection = self.save_selection()
+        selection.unlink()
+        os.mkfifo(selection)
+        self.check("selection", "old@m", "other@m", "skip@openai-codex")
+        selection.unlink()
+        self.check(calls=["plugin install a@m"], success=True)
+
+    def test_saved_selection_replaced_during_open(self):
+        self.save_selection(b"services=codex\n")
+        self.on_open("services", 'Path(".config/dotfiles/services").write_text("services=all")')
+        self.check("selection", "old@m", "other@m")
+        self.assertEqual((self.root / ".config/dotfiles/services").read_text(), "services=all")
+
+    def test_failed_selection_reader_never_grants_default(self):
+        self.manifest.write_text("new@m\n" + REMOVALS)
+        self.python.unlink()
+        for command in (
+            "exit 0",
+            "printf absent",
+            r"printf 'Sservices=all\000\n'",
+            r"printf 'S16:services=all\n'",
+            f'"{sys.executable}" "$@"; exit 8',
+        ):
+            with self.subTest(command=command):
+                self.python.write_text("#!/bin/sh\n" + command + "\n")
+                self.python.chmod(0o700)
+                self.check("selection", "old@m", "other@m")
+
+    def test_truncated_whitespace_filter_cannot_hide_last_assignment(self):
+        self.manifest.write_text("new@m\n" + REMOVALS)
+        self.save_selection(b"services=all\nservices=codex\n")
+        tr = self.tools / "tr"
+        real = tr.resolve()
+        tr.unlink()
+        tr.write_text(f"""#!/bin/sh
+if [ "$1" = -d ]; then
+  if [ -e "$HOME/first" ]; then cat >/dev/null; exit 0; fi
+  : > "$HOME/first"
+fi
+exec "{real}" "$@"
+""")
+        tr.chmod(0o700)
+        self.check("selection", "old@m", "other@m")
+
+    def test_failed_selection_cat_without_python(self):
+        self.python.unlink()
+        self.manifest.write_text("new@m\n")
+        self.save_selection(b"services=all\nservices=codex\n")
+        cat = self.tools / "cat"
+        real = cat.resolve()
+        cat.unlink()
+        cat.write_text(f"""#!/bin/sh
+case "$2" in */services) printf 'services=all\\n'; exit 8;; esac
+exec "{real}" "$@"
+""")
+        cat.chmod(0o700)
+        self.check("selection")
+
+    def fake_state(self, command):
+        # Supply genuine selection evidence so malformed state responses
+        # still exercise registry and settings validation.
+        self.python.write_text(
+            f'#!/bin/sh\nif [ "$3" = --selection ]; then exec "{sys.executable}" "$@"; fi\n'
+            + command
+            + "\n"
+        )
+        self.python.chmod(0o700)
+
     def test_missing_python(self):
         self.python.unlink()
         self.registry.unlink()
         self.settings.unlink()
+        self.check("old@m", "other@m", "python3", "selection")
+        self.manifest.write_text("global@m")
+        self.check("selection", "python3")
+        self.save_selection()
+        self.manifest.write_text(REMOVALS + PROJECT)
         self.check("old@m", "other@m", "python3", "settings.json")
         self.manifest.write_text("global@m")
         self.check(calls=["plugin install global@m"], success=True)
@@ -197,8 +322,7 @@ class SyncTests(unittest.TestCase):
             f'"{sys.executable}" "$@"; kill -TERM $$',
         ):
             with self.subTest(command=command):
-                self.python.write_text("#!/bin/sh\n" + command + "\n")
-                self.python.chmod(0o700)
+                self.fake_state(command)
                 self.check("old@m", "other@m", "settings.json")
 
     def test_failed_manifest_reader(self):
@@ -240,8 +364,7 @@ exec "{real}" "$@"
             r"K1110:K00:end\n\n",
         ):
             with self.subTest(frame=frame):
-                self.python.write_text(f"#!/bin/sh\nprintf '{frame}'\n")
-                self.python.chmod(0o700)
+                self.fake_state(f"printf '{frame}'\n")
                 self.check("old@m", "other@m", "settings.json")
 
     def test_removal_only_responses(self):
@@ -259,8 +382,7 @@ exec "{real}" "$@"
         ):
             with self.subTest(frame=frame):
                 self.manifest.write_text("# removed: old@m\n" * (2 if frame == "K10:K:end" else 1))
-                self.python.write_text(f"#!/bin/sh\nprintf '{frame}\\n'\n")
-                self.python.chmod(0o700)
+                self.fake_state(f"printf '{frame}\\n'\n")
                 self.check("old@m")
 
     def test_excess_bits_after_deduplication(self):
@@ -268,8 +390,7 @@ exec "{real}" "$@"
         self.python.unlink()
         for frame in ("K10:K0:end", "K1:K10:end"):
             with self.subTest(frame=frame):
-                self.python.write_text(f"#!/bin/sh\nprintf '{frame}\\n'\n")
-                self.python.chmod(0o700)
+                self.fake_state(f"printf '{frame}\\n'\n")
                 self.check("settings.json")
 
     def test_manifest_matching_is_literal(self):

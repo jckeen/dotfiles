@@ -8,7 +8,9 @@
   `enabledPlugins` map or null setting for a selected per-project plugin
   fails the enablement check.
 - Python 3 is required for these checks, including on a fresh machine.
-  Global-only installs retain the fallback to the Claude CLI.
+  Sync also requires Python to confirm a missing service selection before
+  defaulting to all services. Without Python, global-only installs require
+  an explicit readable selection saved by setup.
 - Sync processes duplicate entries once and refuses conflicting scopes,
   ambiguous directives and malformed IDs before calling the CLI. Unicode
   prose in comments, including bracketed notes, remains supported.

@@ -71,11 +71,45 @@ fi
 # shellcheck source=lib-checks.sh
 . "$LIB_CHECKS"
 
-# The saved selection, or every service when none was saved. A damaged file is
-# refused, not guessed at: "all" would reinstall what the operator opted out of.
-if ! selected_services="$(services_effective)"; then
+# Only the pinned reader can establish absence. Without Python, accept
+# explicit saved preferences only, never infer "all" from failed tests.
+py_timeout=()
+command -v timeout >/dev/null 2>&1 && py_timeout=(timeout 5)
+sync_selection() {
+  local LC_ALL=C path reply text
+  path="$(services_config_path)" || return 1
+  [[ "$path" == /* ]] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    reply="$("${py_timeout[@]}" python3 -IBS "$SCRIPT_DIR/sync-plugin-state.py" --selection "$path" |
+      LC_ALL=C tr '\000' '\001' && printf .)" || return 1
+    if [[ "$reply" == $'A\n.' ]]; then
+      printf '%s\n' "$DOTFILES_ALL_SERVICES"
+      return
+    fi
+    text="${reply#*:}"
+    text="${text%$'\n.'}"
+    [[ "$reply" == "S${#text}:$text"$'\n.' ]] || return 1
+  else
+    if [[ ! -f "$path" || ! -r "$path" ]]; then
+      echo "✘ python3 is not on PATH; a readable saved service selection is required" >&2
+      return 1
+    fi
+    # This fallback assumes a stable regular file and a successful cat.
+    text="$(cat -- "$path" | LC_ALL=C tr '\000' '\001' && printf .)" || return 1
+    text="${text%.}"
+  fi
+  [[ "$text" != *$'\001'* ]] || return 1
+  printf '%s\n' "$text" | services_parse_stream "$path" "$((${#text} + 1))"
+}
+
+# Unknown selection authorizes no actions. Still enumerate the pending
+# removals so a failed launch cannot silently lose them.
+selection_unknown=0
+if ! selected_services="$(sync_selection)" || [[ -z "$selected_services" ]]; then
   echo "✘ Cannot read the agent service selection; fix it with setup.sh --select-services" >&2
-  exit 1
+  selection_unknown=1
+elif [[ ",$selected_services," != *,claude,* ]]; then
+  exit 0
 fi
 
 # Convert NUL before Bash can silently drop it. Require one final SOH
@@ -88,10 +122,6 @@ if ! manifest_text="$( { cat -- "$MANIFEST" && printf '\001'; } | LC_ALL=C tr '\
 fi
 manifest_text="${manifest_text%$'\001'}"$'\n'
 [[ "$manifest_text" != *$'\001'* ]] || invalid=1
-case ",$selected_services," in
-  *,claude,*) ;;
-  *) exit 0 ;;
-esac
 
 # Match setup's selection rule for every action, including uninstalls.
 # Claude was checked above. The shared filter verifies the full plan below.
@@ -168,7 +198,7 @@ candidates="$active_all"
 for p in "${removed[@]}"; do
   [[ $'\n'"$candidates" == *$'\n'"$p"$'\n'* ]] && continue
   candidates+="$p"$'\n'
-  if eligible "$p"; then pending+=("$p"); fi
+  if (( selection_unknown )) || eligible "$p"; then pending+=("$p"); fi
 done
 
 # Both existing parsers must agree with the plan. Compare all output,
@@ -183,8 +213,10 @@ check_plan() {
   expected="$(printf '%s\n' "${wanted[@]}" "${pending[@]}" '!')" || return 1
   [[ "$selected" == "$expected"$'\n.' ]]
 }
-if (( invalid )) || ! check_plan; then
-  echo "✘ Cannot determine plugin scopes from manifest" >&2
+if (( selection_unknown || invalid )) || ! check_plan; then
+  if (( !selection_unknown || invalid )); then
+    echo "✘ Cannot determine plugin scopes from manifest" >&2
+  fi
   for p in "${pending[@]}"; do
     echo "✘ $p is marked removed but was not checked" >&2
   done
@@ -210,8 +242,6 @@ settings=U
 reason="is unreadable or not the expected JSON shape"
 count=$((${#wanted[@]} + ${#pending[@]}))
 (( count > 0 || ${#projects[@]} > 0 )) || exit 0
-py_timeout=()
-command -v timeout >/dev/null 2>&1 && py_timeout=(timeout 5)
 if ! command -v python3 >/dev/null 2>&1; then
   reason="cannot be checked because python3 is not on PATH"
 elif result="$(printf '%s\0' "${wanted[@]}" "${pending[@]}" "${projects[@]}" |
