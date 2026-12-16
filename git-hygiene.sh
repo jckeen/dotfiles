@@ -1,121 +1,72 @@
 #!/usr/bin/env bash
-# git-hygiene — multi-repo branch hygiene audit and cleanup
-#
-# Usage:
-#   git-hygiene audit [DIR]                       # report only (default DIR: ~/dev)
-#   git-hygiene clean [DIR] [--yes] [--dry-run]   # proven-integration cleanup
-#   git-hygiene prune [DIR] [--yes] [--gh] [--dry-run]
-#                                                 # strict "safely dead" cleanup —
-#                                                 # what the daily timer runs
-#
-# Flags:
-#   --yes       don't prompt before deleting a branch
-#   --dry-run   preview deletions without changing scanned repositories
-#               and refresh remote evidence in a temporary clone (see Notes)
-#   --gh        prune only: also delete a squash-merged branch when GitHub
-#               confirms a MERGED PR into the default branch whose head ref is
-#               the branch AND whose head SHA is the local tip (or a
-#               locally-present descendant of it). Needs `gh auth status` to
-#               pass; any gh error keeps the branch (fail closed).
-#
-# "clean" and "prune" share the strict classifier below, after a successful
-# fetch --prune and remote set-head refresh. "audit" reports the same local
-# proof and age checks against cached remote refs, without fetching or deleting.
-# All modes preserve dirty repositories and branches with unavailable evidence.
-#
-# Strict branch eligibility:
-#   never:  the default branch, the checked-out branch, a worktree's branch,
-#           or anything touched (commit or ref update) within the last
-#           HYGIENE_MIN_AGE_HOURS (default 24).
-#   delete: merged into origin/<default>, or no unique merge commits and
-#           no unique patches (`git cherry` shows no '+'),
-#           reported as "merged into", "upstream gone" or "cherry-equivalent";
-#     or, with --gh: upstream gone (or never set) AND a PR merged INTO THE
-#           DEFAULT BRANCH on GitHub has this branch as head ref and the local
-#           tip as its head SHA (or as an ancestor of a head SHA present
-#           locally). A PR merged into a release/feature branch that never
-#           reached the default does not count.
-#   A squash-merged branch with unique commits is kept unless prune --gh
-#   confirms it. Commit subjects and branch names alone never authorize deletion.
-#
-# Env:
-#   HYGIENE_MIN_AGE_HOURS   all modes' "recently touched" window (default 24)
-#   HYGIENE_REPORT=FILE     append "repo<TAB>branch<TAB>sha<TAB>reason" per
-#                           deletion (the timer turns this into a summary)
-#
-# Notes:
-#   - Prompted clean and prune stop with a nonzero exit on the first failed
-#     origin fetch or remote default lookup (git remote set-head). Later
-#     repositories are untouched. Earlier deletions, report entries and
-#     partial fetch updates remain. With --yes or --dry-run, either failure
-#     skips the affected repository and scanning continues.
-#   - Every deletion prints the full SHA and a recovery command; the SHA also
-#     lives in `git reflog` for ~90 days.
-#   - --dry-run leaves scanned repositories unchanged. Remote evidence is
-#     fetched into a temporary shared bare clone, discarded at exit; source
-#     branch activity and worktree protections still apply. A failed fetch or
-#     unavailable default branch keeps every branch in that repository.
-#     Effective transport settings and source-relative commands are preserved;
-#     hooks and unrelated Git configuration are disabled in the snapshot.
-#     Custom transport helpers that invoke Git can observe that isolation and
-#     cause a preview to refuse cleanup that a real fetch would allow.
-#   - Requires: git, gh (optional; used only by prune --gh).
-
+# git-hygiene — local branch observations only. See the branch-hygiene skill.
+# Self-test: bash claude/scripts/tests/git-hygiene-prune.test.sh
 set -euo pipefail
 
 MODE=""
 ROOT=""
-ASSUME_YES=false
 DRY_RUN=false
 GH_CHECK=false
-GH_OK=false
-MIN_AGE_HOURS="${HYGIENE_MIN_AGE_HOURS:-24}"
-REPORT_FILE="${HYGIENE_REPORT:-}"
+
+# EX_IOERR distinguishes a failed report from an unavailable repository.
+trap '' PIPE
+diagnose() { printf '%s\n' "$1" >&2 || exit 74; }
 
 usage() {
-  cat <<EOF
-Usage: $(basename "$0") [audit|clean|prune] [DIR] [--yes] [--dry-run] [--gh]
-  audit   report strict eligibility against cached refs (default)
-  clean   strict cleanup: ancestry or equivalent patches, with no unique merge commits
-  prune   same as clean, with optional --gh proof for squash-merged branches
-          All modes require HYGIENE_MIN_AGE_HOURS (24) without activity and preserve
-          dirty repositories and default/current/worktree branches.
-  --yes      no prompt
-  --dry-run  preview cleanup using a temporary clone for remote refreshes
-  --gh       prune only: also delete when a PR into the default branch merged with this tip
-
-Prompted clean and prune stop with a nonzero exit if fetching origin or
-looking up its default branch (git remote set-head) fails. Later repositories
-are untouched. Earlier deletions, report entries and partial fetch updates
-remain. With --yes or --dry-run, either failure skips that repository and
-the scan continues.
+  cat <<'EOF' || exit 74
+Usage: git-hygiene [audit|clean|prune] [DIR] [--yes] [--dry-run] [--gh]
+  audit       report local branch refs and observed object IDs (default)
+  clean/prune deletion paused until exclusive access can be established
+  --dry-run   report only, without predicting deletion
+  --yes       accepted for compatibility, cannot authorize deletion
+  --gh        prune only, no remote or GitHub queries
+Live cleanup requests return 2. No tracking refs or recovery logs are updated.
+Inventory includes hidden directories and skips symlinked directories.
+Local observations require Python 3 and Git. Missing refs may be omitted by Git.
 EOF
 }
 
-# Duplicate positionals are rejected rather than last-wins: a second mode token
-# must not silently escalate audit→clean, and a second DIR must not silently
-# replace the first. A dir literally named audit/clean stays reachable as ./audit.
+# The scheduled directory is literal, even if it resembles an option.
+invocation=manual
+if [[ "${1:-}" == --scheduled-audit ]]; then
+  [[ $# -eq 2 && -n "${2:-}" ]] || exit 1
+  invocation=scheduled
+  MODE=audit
+  ROOT="$2"
+  shift 2
+fi
+
+# Reject duplicate modes and roots. Use ./audit for a directory named audit.
 while [[ $# -gt 0 ]]; do
   case "$1" in
     audit|clean|prune)
-      [[ -n "$MODE" ]] && { echo "error: mode already set to '$MODE': $1" >&2; usage >&2; exit 1; }
+      [[ -n "$MODE" ]] && { diagnose "error: mode already set to '$MODE': $1"; usage >&2; exit 1; }
       MODE="$1" ;;
-    --yes)       ASSUME_YES=true ;;
+    --yes)       : ;;
     --dry-run)   DRY_RUN=true ;;
     --gh)        GH_CHECK=true ;;
     -h|--help)   usage; exit 0 ;;
-    -*)          echo "unknown flag: $1" >&2; usage >&2; exit 1 ;;
+    -*)          diagnose "unknown flag: $1"; usage >&2; exit 1 ;;
     *)
-      [[ -n "$ROOT" ]] && { echo "error: DIR already set to '$ROOT': $1" >&2; usage >&2; exit 1; }
+      [[ -n "$ROOT" ]] && { diagnose "error: DIR already set to '$ROOT': $1"; usage >&2; exit 1; }
+      [[ -n "$1" ]] || { diagnose "error: empty DIR"; exit 1; }
       ROOT="$1" ;;
   esac
   shift
 done
 
-# -C does not override inherited repository/index/object routing. Reject the
-# same evidence overrides as worktree lifecycle before inspecting or changing
-# any repository; only variable names belong in diagnostics. SSH/credential
-# transport and defensive flags remain available. --help exits above.
+MODE="${MODE:-audit}"
+if $GH_CHECK && [[ "$MODE" != "prune" ]]; then
+  diagnose "error: --gh only applies to prune"; usage >&2; exit 1
+fi
+
+printf 'git-hygiene %s: deletion paused pending exclusive access.\n' "$MODE" || exit 74
+if [[ "$MODE" != audit ]] && ! $DRY_RUN; then
+  diagnose 'Run audit for local observations. No branches were removed.'
+  exit 2
+fi
+
+# -C cannot override inherited repository routing. Never print the values.
 git_environment_overrides=""
 for git_environment_name in "${!GIT_@}"; do
   case "$git_environment_name" in
@@ -127,375 +78,119 @@ for git_environment_name in "${!GIT_@}"; do
   esac
 done
 if [[ -n "$git_environment_overrides" ]]; then
-  echo "error: Git environment overrides prevent verifying selected repositories; unset: $git_environment_overrides" >&2
+  diagnose "error: Git environment overrides prevent verifying selected repositories; unset: $git_environment_overrides"
   exit 1
 fi
 
-MODE="${MODE:-audit}"
+[[ -n "$ROOT" || -n "${HOME:-}" ]] || { diagnose "error: HOME required without DIR"; exit 1; }
 ROOT="${ROOT:-$HOME/dev}"
 
-# A ROOT that doesn't exist would silently scan zero repos (#196) — fail loudly.
-[[ -d "$ROOT" ]] || { echo "error: no such directory: $ROOT" >&2; usage >&2; exit 1; }
-ROOT="$(cd "$ROOT" && pwd -P)"
-[[ "$MIN_AGE_HOURS" =~ ^[0-9]+$ ]] || { echo "error: HYGIENE_MIN_AGE_HOURS must be an integer: $MIN_AGE_HOURS" >&2; exit 1; }
-if $GH_CHECK && [[ "$MODE" != "prune" ]]; then
-  echo "error: --gh only applies to prune" >&2; usage >&2; exit 1
-fi
+[[ -d "$ROOT" ]] || { diagnose "error: no such directory: $ROOT"; usage >&2; exit 1; }
 
-# Colors only on a terminal — the timer's log and the tests read plain text.
-if [[ -t 1 ]]; then
-  c_red=$'\033[31m'; c_green=$'\033[32m'; c_yellow=$'\033[33m'
-  c_blue=$'\033[34m'; c_dim=$'\033[2m'; c_reset=$'\033[0m'
-else
-  c_red=""; c_green=""; c_yellow=""; c_blue=""; c_dim=""; c_reset=""
-fi
+inventory_status=0
+# Keep the parent to diagnose launch errors even if exec would exit Bash.
+python3 -IBS - "$ROOT" "$invocation" <<'PYTHON' || inventory_status=$?
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
 
-ok()    { echo "${c_green}✓${c_reset} $*"; }
-warn()  { echo "${c_yellow}⚠${c_reset} $*"; }
-fail()  { echo "${c_red}✗${c_reset} $*"; }
-info()  { echo "${c_blue}ℹ${c_reset} $*"; }
-dim()   { echo "${c_dim}$*${c_reset}"; }
+scheduled = sys.argv[2] == "scheduled"
+env = dict(PATH=os.environ.get("PATH", ""), LC_ALL="C", GIT_ALLOW_PROTOCOL="",
+           GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+           GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
+           GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+# Local includes can use ~/ paths while automatic global config stays disabled.
+if "HOME" in os.environ:
+    env["HOME"] = os.environ["HOME"]
 
-confirm() {
-  $ASSUME_YES && return 0
-  read -r -p "  $1 [y/N] " yn
-  [[ "$yn" =~ ^[Yy]$ ]]
-}
 
-# The GitHub check is opt-in and gated on a working login; without one it is
-# reported once and skipped, never silently attempted.
-if $GH_CHECK; then
-  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    GH_OK=true
-  else
-    warn "--gh: gh missing or not authenticated — merged-PR check disabled, squash-merged branches are kept"
-  fi
-fi
+def observe(repo):
+    if not stat.S_ISDIR(repo.lstat().st_mode):
+        return
+    try:
+        mode = (repo / ".git").lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+        raise ValueError("unexpected Git storage")
+    try:
+        result = subprocess.run(
+            ["git", "-C", repo, "--git-dir=.git", "-c", "core.hooksPath=/dev/null",
+             "for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads/"],
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        if scheduled:
+            deliver("Cannot launch or finish Git for branch inventory", fd=2)
+            sys.exit(1)
+        raise
+    # Trusted launchers preserve Git exits (including 128), signals and timeout codes.
+    code = result.returncode
+    if scheduled and (code < 0 or code in (74, 120) or (code >= 124 and code != 128)):
+        deliver("Git did not complete branch inventory", fd=2)
+        sys.exit(1)
+    result.check_returncode()
+    if result.stderr or (result.stdout and not result.stdout.endswith(b"\n")):
+        raise ValueError("incomplete branch listing")
+    lines = result.stdout.split(b"\n")[:-1]
+    if any(not re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})\trefs/heads/[^\x00-\x20]+", line)
+           for line in lines):
+        raise ValueError("unexpected branch record")
+    return lines
 
-origin_slug() {
-  # owner/repo from the origin URL, tolerating SSH and HTTPS forms with or
-  # without a trailing .git (a single-stage sed dropped the slug when .git was
-  # absent).
-  git -C "$1" remote get-url origin | sed -E 's#\.git$##; s#.*[:/]([^/]+/[^/]+)$#\1#'
-}
 
-# Epoch of the branch's newest activity: tip committer date or latest reflog
-# entry, whichever is later — a fresh `git branch` off an old commit is still
-# a fresh branch.
-branch_last_touched() {
-  local repo="$1" br="$2" commit_t reflog_t
-  commit_t=$(git -C "$repo" log -1 --format=%ct "refs/heads/$br" 2>/dev/null) || return 1
-  reflog_t=$(git -C "$repo" log -g -1 --date=unix --format=%gd "refs/heads/$br" 2>/dev/null \
-             | sed -nE 's/.*@\{([0-9]+)\}$/\1/p') || return 1
-  [[ "$commit_t" =~ ^[0-9]+$ && "$reflog_t" =~ ^[0-9]+$ ]] || return 1
-  echo $(( commit_t > reflog_t ? commit_t : reflog_t ))
-}
+def deliver(text, fd=1):
+    # Write each ASCII record directly. Buffered output could defer a
+    # broken pipe or full disk until after the remaining repositories.
+    data = (text + "\n").encode("ascii")
+    try:
+        if os.write(fd, data) == len(data):
+            return
+    except OSError:
+        pass
+    if fd == 1:
+        try:
+            os.write(2, b"Cannot write inventory output\n")
+        except OSError:
+            pass
+    sys.exit(74)
 
-# Returns 0 when GitHub confirms a PR merged into the default branch whose head
-# is this branch and whose head SHA is this tip — or a descendant of it that is
-# present locally (the PR was rebased or extended after this checkout last
-# fetched it). A name match alone is not enough: local commits the PR never
-# carried must survive. The base filter matters too: a PR merged into a
-# release/feature branch has not reached the default, so its work is not yet
-# on origin/<default> and the branch must stay. Any gh failure returns 1
-# (keep). Sets GH_REASON.
-gh_confirms_merged() {
-  local repo="$1" br="$2" tip="$3" default="$4" evidence="${5:-$1}" out line num head
-  GH_REASON=""
-  out=$(gh -R "$(origin_slug "$repo")" pr list --state merged --head "$br" --base "$default" --limit 10 \
-          --json number,headRefOid --jq '.[] | "\(.number) \(.headRefOid)"' 2>/dev/null) || return 1
-  while IFS= read -r line; do
-    [[ "$line" =~ ^([0-9]+)\ ([0-9a-f]{40})$ ]] || continue
-    num="${BASH_REMATCH[1]}" head="${BASH_REMATCH[2]}"
-    if [[ "$head" == "$tip" ]]; then
-      GH_REASON="PR #$num merged into $default on GitHub with this exact tip"
-      return 0
-    fi
-    if git -C "$evidence" cat-file -e "$head^{commit}" 2>/dev/null \
-       && git -C "$evidence" merge-base --is-ancestor "$tip" "$head" 2>/dev/null; then
-      GH_REASON="PR #$num merged into $default on GitHub; local tip is an ancestor of its head ${head:0:7}"
-      return 0
-    fi
-  done <<< "$out"
-  return 1
-}
 
-# Shared strict classification for every mode. Sets REASON; unknown means keep.
-is_branch_safely_dead() {
-  local repo="$1" br="$2" default="$3" evidence="${4:-$1}"
-  REASON=""
+if not env["PATH"]:
+    deliver("Branch inventory requires an exported PATH", fd=2)
+    sys.exit(1)
+# Even empty scheduled scans require Git.
+if scheduled and not os.path.isfile(shutil.which("git") or ""):
+    deliver("Git executable unavailable for branch inventory", fd=2)
+    sys.exit(1)
 
-  # `git cherry` against a missing ref prints nothing, which would read as
-  # "no unique commits" — refuse to evaluate without the remote-tracking ref.
-  if ! git -C "$evidence" rev-parse --verify -q "refs/remotes/origin/$default" >/dev/null 2>&1; then
-    REASON="origin/$default not fetched — cannot evaluate, keep"
-    return 1
-  fi
-
-  local now touched age_h
-  now=$(date +%s)
-  if ! touched=$(branch_last_touched "$repo" "$br"); then
-    REASON="activity unavailable — cannot establish branch age, keep"
-    return 1
-  fi
-  age_h=$(( (now - touched) / 3600 ))
-  if (( now - touched < MIN_AGE_HOURS * 3600 )); then
-    REASON="touched ${age_h}h ago (< ${MIN_AGE_HOURS}h) — keep"
-    return 1
-  fi
-
-  local upstream
-  upstream=$(git -C "$repo" for-each-ref --format='%(upstream)' "refs/heads/$br")
-  local gone=false
-  if [[ -n "$upstream" ]] && ! git -C "$evidence" show-ref --verify -q "$upstream"; then
-    gone=true
-  fi
-
-  if git -C "$evidence" merge-base --is-ancestor "$br" "origin/$default" 2>/dev/null; then
-    REASON="merged into origin/$default"
-    return 0
-  fi
-
-  # git cherry omits merges, including unique conflict-resolution changes.
-  local merges cherry cherry_unique
-  if ! merges=$(git -C "$evidence" rev-list --merges "origin/$default..$br" 2>/dev/null); then
-    REASON="merge history unavailable — keep"
-    return 1
-  fi
-  if [[ -n "$merges" ]]; then
-    REASON="unique merge commits not on origin/$default — keep"
-    return 1
-  fi
-  if ! cherry=$(git -C "$evidence" cherry "origin/$default" "$br" 2>/dev/null); then
-    REASON="patch history unavailable — keep"
-    return 1
-  fi
-  cherry_unique=$(grep -c '^+' <<<"$cherry" || true)
-  if [[ "$cherry_unique" == "0" ]]; then
-    if $gone; then
-      REASON="upstream gone, cherry-equivalent to origin/$default"
-    else
-      REASON="cherry-equivalent to origin/$default"
-    fi
-    return 0
-  fi
-
-  # Squash-merged shape: unique commits, remote branch deleted (or never
-  # pushed with -u). Only GitHub can confirm; a still-present upstream means
-  # the branch is alive on the remote and is never a prune candidate.
-  if $GH_OK && { $gone || [[ -z "$upstream" ]]; }; then
-    local tip
-    tip=$(git -C "$repo" rev-parse "refs/heads/$br")
-    if gh_confirms_merged "$repo" "$br" "$tip" "$default" "$evidence"; then
-      REASON="$GH_REASON"
-      return 0
-    fi
-  fi
-
-  if $gone; then
-    REASON="upstream gone but $cherry_unique unique patch(es) — squash-merged? keep"
-  else
-    REASON="$cherry_unique unique patch(es) not on origin/$default — keep"
-  fi
-  return 1
-}
-
-delete_branch() {
-  local d="$1" repo="$2" br="$3"
-  local sha
-  sha=$(git -C "$d" rev-parse "refs/heads/$br")
-  if $DRY_RUN; then
-    info "would delete $br ${c_dim}(at $sha — $REASON)${c_reset} [dry-run]"
-    return 0
-  fi
-  if confirm "delete $br ($REASON)?"; then
-    if ! git -C "$d" branch -D "$br" >/dev/null 2>&1; then
-      if [[ "$ASSUME_YES" == false ]]; then
-        fail "$br — git branch -D failed — stopping scan" >&2
-        return 1
-      fi
-      fail "$br — git branch -D failed; kept"
-      return 0
-    fi
-    ok "deleted $br ${c_dim}(was $sha — $REASON; recover: git branch $br $sha)${c_reset}"
-    if [[ -n "$REPORT_FILE" ]]; then
-      printf '%s\t%s\t%s\t%s\n' "$repo" "$br" "$sha" "$REASON" >> "$REPORT_FILE"
-    fi
-  else
-    info "$br — kept by user"
-  fi
-}
-
-# Replay only effective fetch settings. Keeping cwd at the source preserves
-# relative transport commands and paths; explicit Git storage stays temporary.
-git_with_fetch_config() (
-  local source="$1" evidence="$2" config_file="$3" record key value count=0
-  shift 3
-  unset GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE
-  unset GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null
-  while IFS= read -r -d '' record; do
-    key="${record%%$'\n'*}"
-    if [[ "$record" == *$'\n'* ]]; then
-      value="${record#*$'\n'}"
-    else
-      value=true
-    fi
-    # Keep cookieFile as authentication input, but never write the source jar.
-    # Rewrite URL-scoped values too: they can outrank a generic -c override.
-    case "$key" in
-      http.savecookies|http.*.savecookies) value=false ;;
-    esac
-    export "GIT_CONFIG_KEY_$count=$key" "GIT_CONFIG_VALUE_$count=$value"
-    count=$((count + 1))
-  done < "$config_file"
-  export GIT_CONFIG_COUNT="$count"
-  local git_dir=()
-  if [[ -n "$evidence" ]]; then
-    export GIT_DIR="$evidence"
-    git_dir=(--git-dir="$evidence")
-  fi
-  git -C "$source" "${git_dir[@]}" -c core.bare=true -c core.hooksPath=/dev/null "$@"
-)
-
-audit_repo() (
-  local d="$1"
-  local repo
-  repo=$(basename "$d")
-  # Guard the cd: under set -e a failed cd would abort the entire multi-repo
-  # run instead of just skipping this one directory.
-  cd "$d" || { dim "  $repo — cannot enter directory"; return; }
-  if ! git rev-parse --git-dir >/dev/null 2>&1; then
-    dim "  $repo — not a git repo"
-    return
-  fi
-  if [[ -z "$(git remote get-url origin 2>/dev/null || true)" ]]; then
-    dim "  $repo — no remote 'origin'"
-    return
-  fi
-
-  local default current dirty extras=0
-  default=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|origin/||' || echo "")
-  current=$(git branch --show-current 2>/dev/null || echo "(detached)")
-  dirty=$(git --no-optional-locks status --porcelain --untracked-files=all --ignore-submodules=none | wc -l)
-
-  echo "${c_blue}┌── $repo${c_reset}  ${c_dim}(on $current; default: ${default:-?})${c_reset}"
-
-  if [[ "$dirty" -gt 0 ]]; then
-    warn "$dirty dirty/untracked file(s) — leaving as-is"
-    return 0
-  fi
-
-  local evidence="$d" scratch="" fetched pruned old_default="$default"
-  local remote_git=(git -C "$d")
-  if [[ "$MODE" == "audit" ]]; then
-    [[ -n "$default" ]] || warn "origin/HEAD not set — run \`git remote set-head origin -a\`"
-  else
-    if $DRY_RUN; then
-      scratch=$(mktemp -d)
-      trap 'rm -rf -- "$scratch"' EXIT
-      evidence="$scratch/evidence.git"
-      if ! git_with_fetch_config "$d" "" /dev/null clone -q --mirror --shared "$d" "$evidence" 2>/dev/null; then
-        warn "cannot snapshot repository — branches kept"
-        return 0
-      fi
-      # Flatten includes in the source context, retaining repeated/empty values.
-      # System/global config is disabled during replay to avoid adding it twice.
-      local fetch_keys='^(core\.(sshcommand|gitproxy|askpass)|ssh\.variant|http\..*|credential\..*|url\..*\.(insteadof|pushinsteadof)|protocol\..*|remote\.origin\.(url|fetch|uploadpack|proxy|proxyauthmethod|vcs|promisor|partialclonefilter|serveroption|tagopt|prunetags))$'
-      if ! git config --includes --null --get-regexp "$fetch_keys" > "$scratch/fetch-config"; then
-        warn "fetch configuration unavailable — branches kept"
-        return 0
-      fi
-      git_with_fetch_config "$d" "$evidence" /dev/null config --remove-section remote.origin
-      remote_git=(git_with_fetch_config "$d" "$evidence" "$scratch/fetch-config")
-    fi
-    if ! fetched=$("${remote_git[@]}" -c remote.origin.followRemoteHEAD=never fetch --prune origin 2>&1); then
-      if [[ "$DRY_RUN" == false && "$ASSUME_YES" == false ]]; then
-        fail "fetch failed — stopping scan" >&2
-        return 1
-      fi
-      warn "fetch failed — skipping repository; branches kept"
-      return 0
-    fi
-    pruned=$(grep -c '\[deleted\]' <<<"$fetched" || true)
-    if [[ "$pruned" -gt 0 ]]; then
-      if $DRY_RUN; then
-        info "would prune $pruned stale remote-tracking ref(s) [dry-run]"
-      else
-        ok "pruned $pruned stale remote-tracking refs"
-      fi
-    fi
-    if ! "${remote_git[@]}" remote set-head origin -a >/dev/null 2>&1; then
-      if [[ "$DRY_RUN" == false && "$ASSUME_YES" == false ]]; then
-        fail "remote default unavailable — stopping scan" >&2
-        return 1
-      fi
-      warn "remote default unavailable — skipping repository; branches kept"
-      return 0
-    fi
-    default=$(git -C "$evidence" symbolic-ref --short refs/remotes/origin/HEAD | sed 's|origin/||')
-    if [[ "$default" != "$old_default" ]]; then
-      if $DRY_RUN; then
-        info "would set origin/HEAD -> $default [dry-run]"
-      else
-        ok "set origin/HEAD -> $default"
-      fi
-    fi
-  fi
-
-  # Iterate non-default branches
-  while IFS= read -r br; do
-    [[ "$br" == "$default" || -z "$br" ]] && continue
-    extras=$((extras + 1))
-
-    # Skip current branch and worktrees
-    if [[ "$br" == "$current" ]]; then
-      info "$br (current) — skipped"
-      continue
-    fi
-    if git worktree list --porcelain | grep -qxF "branch refs/heads/$br"; then
-      info "$br (in worktree) — skipped"
-      continue
-    fi
-
-    if [[ -z "$default" ]]; then
-      warn "$br — cannot evaluate (no default branch)"
-      continue
-    fi
-
-    case "$MODE" in
-      prune|clean)
-        if is_branch_safely_dead "$d" "$br" "$default" "$evidence"; then
-          delete_branch "$d" "$repo" "$br"
-        else
-          info "$br — kept: $REASON"
-        fi ;;
-      *)
-        if is_branch_safely_dead "$d" "$br" "$default" "$evidence"; then
-          # Cached refs may be stale; only clean/prune decide, after a fetch.
-          ok "$br — eligible on cached refs (clean/prune re-verify after a fetch): $REASON"
-        else
-          warn "$br — kept: $REASON"
-        fi ;;
-    esac
-  done < <(git for-each-ref --format='%(refname:short)' refs/heads/)
-
-  [[ "$extras" -eq 0 ]] && ok "no extra local branches"
-  echo
-)
-
-main() {
-  local repo_count=0
-  local banner="$MODE"
-  $DRY_RUN && banner="$MODE (dry-run)"
-  echo "${c_blue}━━━ git-hygiene ${banner} ━━━${c_reset}  ${c_dim}root: $ROOT${c_reset}"
-  echo
-  for d in "$ROOT"/*/; do
-    [[ -d "$d/.git" || -f "$d/.git" ]] || continue
-    audit_repo "$d"
-    repo_count=$((repo_count + 1))
-  done
-  echo "${c_blue}━━━ scanned $repo_count repos ━━━${c_reset}"
-}
-
-main
+failed = False
+try:
+    if not os.access(sys.argv[1], os.R_OK | os.X_OK):
+        raise PermissionError
+    entries = sorted(Path(sys.argv[1]).iterdir())
+except OSError:
+    deliver("Cannot list scan directory", fd=2)
+    sys.exit(1)
+for entry in entries:
+    try:
+        lines = observe(entry)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        failed = True
+        deliver(f"{ascii(entry.name)}: local inventory unavailable", fd=2)
+        continue
+    if lines is None:
+        continue
+    deliver(f"{ascii(entry.name)}: observed local refs (possibly incomplete)")
+    for line in lines:
+        oid, name = line.split(b"\t")
+        deliver(f"  {oid.decode('ascii')} {ascii(os.fsdecode(name))}")
+# Only the scheduled timer consumes the 40/41 acknowledgement.
+sys.exit((40 if scheduled else 0) + int(failed))
+PYTHON
+case "$inventory_status" in 1|126|127) diagnose "Branch inventory failed" ;; esac
+exit "$inventory_status"
