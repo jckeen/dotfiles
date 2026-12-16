@@ -33,12 +33,34 @@ LOG_DIR="$HOME/.local/state/hygiene"
 LOG_FILE="$LOG_DIR/cron.log"
 SCRIPT_DIR="${HYGIENE_SCRIPT_DIR:-$DEV_DIR/dotfiles}"
 
+# Never append Git diagnostics to a recovery ledger from a child process.
+for trace in "${!GIT_TRACE@}"; do unset "$trace" || exit 74; done
+umask 077
 mkdir -p "$LOG_DIR" || exit 74
 
 now_iso() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
 
-# Do not start a scan on inherited descriptors or after a failed log write.
-exec >>"$LOG_FILE" 2>&1 || exit 74
+# The state directory is private and stable during a run. Refuse reverse
+# aliases too, including a ledger symlink whose target does not yet exist.
+for ledger in "$LOG_DIR/last-prune.tsv" "$LOG_DIR/deletions.tsv"; do
+  [[ ! -L "$ledger" ]] || exit 74
+done
+[[ ! -L "$LOG_FILE" && ( ! -e "$LOG_FILE" || -f "$LOG_FILE" ) ]] || exit 74
+exec 9>>"$LOG_FILE" || exit 74
+if ! ready="$(python3 -IBS - "$LOG_FILE" <<'PYTHON'
+import os
+import stat
+import sys
+
+log = os.fstat(9)
+if (stat.S_ISREG(log.st_mode) and log.st_nlink == 1 and log.st_uid == os.geteuid()
+        and os.path.samestat(log, os.lstat(sys.argv[1]))):
+    print("ready")
+PYTHON
+)" || [[ "$ready" != ready ]]; then
+  exit 74
+fi
+exec >&9 2>&1 9>&- || exit 74
 log() { printf '%s\n' "$@" || exit 74; }
 log "" "═══ hygiene-cron $(now_iso) ═══"
 
@@ -50,6 +72,7 @@ if ! written="$(python3 -IBS - "$STATE_FILE" "$DEV_DIR" "$SCRIPT_DIR/gh-bootstra
 from datetime import datetime, timezone
 import json
 import os
+import stat
 import subprocess
 import sys
 
@@ -101,7 +124,12 @@ report = dict(checked_at=checked_at, dev_dir=os.fsencode(root).decode("utf-8", "
               drift_count=len(repos), drifted_repos=repos,
               skipped_count=len(skipped), skipped_repos=skipped)
 data = (json.dumps(report) + "\n").encode("ascii")
-with open(path, "wb", buffering=0) as dest:
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY, 0o600)
+with os.fdopen(fd, "wb", buffering=0) as dest:
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+        sys.exit("Unexpected status destination")
+    os.ftruncate(fd, 0)
     if dest.write(data) != len(data):
         sys.exit("Incomplete status write")
 print("written")
@@ -145,7 +173,79 @@ if child.returncode:
 def reject_constant(value):
     raise ValueError("invalid JSON number in worktree report")
 
-json.loads(child.stdout.decode("utf-8"), parse_constant=reject_constant)
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate field")
+    return result
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("inconsistent worktree report")
+
+
+def count(key, expected):
+    require(type(report[key]) is int and report[key] == expected)
+
+
+report = json.loads(child.stdout.decode("utf-8"), parse_constant=reject_constant,
+                    object_pairs_hook=unique)
+require(isinstance(report, dict) and isinstance(report["errors"], list))
+for error in report["errors"]:
+    require(isinstance(error["repo"], str) and isinstance(error["reason"], str))
+
+if args[0] == "inventory":
+    items = report["worktrees"]
+    require(isinstance(items, list))
+    for item in items:
+        require(isinstance(item["path"], str) and isinstance(item["reason"], str))
+        require(item["disposition"] in ("primary", "released", "retained"))
+        require(item["head"] is None or isinstance(item["head"], str))
+        require(item["owner"] is None or isinstance(item["owner"], str))
+        if "pr" in item:
+            require(type(item["pr"]) is int)
+        if item["disposition"] == "released":
+            require(item["owner"] and item["head"] and item["pr"] > 0)
+    count("released", sum(item["disposition"] == "released" for item in items))
+else:
+    items = report["entries"]
+    require(isinstance(items, list) and report["applied"] is False)
+    archive, window = args[4], args[6]
+    require(report["archive_dir"] == os.path.realpath(archive))
+    require(window.endswith("d") and window[:-1].isascii() and window[:-1].isdigit())
+    count("older_than_days", int(window[:-1]))
+    ages = []
+    live = 0
+    for item in items:
+        require(isinstance(item["archive"], str) and isinstance(item["reason"], str))
+        require(item["kind"] in ("quarantine", "interrupted-expiry", "orphan-directory",
+                                 "orphan-registration", "recovery-files"))
+        require(item["path"] is None or isinstance(item["path"], str))
+        require(item["pr"] is None or type(item["pr"]) is int)
+        require(item["age_days"] is None or type(item["age_days"]) is int)
+        require(item["disposition"] in ("kept", "expirable", "retained"))
+        if item["disposition"] == "expirable":
+            require(item["kind"] == "quarantine" and item["path"] and item["pr"] is not None)
+            require(item["age_days"] is not None and item["age_days"] >= report["older_than_days"])
+        require((item["kind"] == "recovery-files") == (item["disposition"] == "kept"))
+        if item["disposition"] != "kept":
+            live += 1
+            if item["age_days"] is not None:
+                ages.append(item["age_days"])
+    count("retired", live)
+    count("kept", len(items) - live)
+    count("expired", 0)
+    count("expirable", sum(item["disposition"] == "expirable" for item in items))
+    if ages:
+        count("oldest_days", max(ages))
+    else:
+        require(report["oldest_days"] is None)
+count("retained", sum(item["disposition"] == "retained" for item in items))
+
+# Escape lone surrogates from filesystem decoding as display replacements.
+text = json.dumps(report, ensure_ascii=False, allow_nan=False)
+data = ("".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in text) + "\n").encode()
 
 parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
 try:
@@ -158,7 +258,7 @@ else:
 tmp = name + ".tmp"
 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
 with os.fdopen(fd, "wb", buffering=0) as stream:
-    if stream.write(child.stdout) != len(child.stdout):
+    if stream.write(data) != len(data):
         sys.exit("Incomplete worktree report")
     os.fsync(fd)
     opened = os.fstat(fd)

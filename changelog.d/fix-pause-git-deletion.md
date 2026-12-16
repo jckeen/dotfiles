@@ -19,3 +19,5 @@
 - Machine checks reject inherited Git routing settings and skip unsupported
   or ambiguous remotes. The timer reports worktree publication failures
   and stops without reusing an existing temporary file.
+- The timer checks report fields before publication and refuses linked
+  log and status files to protect historical recovery entries.

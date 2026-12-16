@@ -669,6 +669,9 @@ origin. Unsupported origins, rewritten URLs and repositories with no
 visible settings are skipped. Directories without an origin are omitted.
 The interactive settings commands retain their existing behavior.
 Invalid UTF-8 in display names becomes the Unicode replacement character.
+The settings check verifies repository identity and field types in the raw
+GitHub response. Keep the state directory private and stable during a run.
+The timer refuses linked log and status files and ignores Git trace destinations.
 The cache is written in place, so a write error can leave it incomplete.
 
 Branch inventory covers immediate directories, including hidden ones,

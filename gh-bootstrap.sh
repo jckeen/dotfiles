@@ -179,6 +179,7 @@ check_records() {
     settings+=("$field=${DESIRED[$field]}")
   done
   exec python3 -IBS - "$1" "${settings[@]}" <<'PYTHON'
+import json
 import os
 import re
 import stat
@@ -187,7 +188,6 @@ import sys
 
 root = os.fsencode(sys.argv[1])
 settings = dict(arg.split("=", 1) for arg in sys.argv[2:])
-query = "[" + ", ".join("." + key for key in settings) + "] | @tsv"
 
 
 def write(fd, data):
@@ -305,30 +305,49 @@ def origins():
 
 
 options = {
-    "squash_merge_commit_title": (b"PR_TITLE", b"COMMIT_OR_PR_TITLE"),
-    "squash_merge_commit_message": (b"PR_BODY", b"COMMIT_MESSAGES", b"BLANK"),
+    "squash_merge_commit_title": ("PR_TITLE", "COMMIT_OR_PR_TITLE"),
+    "squash_merge_commit_message": ("PR_BODY", "COMMIT_MESSAGES", "BLANK"),
 }
 
 
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate field")
+    return obj
+
+
+def invalid_constant(value):
+    raise ValueError("non-JSON constant")
+
+
 def check(name):
+    # Inspect the original types before projection. Neither response bodies
+    # nor parser errors belong in the log, even when gh returns an error.
     try:
-        result = subprocess.run(["gh", "api", b"repos/" + name, "--hostname", "github.com",
-                                 "--jq", query], stdin=subprocess.DEVNULL, capture_output=True)
-    except OSError:
+        result = subprocess.run(["gh", "api", b"repos/" + name, "--hostname", "github.com"],
+                                stdin=subprocess.DEVNULL, capture_output=True, check=True)
+        repo = json.loads(result.stdout.decode("utf-8"), object_pairs_hook=unique_object,
+                          parse_constant=invalid_constant)
+    except (OSError, subprocess.CalledProcessError, ValueError, RecursionError):
         return b"error", 0
-    row = result.stdout
-    if result.returncode or not row.endswith(b"\n") or row.count(b"\n") != 1 or b"\0" in row:
+    identity = repo.get("full_name") if isinstance(repo, dict) else None
+    if not isinstance(identity, str) or not identity.isascii() or identity.lower() != name.decode("ascii").lower():
         return b"error", 0
-    values = row[:-1].split(b"\t")
-    if len(values) != len(settings):
-        return b"error", 0
-    if not any(values):
+    if settings.keys().isdisjoint(repo):
         return b"skipped", 0
+
     count = 0
-    for value, (key, want) in zip(values, settings.items()):
-        if value not in options.get(key, (b"true", b"false")):
-            return b"error", 0
-        count += value != want.encode()
+    for key, want in settings.items():
+        value = repo.get(key)
+        if key in options:
+            if value not in options[key]:
+                return b"error", 0
+        else:
+            if type(value) is not bool:
+                return b"error", 0
+            want = want == "true"
+        count += value != want
     return (b"drift" if count else b"clean"), count
 
 

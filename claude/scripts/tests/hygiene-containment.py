@@ -16,7 +16,20 @@ BASH3 = subprocess.check_output([SHELL, "-c", 'echo "${BASH_VERSINFO[0]}"']).str
 ROOT = Path(__file__).resolve().parents[3]
 
 
-CLEAN = b"true\ttrue\ttrue\ttrue\tfalse\tfalse\tPR_TITLE\tPR_BODY\n"
+CLEAN = dict(
+    delete_branch_on_merge=True,
+    allow_auto_merge=True,
+    allow_update_branch=True,
+    allow_squash_merge=True,
+    allow_merge_commit=False,
+    allow_rebase_merge=False,
+    squash_merge_commit_title="PR_TITLE",
+    squash_merge_commit_message="PR_BODY",
+)
+
+
+def response(name="sample", **changes):
+    return json.dumps({**CLEAN, "full_name": f"org/{name}", **changes}).encode()
 
 
 def records(*rows):
@@ -107,10 +120,15 @@ class Containment(unittest.TestCase):
             ["git", *args], cwd=cwd or self.repo, env=self.env, text=True, errors="surrogateescape"
         )
 
+    def recovery_files(self):
+        return {
+            p: os.readlink(p) if p.is_symlink() else p.read_bytes() for p in self.log.glob("*.tsv")
+        }
+
     def invoke(self, *args, cron=False, **env):
         script = ROOT / ("claude/scripts/hygiene-cron.sh" if cron else "git-hygiene.sh")
         before = snapshot(self.scan)
-        recovery = {p: p.read_bytes() for p in self.log.glob("*.tsv")}
+        recovery = self.recovery_files()
         proc = subprocess.run(
             [SHELL, script, *args],
             input="y\ny\n",
@@ -122,7 +140,7 @@ class Containment(unittest.TestCase):
             timeout=15,
         )
         self.assertEqual(before, snapshot(self.scan))
-        self.assertEqual(recovery, {p: p.read_bytes() for p in self.log.glob("*.tsv")})
+        self.assertEqual(recovery, self.recovery_files())
         self.assertFalse((self.home / "contact").exists())
         return proc
 
@@ -307,9 +325,7 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
     @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_timer_transient_output_failure(self):
         # Limit only audit output. The timer can still write to its own log.
-        helper = self.home / "claude/scripts/worktree-lifecycle.py"
-        helper.parent.mkdir(parents=True)
-        helper.write_text('print("{}")\n')
+        self.worktree_helper()
         (self.home / "git-hygiene.sh").rename(self.home / "audit")
         self.tool("git-hygiene.sh", 'export LIMIT_AUDIT=yes\nexec "$HOME/audit" "$@"')
         self.tool(
@@ -334,12 +350,13 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
             with self.subTest(stream=stream, space=space):
                 root = broken if stream == "stderr" else self.scan
                 expiry.write_bytes(b"previous")
+                (self.log / "worktrees.json").write_bytes(b"previous")
                 result = self.invoke(
                     cron=True, REAL=sys.executable, SPACE=space, HYGIENE_DEV_DIR=str(root)
                 )
                 self.assertEqual(expiry.read_bytes(), b"previous")
                 self.assertEqual(result.returncode, 74)
-                self.assertEqual(json.loads((self.log / "worktrees.json").read_bytes()), {})
+                self.assertIn("worktrees", json.loads((self.log / "worktrees.json").read_bytes()))
 
     def fake_records(self, data, code=0):
         (self.home / "records").write_bytes(data)
@@ -402,17 +419,17 @@ if [ "$1" = auth ] && [ "$2" = status ]; then
 fi
 if [ "$1" = api ]; then
     printf '%s\n' "$2" >> "$HOME/queries"
-    if [ "$#" = 6 ] && [ "$3" = --hostname ] && [ "$4" = github.com ]; then
-        set -- "$1" "$2" "$5" "$6"
-    elif [ "$HUMAN" != yes ]; then
-        touch "$HOME/contact"; exit 2
-    fi
-fi
-if [ "$#" = 4 ] && [ "$1" = api ] && [ "$3" = --jq ]; then
     case "$2" in
         repos/org/linked|repos/org/sample)
             if [ "$GIT_CASE" = absent ]; then touch "$HOME/contact"; exit 2; fi
-            cat "$HOME/${2##*/}.tsv" || exit 2
+            file="$HOME/${2##*/}.json"
+            if [ "$#" = 4 ] && [ "$3" = --hostname ] && [ "$4" = github.com ]; then
+                cat "$file" || exit 2
+            elif [ "$#" = 4 ] && [ "$3" = --jq ] && [ "$HUMAN" = yes ]; then
+                jq -r "$4" "$file" || exit 2
+            else
+                touch "$HOME/contact"; exit 2
+            fi
             if [ "$2" = repos/org/sample ]; then exit "${API:-0}"; fi
             exit 0 ;;
     esac
@@ -420,8 +437,9 @@ fi
 touch "$HOME/contact"; exit 2
 """,
         )
+        (self.home / "jq").symlink_to(shutil.which("jq"))
         for name in ("linked", "sample"):
-            (self.home / f"{name}.tsv").write_bytes(CLEAN)
+            (self.home / f"{name}.json").write_bytes(response(name))
 
     @unittest.skipIf(BASH3, "gh-bootstrap uses Bash associative arrays")
     def test_settings_use_selected_github_origins(self):
@@ -440,7 +458,8 @@ touch "$HOME/contact"; exit 2
         ):
             with self.subTest(url=url):
                 self.git("remote", "set-url", "origin", url)
-                result = self.bootstrap(*args, GH_HOST="example.org")
+                result = self.bootstrap(*args, GH_HOST="example.org", GIT_TRACE=str(self.report))
+                self.assertEqual(self.report.read_bytes(), b"earlier recovery\n")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, records(*[(b"clean", b"org/sample", 0)] * 2))
         for override in (
@@ -520,13 +539,18 @@ touch "$HOME/contact"; exit 2
     def test_records(self):
         self.producer()
         args = ["--check", "--all", self.scan, "--records"]
-        (self.home / "linked.tsv").write_bytes(b"\t" * 7 + b"\n")
-        sample = self.home / "sample.tsv"
+        (self.home / "linked.json").write_bytes(b'{"full_name":"ORG/Linked","id":1}')
+        sample = self.home / "sample.json"
+        flipped = {k: not v for k, v in CLEAN.items() if isinstance(v, bool)}
         for row, state, count in (
-            (CLEAN, b"clean", 0),
-            (CLEAN.replace(b"true", b"false", 1), b"drift", 1),
+            (response(), b"clean", 0),
+            (response(allow_auto_merge=False), b"drift", 1),
             (
-                b"false\tfalse\tfalse\tfalse\ttrue\ttrue\tCOMMIT_OR_PR_TITLE\tCOMMIT_MESSAGES\n",
+                response(
+                    **flipped,
+                    squash_merge_commit_title="COMMIT_OR_PR_TITLE",
+                    squash_merge_commit_message="COMMIT_MESSAGES",
+                ),
                 b"drift",
                 8,
             ),
@@ -559,15 +583,20 @@ touch "$HOME/contact"; exit 2
         )
         for row in (
             b"",
-            CLEAN[:-1],
-            CLEAN[:-1] + b"\r\n",
-            CLEAN.replace(b"PR_TITLE", b"???"),
-            CLEAN * 2,
-            CLEAN.split(b"\t", 1)[1],
-            CLEAN.replace(b"true", b"", 1),
-            CLEAN.replace(b"true", b"unknown", 1),
-            b"\t" * 6 + b"\n",
-            CLEAN.replace(b"true", b"tru\0e", 1),
+            b"null",
+            b"[]",
+            b"{}",
+            b'{"full_name":"org/sample","allow_auto_merge":true}',
+            response()[:-1],
+            response() * 2,
+            response(squash_merge_commit_title="???"),
+            response(full_name="org/other"),
+            response(allow_auto_merge=None),
+            response(allow_auto_merge=1),
+            response(allow_auto_merge="true"),
+            response(**{k: str(CLEAN[k]).lower() for k in flipped}),
+            response().replace(b"true", b'true, "delete_branch_on_merge": true', 1),
+            response().replace(b"PR_BODY", b"\xff"),
         ):
             with self.subTest(row=row):
                 sample.write_bytes(row)
@@ -576,12 +605,10 @@ touch "$HOME/contact"; exit 2
     @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_timer_keeps_status_on_drift_failure(self):
         # #1015. Never turn a failed or partial scan into fresh clean settings.
+        reports = self.report_fixtures()
         self.producer()
-        (self.home / "linked.tsv").write_bytes(CLEAN.replace(b"true", b"false", 1))
+        (self.home / "linked.json").write_bytes(response("linked", allow_auto_merge=False))
         status = self.log / "status.json"
-        helper = self.home / "claude/scripts/worktree-lifecycle.py"
-        helper.parent.mkdir(parents=True)
-        helper.write_text("import json, sys\nprint(json.dumps(sys.argv[1]))\n")
         for fault in ({"AUTH": "1"}, {"API": "1"}, {"GIT_CASE": "broken"}):
             with self.subTest(fault=fault):
                 status.write_bytes(b"previous")
@@ -592,8 +619,8 @@ touch "$HOME/contact"; exit 2
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(status.read_bytes(), b"previous")
                 self.assertIn(self.tip.encode(), (self.log / "cron.log").read_bytes())
-                for name, action in (("worktrees", "inventory"), ("retired-worktrees", "expire")):
-                    self.assertEqual(json.loads((self.log / f"{name}.json").read_bytes()), action)
+                for path, expected in reports.values():
+                    self.assertEqual(json.loads(path.read_bytes()), expected)
         self.assertEqual(self.invoke(cron=True).returncode, 0)
         self.check_status(self.scan, ["org/linked"])
 
@@ -708,8 +735,13 @@ touch "$HOME/contact"; exit 2
         status = self.log / "status.json"
         status.write_bytes(b"previous")
         for command in ("echo partial; exit 9", "exit 0"):
-            self.tool("python3", command)
-            self.assertEqual(self.invoke(cron=True).returncode, 74)
+            self.tool(
+                "python3",
+                'case "$3" in */status.json) ' + command + ' ;; *) exec "$REAL" "$@" ;; esac',
+            )
+            (self.log / "cron.log").write_bytes(b"")
+            self.assertEqual(self.invoke(cron=True, REAL=sys.executable).returncode, 74)
+            self.assertIn(b"hygiene status", (self.log / "cron.log").read_bytes())
             self.assertEqual(status.read_bytes(), b"previous")
         (self.home / "python3").unlink()
         status.unlink()
@@ -720,30 +752,159 @@ touch "$HOME/contact"; exit 2
             status.symlink_to("/dev/full")
             self.assertEqual(self.invoke(cron=True).returncode, 74)
 
-    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
-    def test_report_publication_failure(self):
+    def worktree_helper(self):
         helper = self.home / "claude/scripts/worktree-lifecycle.py"
         helper.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / "claude/scripts/worktree-lifecycle.py", helper)
+        return helper
+
+    def report_fixtures(self):
+        # Capture both real reports before substituting failures at the timer boundary.
+        helper = self.worktree_helper()
+        archive = self.log / "worktree-archive"
+        reports = {}
+        for action, filename in (
+            ("inventory", "worktrees.json"),
+            ("expire", "retired-worktrees.json"),
+        ):
+            args = [action, "--root", str(self.scan)]
+            if action == "expire":
+                args.extend(
+                    [
+                        "--archive-dir",
+                        str(archive),
+                        "--older-than",
+                        "30d",
+                        "--trust-process-manager",
+                    ]
+                )
+            raw = subprocess.check_output(
+                [sys.executable, helper, *args], cwd=self.home, env=self.env, timeout=10
+            )
+            (self.home / f"{action}.args").write_text(json.dumps(args))
+            (self.home / f"{action}.out").write_bytes(raw)
+            decoded = json.dumps(json.loads(raw), ensure_ascii=False)
+            expected = json.loads(
+                decoded.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+            )
+            reports[action] = (self.log / filename, expected)
         helper.write_text(r"""import json, os, sys
 from pathlib import Path
-if sys.argv[1] not in ("inventory", "expire"):
+
+home = Path.home()
+action = sys.argv[1]
+if action not in ("inventory","expire") or sys.argv[1:] != json.loads((home / (action + ".args")).read_text()):
+    (home / "contact").touch()
     sys.exit(2)
-Path.home().joinpath(sys.argv[1]).touch()
-fault = os.environ["FAULT"] if os.environ["FAILED_STAGE"] == sys.argv[1] else ""
-if fault == "encoding":
-    sys.stdout.buffer.write(b'"\xff"')
-elif fault == "nan":
-    print('{"count":NaN}')
-else:
-    print(json.dumps(sys.argv[1]))
-    if fault.isdigit():
-        sys.exit(int(fault))
+(home / action).touch()
+fault = os.environ.get("FAULT") if os.environ.get("FAILED_STAGE") == action else ""
+data = (home / (action + ".out")).read_bytes()
+if fault in ("counts", "identity", "scope"):
+    report = json.loads(data)
+    if fault == "counts":
+        report["retained"] += 1
+    elif action == "inventory":
+        report["worktrees"][0]["owner" if fault == "identity" else "pr"] = True
+    elif fault == "identity":
+        report["archive_dir"] += "/other"
+    else:
+        report["older_than_days"] += 1
+    data = json.dumps(report).encode()
+elif fault in ("encoding", "nan", "null", "object", "scalar"):
+    data = {"encoding": b'"\xff"', "nan": b'{"count":NaN}', "null": b"null",
+            "object": b"{}", "scalar": b'"success"'}[fault]
+sys.stdout.buffer.write(data)
+if fault.isdigit():
+    sys.exit(int(fault))
+if action == os.environ.get("FAIL_REPORT"):
+    (home / "failed-report").write_text(os.environ["RUN"])
+    sys.exit(1)
 """)
+        return reports
+
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_timer_real_worktree_reports(self):
+        self.worktree_helper()
+        archive = self.log / "worktree-archive"
+        archive.mkdir(mode=0o700)
+        (archive / "orphan").mkdir()
+        result = self.invoke(
+            cron=True, GIT_TRACE=str(self.report), GIT_TRACE2_EVENT=str(self.log / "deletions.tsv")
+        )
+        self.assertEqual(result.returncode, 0)
+        inventory = json.loads((self.log / "worktrees.json").read_bytes())
+        expiry = json.loads((self.log / "retired-worktrees.json").read_bytes())
+        for report in (inventory, expiry):
+            json.dumps(report, ensure_ascii=False).encode("utf-8")
+            self.assertFalse(report["errors"])
+        self.assertEqual(
+            {w["path"] for w in inventory["worktrees"]},
+            {os.fsencode(p).decode("utf-8", "replace") for p in (self.repo, self.scan / "linked")},
+        )
+        self.assertEqual(expiry["archive_dir"], os.fsencode(archive).decode("utf-8", "replace"))
+        self.assertFalse(expiry["applied"])
+        self.assertEqual(len(expiry["entries"]), 1)
+
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_timer_refuses_recovery_aliases(self):
+        self.worktree_helper()
+        for name, ledger, kind in product(
+            ("cron.log", "status.json", "worktrees.json", "retired-worktrees.json"),
+            ("last-prune.tsv", "deletions.tsv"),
+            ("hard", "link", "reverse", "dangling"),
+        ):
+            if kind in ("hard", "link") and name in ("worktrees.json", "retired-worktrees.json"):
+                continue
+            with self.subTest(name=name, ledger=ledger, kind=kind):
+                output = self.log / name
+                recovery = self.log / ledger
+                output.unlink(missing_ok=True)
+                recovery.unlink(missing_ok=True)
+                if kind in ("reverse", "dangling"):
+                    recovery.symlink_to(output)
+                    if kind == "reverse":
+                        output.write_bytes(b"history")
+                else:
+                    recovery.write_bytes(b"history")
+                    if kind == "hard":
+                        os.link(recovery, output)
+                    else:
+                        output.symlink_to(recovery)
+                try:
+                    result = self.invoke(cron=True)
+                    self.assertEqual(result.returncode, 74)
+                    if kind == "dangling":
+                        self.assertFalse(os.path.lexists(output))
+                    else:
+                        self.assertEqual(recovery.read_bytes(), b"history")
+                finally:
+                    recovery.unlink()
+                    recovery.write_bytes(b"history")
+                    output.unlink(missing_ok=True)
+
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_report_publication_failure(self):
+        reports = self.report_fixtures()
         # Failure to publish a report must stop subsequent scans.
         self.tool("git-hygiene.sh", 'touch "$HOME/audit"')
         for action, fault in product(
             ("inventory", "expire"),
-            ("tmpdir", "file", "link", "publish", "74", "120", "encoding", "nan"),
+            (
+                "tmpdir",
+                "file",
+                "link",
+                "publish",
+                "74",
+                "120",
+                "encoding",
+                "nan",
+                "object",
+                "null",
+                "scalar",
+                "counts",
+                "identity",
+                "scope",
+            ),
         ):
             with self.subTest(action=action, fault=fault):
                 for stage in ("inventory", "audit", "expire"):
@@ -787,7 +948,9 @@ else:
                         self.assertEqual(expiry.read_bytes(), b"previous")
                     else:
                         self.assertTrue((self.home / "audit").exists())
-                        self.assertEqual(json.loads(inventory.read_bytes()), "inventory")
+                        self.assertEqual(
+                            json.loads(inventory.read_bytes()), reports["inventory"][1]
+                        )
                 finally:
                     for path in (temp, target):
                         if path.is_dir() and not path.is_symlink():
@@ -797,37 +960,11 @@ else:
 
     @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_timer(self):
-        helper = self.home / "claude/scripts/worktree-lifecycle.py"
-        helper.parent.mkdir(parents=True)
         archive = self.log / "worktree-archive"
-        archive.mkdir()
+        archive.mkdir(mode=0o700)
         recovery = archive / "recovery.json"
         recovery.write_text("previous recovery")
-        helper.write_text("""
-import json, os, sys
-from pathlib import Path
-
-home = Path.home()
-root = home / "dev"
-archive = home / ".local/state/hygiene/worktree-archive"
-args = sys.argv[1:]
-if args == ["inventory", "--root", str(root)]:
-    folder = root
-elif args == ["expire", "--root", str(root), "--archive-dir", str(archive),
-              "--older-than", "30d", "--trust-process-manager"]:
-    folder = archive
-else:
-    (home / "contact").touch()
-    sys.exit(2)
-print(json.dumps({"run": os.environ["RUN"], "entries": sorted(p.name for p in folder.iterdir())}))
-if args[0] == os.environ["FAIL_REPORT"]:
-    (home / "failed-report").write_text(os.environ["RUN"])
-    sys.exit(1)
-""")
-        reports = {
-            "inventory": (self.log / "worktrees.json", ["linked", "sample"]),
-            "expire": (self.log / "retired-worktrees.json", ["recovery.json"]),
-        }
+        reports = self.report_fixtures()
         for branch_error in (False, True):
             if branch_error:
                 self.tool("git", "exit 9")
@@ -854,15 +991,13 @@ if args[0] == os.environ["FAIL_REPORT"]:
                     )
                     self.assertEqual(recovery.read_text(), "previous recovery")
                     self.check_status(self.scan, ["sample"])
-                    for action, (path, entries) in reports.items():
+                    for action, (path, expected) in reports.items():
                         if action == failure:
                             self.assertEqual((self.home / "failed-report").read_text(), run)
                             self.assertEqual(path.read_text(), "previous")
                             self.assertIn(b"previous snapshot retained", messages)
                         else:
-                            self.assertEqual(
-                                json.loads(path.read_text()), {"entries": entries, "run": run}
-                            )
+                            self.assertEqual(json.loads(path.read_text()), expected)
                         self.assertFalse(Path(str(path) + ".tmp").exists())
 
 
