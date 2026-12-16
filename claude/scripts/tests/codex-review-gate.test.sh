@@ -546,7 +546,7 @@ assert "relative retry with CDPATH retires approval" '! prior_receipt_valid'
 assert "relative retry never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
 # A valid attempt must retire the old receipt even if the installation
 # directory cannot subsequently be resolved for loading the policy.
-for fault in git dirname cd pwd CDPATH SCRIPT_DIR GATE_REVIEWER GATE_CLI GATE_MODEL_EVIDENCE GATE_LIBRARY_READY; do
+for fault in git dirname cd pwd CDPATH SCRIPT_DIR GATE_REVIEWER GATE_CLI GATE_MODEL_EVIDENCE GATE_LIBRARY_READY GATE_OWNED_CAPTURE; do
   check "seed approval before failed $fault" 0 "Review receipt recorded" --committed --require --no-issues
   assert "approval usable before failed $fault" prior_receipt_valid
   rm -f "$CODEX_FAKE_DIR/invoked"
@@ -605,7 +605,7 @@ bash_gate_help() {
 }
 # Partial installs must fail before any reviewer starts, even if a sourced
 # file exits successfully. Bound FIFO regressions so they cannot hang CI.
-for defect in missing unreadable directory fifo empty truncated error exit syntax; do
+for defect in missing unreadable directory fifo empty truncated legacy error exit syntax; do
   new_repo
   git -C "$R" checkout -qb feature || exit 1
   echo committed >> "$R/code.txt"
@@ -629,11 +629,14 @@ for defect in missing unreadable directory fifo empty truncated error exit synta
     fifo) mkfifo "$lib" || exit 1 ;;
     empty) : > "$lib" ;;
     truncated) printf 'gate_codex_instruction_surface() { return 1; }\n' > "$lib" ;;
+    legacy)
+      # The old ready marker and inherited capability cannot prove a new library.
+      printf 'gate_codex_instruction_surface() { return 1; }\nGATE_LIBRARY_READY=1\n' > "$lib" ;;
     error) { printf 'false\n'; cat "$SCRIPT_DIR/../gate-lib.sh"; } > "$lib" || exit 1 ;;
     exit) printf 'exit 0\n' > "$lib" ;;
     syntax) printf 'bad() {\n' > "$lib" ;;
   esac
-  printf 'gate_codex_instruction_surface() { return 1; }\nGATE_LIBRARY_READY=1\n' > "$stale/inherited"
+  printf 'gate_codex_instruction_surface() { return 1; }\nGATE_LIBRARY_READY=1\nGATE_OWNED_CAPTURE=1\n' > "$stale/inherited"
   python3 -IB - "$stale" "$R" "$TEST_HOME" "$defect" <<'PY' || failed=$((failed + 1))
 import os
 from pathlib import Path
@@ -817,17 +820,21 @@ fixture = Path(os.environ['CODEX_FAKE_DIR'])
 # happens. The bound only turns a hang into a failure, so it is generous: a
 # slow runner (macOS CI ran a whole gate in about 8 s) must never hit it.
 BOUND = 300
-racing = scenario in ('bootstrap-newer', 'bootstrap-captured', 'bootstrap-fault')
+prelock = scenario.startswith('bootstrap-pre-')
+exempt = scenario in ('bootstrap-pre-tier1', 'bootstrap-pre-nodiff')
+racing = prelock or scenario in ('bootstrap-newer', 'bootstrap-captured', 'bootstrap-fault')
 if scenario.startswith('bootstrap') or scenario == 'receipt-fault':
-    seed = subprocess.run([gate, '--committed', '--base', 'main', '--require', '--no-issues'],
-                          cwd=repo, env=dict(os.environ, HOME=home), capture_output=True, text=True, timeout=BOUND)
-    assert seed.returncode == 0, seed.stdout + seed.stderr
+    review = [gate, '--committed', '--base', 'main', '--require', '--no-issues']
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
     checker = [sys.executable, str(Path(gate).parent / 'review-receipt.py'), 'check',
                '--repo', repo, '--head', head, '--base', 'main', '--reviewer', 'codex']
-    checked = subprocess.run(checker, capture_output=True, text=True, timeout=BOUND)
-    assert checked.returncode == 0, 'bootstrap seed must be a usable committed approval: ' + checked.stderr
-    (fixture / 'invoked').unlink()
+    if not prelock:
+        seed = subprocess.run(review, cwd=repo, env=dict(os.environ, HOME=home),
+                              capture_output=True, text=True, timeout=BOUND)
+        assert seed.returncode == 0, seed.stdout + seed.stderr
+        checked = subprocess.run(checker, capture_output=True, timeout=BOUND)
+        assert checked.returncode == 0, 'bootstrap seed must be a usable committed approval: ' + checked.stderr
+        (fixture / 'invoked').unlink()
 (fixture / 'hang').write_text('''
 import json, os, sys, time
 from pathlib import Path
@@ -911,7 +918,30 @@ exec "$REAL_JQ" "$@"
 if scenario.startswith('bootstrap'):
     environment['REAL_DIRNAME'] = shutil.which('dirname')
     environment['PATH'] = str(fixture) + os.pathsep + environment['PATH']
-    if racing:
+    if prelock:
+        # Pause just before the older helper takes its lock. An ownership
+        # check outside the lock could pass before a newer gate earns approval.
+        (fixture / 'hang').unlink()
+        phase = 'capture' if scenario == 'bootstrap-pre-capture' else 'claim'
+        environment.update(PYTHONPATH=str(fixture), PHASE=phase)
+        (fixture / 'sitecustomize.py').write_text('''
+import fcntl, os, sys, time
+from pathlib import Path
+lock = fcntl.flock
+fixture = Path(os.environ['CODEX_FAKE_DIR'])
+def pause(fd, operation):
+    if (sys.argv[1:2] == [os.environ['PHASE']] and operation == fcntl.LOCK_EX
+            and not (fixture / 'paused').exists()):
+        (fixture / 'paused').touch()
+        deadline = time.monotonic() + BOUND_SECONDS
+        while not (fixture / 'resume').exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError('stale receipt helper never released')
+            time.sleep(.02)
+    return lock(fd, operation)
+fcntl.flock = pause
+'''.replace('BOUND_SECONDS', str(BOUND)))
+    elif racing:
         (fixture / 'hang').unlink()
         environment.update(REAL_PYTHON=sys.executable,
                            PHASE={'bootstrap-newer': 'invalidate', 'bootstrap-captured': 'capture',
@@ -977,19 +1007,27 @@ try:
             time.sleep(.02)
         valid = subprocess.run(checker, capture_output=True, timeout=BOUND).returncode == 0
         assert valid == (scenario == 'bootstrap-fault')
-        newer = subprocess.run(seed.args, cwd=repo, env=dict(os.environ, HOME=home),
+        if prelock:
+            reviewed = not exempt and phase == 'claim'
+            assert (fixture / 'invoked').exists() == reviewed
+            (fixture / 'invoked').unlink(missing_ok=True)
+        newer = subprocess.run(review, cwd=repo, env=dict(os.environ, HOME=home),
                                capture_output=True, text=True, timeout=BOUND)
         assert newer.returncode == 0, newer.stdout + newer.stderr
         assert subprocess.run(checker, capture_output=True, timeout=BOUND).returncode == 0
-        (fixture / 'invoked').unlink()
+        assert (fixture / 'invoked').exists() != exempt
+        (fixture / 'invoked').unlink(missing_ok=True)
         store = Path(repo, '.git', 'review-receipts')
         def approval():
             return [(store / name).read_bytes() for name in ('codex.attempt.json', 'codex.json')]
         expected = approval()
-        process.terminate()
+        interrupted = scenario != 'bootstrap-pre-nosignal'
+        if interrupted:
+            process.terminate()
         (fixture / 'resume').touch()
         output, _ = process.communicate(timeout=BOUND)
-        assert process.returncode == 3 and not (fixture / 'invoked').exists(), output
+        assert process.returncode == (3 if interrupted else 2), output
+        assert not (fixture / 'invoked').exists(), output
         if scenario == 'bootstrap-fault':
             assert (fixture / 'cancel-failed').exists(), output
         assert approval() == expected, 'delayed cancellation changed a newer approval'
@@ -1069,16 +1107,20 @@ finally:
     for diagnostic in diagnostics:
         diagnostic.unlink(missing_ok=True)
 PYWRAPPER
-for cancellation in SIGINT SIGTERM SIGHUP SIGQUIT SIGTSTP repeated bootstrap bootstrap-group bootstrap-newer bootstrap-captured bootstrap-fault bootstrap-dirname startup receipt receipt-fault receipt-tier1 receipt-no-diff receipt-diagnostic-failure; do
+for cancellation in SIGINT SIGTERM SIGHUP SIGQUIT SIGTSTP repeated bootstrap bootstrap-group bootstrap-newer bootstrap-captured bootstrap-fault \
+                    bootstrap-pre-capture bootstrap-pre-claim bootstrap-pre-tier1 bootstrap-pre-nodiff bootstrap-pre-nosignal \
+                    bootstrap-dirname startup receipt receipt-fault receipt-tier1 receipt-no-diff receipt-diagnostic-failure; do
   new_repo
-  if [[ "$cancellation" == receipt-tier1 ]]; then
+  if [[ "$cancellation" == receipt-tier1 || "$cancellation" == bootstrap-pre-tier1 ]]; then
     echo '# Documentation' > "$R/README.md"
-  elif [[ "$cancellation" != receipt-no-diff ]]; then
+  elif [[ "$cancellation" != receipt-no-diff && "$cancellation" != bootstrap-pre-nodiff ]]; then
     echo "change" >> "$R/code.txt"
   fi
   if [[ "$cancellation" == receipt-diagnostic-failure || "$cancellation" == receipt-fault || "$cancellation" == bootstrap* ]]; then
     git -C "$R" checkout -qb feature
-    git -C "$R" commit -qam 'reviewable committed change'
+    if [[ "$cancellation" != bootstrap-pre-nodiff ]]; then
+      git -C "$R" add -A && git -C "$R" commit -qm 'reviewable committed change' || exit 1
+    fi
   fi
   approve_clean
   assert "public Bash PID cancellation: $cancellation" "python3 '$SHIM_DIR/check-wrapper-cancel.py' '$GATE' '$R' '$TEST_HOME' '$cancellation'"

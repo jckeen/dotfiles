@@ -245,6 +245,7 @@ gate_extract_diff() {
   local work_repo="${GATE_WORK_REPO:-.}"
   local args=(capture --repo "$work_repo" --scope "$GATE_SCOPE" --reviewer "$GATE_REVIEWER")
   GATE_CLAIMED=0
+  if (( $# )); then args+=(--startup-attempt "$1"); fi
   [[ -z "${GATE_RECEIPT_REPO:-}" ]] || args+=(--receipt-repo "$GATE_RECEIPT_REPO")
   [[ -z "$BASE_REF" ]] || args+=(--base "$BASE_REF")
   local executable launcher
@@ -337,7 +338,7 @@ gate_assert_unchanged() {
 gate_claim() {
   [[ "${GATE_CLAIMED:-0}" != 1 ]] || return 0
   gate_warn_competing_receipt
-  python3 "$RECEIPT_HELPER" claim --snapshot "$GATE_RUN_DIR/snapshot.json" || exit 2
+  python3 "$RECEIPT_HELPER" claim --snapshot "$GATE_RUN_DIR/snapshot.json" "$@" || exit 2
   GATE_CLAIMED=1
 }
 
@@ -367,7 +368,10 @@ gate_record_pass() {
     yellow "⚠ No shipping receipt: reviewer dispatch identity was not verified."
     return 0
   fi
-  gate_claim
+  case "$GATE_REVIEWER:$outcome" in
+    codex:no-diff|codex:tier-1) gate_claim --known-clean ;;
+    *) gate_claim ;;
+  esac
   args=(complete --snapshot "$GATE_RUN_DIR/snapshot.json" --outcome "$outcome")
   [[ -z "$output" ]] || args+=(--output "$output")
   [[ -z "${GATE_REQUESTED_MODEL:-}" ]] || args+=(--requested-model "$GATE_REQUESTED_MODEL")
@@ -1010,6 +1014,10 @@ _tmo() {
   else shift; "$@"
   fi
 }
+
+# Older libraries silently ignore the startup token argument.
+# shellcheck disable=SC2034  # Read by the sourcing gate.
+GATE_OWNED_CAPTURE=1
 
 # Keep this last. The Codex gate rejects a partially loaded library.
 # shellcheck disable=SC2034  # Read by the sourcing gate.

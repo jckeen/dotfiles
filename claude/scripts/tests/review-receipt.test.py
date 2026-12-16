@@ -96,7 +96,7 @@ class ReceiptTests(unittest.TestCase):
             / "snapshot.json"
         )
 
-    def capture(self, reviewer="codex", scope="committed", base="main", ok=True):
+    def capture(self, reviewer="codex", scope="committed", base="main", ok=True, startup=None):
         """`capture` alone: opens this lane's attempt and touches no other lane (#499)."""
         out = self.run_helper(
             "capture",
@@ -108,6 +108,7 @@ class ReceiptTests(unittest.TestCase):
             scope,
             "--reviewer",
             reviewer,
+            *(("--startup-attempt", startup) if startup is not None else ()),
             ok=ok,
         )
         return Path(out) / "snapshot.json" if ok else None
@@ -2717,6 +2718,71 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         self.check()
         self.run_helper("invalidate", "--repo", str(self.repo), "--reviewer", "codex")
         self.complete(second, ok=False)
+
+    def test_delayed_capture_must_own_an_unconsumed_startup_attempt(self):
+        args = ("invalidate", "--repo", str(self.repo), "--reviewer", "codex")
+        self.complete(self.begin())
+        self.check()
+        with mock.patch.dict(os.environ, CODEX_GATE_PRINT_ATTEMPT="1"):
+            stale = self.run_helper(*args)
+            token = self.run_helper(*args)
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertNotEqual(token, stale)
+        self.check(False)
+        store = self.receipts_dir()
+
+        def state():
+            return {p: p.read_bytes() for p in store.rglob("*") if p.is_file()}
+
+        before = state()
+        for invalid in (stale, "", "bad"):
+            self.capture(startup=invalid, ok=False)
+        self.capture(reviewer="antigravity", startup=token, ok=False)
+        self.assertEqual(state(), before)
+        current = self.capture(startup=token)
+        captured = json.loads(current.read_bytes())["attempt"]
+        self.assertNotEqual(captured, token)
+        self.claim(current)
+        self.complete(current)
+        self.check()
+        approved = state()
+        for invalid in (stale, token, captured):
+            self.capture(startup=invalid, ok=False)
+            self.assertEqual(state(), approved)
+            self.check()
+        self.assertEqual(self.run_helper(*args), "")
+        ordinary = json.loads((store / "codex.attempt.json").read_bytes())["attempt"]
+        self.capture(startup=ordinary, ok=False)
+
+    def test_known_clean_codex_claim_preserves_only_a_successor(self):
+        for lane in ("codex", "antigravity"):
+            with self.subTest(lane=lane):
+                stale = self.capture()
+                self.complete(self.begin(reviewer=lane))
+                self.check()
+                self.run_helper("claim", "--snapshot", str(stale), "--known-clean", ok=False)
+                self.check(True, "--reviewer", lane)
+                self.complete(stale, ok=False)
+        current = self.capture()
+        self.check(True, "--reviewer", "antigravity")
+        self.run_helper("claim", "--snapshot", str(current), "--known-clean")
+        self.check(False, "--reviewer", "antigravity")
+        self.complete(current)
+        self.check(True, "--reviewer", "codex")
+        other = self.capture(reviewer="antigravity")
+        self.run_helper("claim", "--snapshot", str(other), "--known-clean", ok=False)
+        self.check(True, "--reviewer", "codex")
+
+    def test_failed_block_marker_does_not_exempt_a_stale_claim(self):
+        stale = self.capture()
+        self.complete(self.begin())
+        blocks = self.receipts_dir() / "blocks"
+        blocks.touch()
+        self.run_helper("block", "--snapshot", str(stale), ok=False)
+        blocks.unlink()
+        self.check()
+        self.claim(stale, ok=False)
+        self.check(False)
 
     def test_cancel_only_retires_the_matching_codex_attempt(self):
         first = self.begin()

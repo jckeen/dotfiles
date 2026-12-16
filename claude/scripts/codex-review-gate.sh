@@ -388,7 +388,7 @@ cancel_review() {
 # chosen exit is an `exit` command — BASH_COMMAND names it — or one made by
 # abort_review, where BASH_COMMAND still names the interrupted command. Any
 # other status 2 (that parse failure, or a command that failed with 2 under
-# `set -e`) ends the attempt as a cancellation does: exit 3, lane invalidated,
+# `set -e`) ends the attempt as a cancellation does: exit 3, attempt retired,
 # unless the reviewer's output already carries a verdict.
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 finish_review() {
@@ -509,11 +509,22 @@ if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$RECEIPT_HELPER" ]]; then
 fi
 # Let the first retirement finish even on foreground-group cancellation.
 # Bash handles its pending signal afterwards without repeating the write.
-(trap '' INT TERM HUP QUIT TSTP; exec python3 "$RECEIPT_HELPER" invalidate --repo . --reviewer codex) || {
+# The first locked retirement orders concurrent starts. Older helpers
+# still retire the prior approval, but cannot supply the required token.
+startup_attempt="$(
+  trap '' INT TERM HUP QUIT TSTP
+  export CODEX_GATE_PRINT_ATTEMPT=1
+  exec python3 "$RECEIPT_HELPER" invalidate --repo . --reviewer codex
+)" || {
   if [[ $? == 4 ]]; then degrade "not inside a git work tree."; fi
   red "Could not invalidate the Codex receipt. Check Python 3 and $RECEIPT_HELPER."
   exit 3
 }
+
+if [[ ! "$startup_attempt" =~ ^[0-9a-f]{32}$ ]]; then
+  red "Cannot identify the startup attempt. Update the receipt helper together with this gate."
+  exit 3
+fi
 
 # Resolve the absolute path only after retirement. The initial helper
 # path already follows the filesystem, including directory links and "..".
@@ -541,13 +552,13 @@ SCRIPT_DIR="$(cd -P -- "$SCRIPT_DIR" && pwd -P && printf .)" || exit 3
 SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
 SCHEMA="$SCRIPT_DIR/codex-review-schema.json"
 RECEIPT_HELPER="$SCRIPT_DIR/review-receipt.py"
-unset GATE_LIBRARY_READY || exit 3
+unset GATE_LIBRARY_READY GATE_OWNED_CAPTURE || exit 3
 unset -f gate_codex_instruction_surface gate_codex_changed_paths || exit 3
 [[ -f "$SCRIPT_DIR/gate-lib.sh" && -r "$SCRIPT_DIR/gate-lib.sh" ]] || exit 3
 # Keep errexit active inside the library. Only its final line confirms load.
 # shellcheck source=gate-lib.sh
 . "$SCRIPT_DIR/gate-lib.sh"
-[[ "${GATE_LIBRARY_READY:-}" == 1 ]] || exit 3
+[[ "${GATE_LIBRARY_READY:-}" == 1 && "${GATE_OWNED_CAPTURE:-}" == 1 ]] || exit 3
 trap finish_review EXIT
 trap cancel_review INT TERM HUP QUIT TSTP
 if ! declare -F gate_codex_instruction_surface >/dev/null; then
@@ -637,7 +648,7 @@ fi
 # Read by gate_extract_diff (gate-lib.sh) when it re-arms the EXIT trap.
 # shellcheck disable=SC2034
 GATE_EXIT_HANDLER=finish_review
-gate_extract_diff
+gate_extract_diff "$startup_attempt"
 if ! read_attempt; then
   red "Cannot identify the Codex attempt. Update the receipt helper together with this gate."
   exit 3
@@ -1122,10 +1133,12 @@ fi
 # Output that is not verifiably clean ends in exit 2 below, so it is a blocking
 # verdict now: record its marker (#573) first, since a claim refused as
 # superseded exits here.
-if output_may_block; then
+if review_output_check clean "$OUT_FILE"; then
+  gate_claim --known-clean
+else
   gate_block
+  gate_claim
 fi
-gate_claim
 gate_assert_unchanged
 report_retained
 

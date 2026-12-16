@@ -2288,9 +2288,11 @@ def read_json(path):
     return json.loads(path.read_bytes())
 
 
-def invalidate(receipts, lane, sequence=None, clean_worktree=False):
+def invalidate(receipts, lane, sequence=None, clean_worktree=False, *, startup=False):
     attempt = uuid.uuid4().hex
     marker = {"attempt": attempt}
+    if startup:
+        marker["startup"] = True
     if sequence is not None:
         # Bound to the attempt, so a receipt whose captured_sequence was edited
         # no longer matches its live attempt (#573).
@@ -2336,7 +2338,7 @@ def attempt_lock(receipts):
         os.close(descriptor)
 
 
-def supersede(receipts, record):
+def supersede(receipts, record, *, known_clean=False):
     """Retire every OTHER lane's evidence for this artifact and mark `record` claimed.
 
     A review that reaches a verdict in one lane must not leave another lane's
@@ -2356,7 +2358,7 @@ def supersede(receipts, record):
 
     The attempt must still be live: a claim racing another lane's claim, or a
     newer capture in its own lane, refuses rather than reviving a superseded run,
-    and it retires every lane, its own included, before refusing (fail closed).
+    retiring every lane before refusing unless Codex verified a clean result.
     The competing lanes go first: an interruption must never leave a lane OTHER
     than this one holding evidence the new review is overriding. Callers hold
     `attempt_lock`, which is what makes the whole transition atomic against a
@@ -2365,11 +2367,17 @@ def supersede(receipts, record):
     lane = record["reviewer"]["name"]
     if lane not in LANES:
         raise ValueError("unknown review lane: " + str(lane))
+    if known_clean and lane != "codex":
+        raise ValueError("--known-clean requires a Codex snapshot")
     try:
         assert_attempt(record)
     except ValueError:
-        # A superseded attempt still reached a verdict, and `claim` cannot tell
-        # whether it was blocking. Fail closed: retire EVERY lane before refusing,
+        if known_clean:
+            # The gate verified this result cannot block. Refuse the stale
+            # claim without touching any successor, including another lane.
+            raise
+        # Unknown and blocking claims fail closed even if writing the block
+        # marker failed. Retire EVERY lane before refusing,
         # its own included, so no approval recorded by the attempt that superseded
         # this one — another lane's or a newer run in this lane — can outlive a
         # blocking verdict on the same artifact. Racing attempts all lose and one
@@ -3196,6 +3204,13 @@ def capture_attempt(args):
         source_repo, directory, receipts = layout(args.repo)
         receipt_repo = source_repo
     with attempt_lock(receipts):
+        startup = getattr(args, "startup_attempt", None)
+        if startup is not None:
+            if args.reviewer != "codex" or not re.fullmatch("[0-9a-f]{32}", startup):
+                raise ValueError("invalid Codex startup attempt")
+            marker = read_json(receipts / "codex.attempt.json")
+            if marker.get("startup") is not True or marker != {"attempt": startup, "startup": True}:
+                raise ValueError("Codex startup attempt was superseded; rerun the gate")
         # Taken in the same transition as the attempt: a verdict recorded after
         # this point outranks this capture (#573).
         sequence = next_sequence(receipts)
@@ -3252,11 +3267,11 @@ def capture_attempt(args):
     return run
 
 
-def claim_snapshot(snapshot):
+def claim_snapshot(snapshot, *, known_clean=False):
     record = read_json(Path(snapshot))
     _, _, receipts = layout(record["repository"])
     with attempt_lock(receipts):
-        supersede(receipts, record)
+        supersede(receipts, record, known_clean=known_clean)
 
 
 def capture_command(args):
@@ -3264,7 +3279,7 @@ def capture_command(args):
 
 
 def claim_command(args):
-    claim_snapshot(args.snapshot)
+    claim_snapshot(args.snapshot, known_clean=args.known_clean)
 
 
 def begin(args):
@@ -3459,6 +3474,8 @@ def main():
         sub.add_argument("--reviewer", choices=LANES, required=name != "check")
         if name != "invalidate":
             sub.add_argument("--base")
+        if name == "capture":
+            sub.add_argument("--startup-attempt")
         if name in ("capture", "begin"):
             sub.add_argument("--scope", choices=("auto", "committed", "uncommitted"), required=True)
             sub.add_argument("--receipt-repo")
@@ -3471,6 +3488,9 @@ def main():
     for name in ("claim", "verify", "classify", "block"):
         sub = commands.add_parser(name)
         sub.add_argument("--snapshot", required=True)
+        if name == "claim":
+            sub.allow_abbrev = False
+            sub.add_argument("--known-clean", action="store_true")
     sub = commands.add_parser("cancel")
     sub.add_argument("--snapshot", required=True)
     sub.add_argument("--attempt", required=True)
@@ -3510,8 +3530,13 @@ def main():
                 raise
             # Locked at the call site, never inside invalidate(): supersede()
             # already holds the lock when it calls it.
+            # Request the token via the environment so an older helper still
+            # retires the previous approval. The gate requires a token to proceed.
+            startup = args.reviewer == "codex" and os.environ.get("CODEX_GATE_PRINT_ATTEMPT") == "1"
             with attempt_lock(receipts):
-                invalidate(receipts, args.reviewer)
+                token = invalidate(receipts, args.reviewer, startup=startup)
+            if startup:
+                print(token)
         elif args.command == "materialize":
             materialize_clean_worktree(args)
         elif args.command == "verify":

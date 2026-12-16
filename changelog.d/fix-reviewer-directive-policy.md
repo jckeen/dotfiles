@@ -20,3 +20,6 @@
 - Limit Codex cancellation to the captured review attempt. An older run
   cannot revoke a newer approval merely because it was interrupted.
   Blocking findings still apply to the artifact.
+- Check ownership again before capturing a diff. A superseded clean
+  Codex claim stops without erasing a newer approval. Uncertain and
+  blocking claims still retire conflicting approvals.

@@ -292,7 +292,7 @@ someone chose to run.
 | `review-receipt.py check --repo . --head <sha> [--base <ref>]` | Validates shipping evidence. The re-capture uses the base commit pinned when the review began, and the receipt must cover the current merge base of HEAD and the base. A base tip that moved on, for example because a sibling merged, therefore does not void it; a changed HEAD, tree or merge base does (#680). Recomputes the classification on the re-captured patch, refuses a mismatch, and refuses a receipt whose lane ranks below the requirement. Checking by hand, run it with **no** `--reviewer` — it enforces the lane requirement without your needing to know which lane ran. Naming a lane additionally requires that lane's own receipt to be current, which is why `review-and-push.sh` names the lane it dispatched. A receipt minted under `--clean-worktree` binds to pure Git objects (`head`, `tree`, `base`, patch digests, `changed_paths`, `changed_modes`, committed `instruction_links`) rather than caller-worktree hashes |
 | `review-receipt.py stats --repo . [--since-days N]` | Lane × outcome counts from `<git-dir>/review-receipts/ledger.jsonl`, plus how often the Antigravity lane degraded to Codex |
 | `review-receipt.py capture --repo . --scope <s> --reviewer <lane> [--receipt-repo <dir>] [--base <ref>]` | The gates' snapshot step. Opens this lane's attempt (retiring only this lane's receipt) and prints the run directory; touches no other lane (#499). `--receipt-repo` requires `--scope committed` and a distinct owned clean worktree sharing the same `git-common-dir` (supporting linked worktrees and `git init --separate-git-dir` primary checkouts) and pinned `HEAD`: the gate rejects inherited Git routing overrides, materializes `HEAD` from raw Git objects into the detached worktree (with explicit per-worktree `GIT_INDEX_FILE`, rejecting escaping symlinks, and without running Git smudge filters or hooks), and captures from the clean worktree while receipts, attempt markers, blocks, retained outputs, and ledger entries land in `<receipt-repo>`'s git-dir (live installed reviewer/gate surfaces resolving inside `<receipt-repo>`, including `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `AGENTS.override.md`, nested skill/rule links, and the selected reviewer executable, must still be clean) |
-| `review-receipt.py claim --snapshot <run>/snapshot.json` | The gates' commitment step, called once a gate can reach a verdict. Retires every other lane's receipt and attempt, then marks this attempt claimed, which `complete` requires. A superseded attempt still retires every lane, its own included, before it refuses (fail closed), since its verdict may be blocking |
+| `review-receipt.py claim --snapshot <run>/snapshot.json` | The gates' commitment step, called once a gate can reach a verdict. Retires every other lane's receipt and attempt, then marks this attempt claimed, which `complete` requires. A superseded claim refuses and retires all lanes unless the Codex gate has positively verified a clean result or an exemption and supplied `--known-clean` |
 | `review-receipt.py begin …` | Backward-compatible `capture` then `claim`, same arguments as `capture` |
 | `review-receipt.py block --snapshot <run>/snapshot.json` | The gates' blocking-verdict step (#573). Records a durable marker for the snapshot's artifact (base, head, scope, patch digest), stamped with the verdict time. Needs no live, claimed or unsuperseded attempt |
 
@@ -353,7 +353,10 @@ verified, which records no receipt either; its blocking exits still claim. Two c
 the other lane can no longer record its outcome once a newer one claims, and a
 supplementary second opinion belongs **before** the shipping review, because one
 that reaches a verdict afterwards retires the shipping receipt. The Codex gate
-retires its previous approval once at startup. A cancellation before capture
+orders concurrent starts by the first locked retirement. It passes that
+startup token to capture, which checks ownership under the same lock before
+opening an attempt. A delayed capture cannot retire a successor. The gate,
+library and receipt helper must be updated together. A cancellation before capture
 does not repeat that step. After capture, cancellation checks ownership under
 the receipt lock before retiring the attempt. If the helper fails, the gate
 tries to mark the specific attempt cancelled so receipt checks reject it.
@@ -362,12 +365,11 @@ If both operations fail, stop and inspect the receipt directory before retrying.
 The transitions are serialized by an exclusive `flock` on
 `<git-dir>/review-receipts/.lock`, held by every writer of the shared attempt and
 receipt state — `capture`'s own-lane invalidation, `claim`, `complete`'s deciding
-attempt check and receipt write, and `invalidate`. Two gates claiming at once
-would otherwise interleave their cross-lane invalidations and leave both lanes'
-attempt tokens live; serialized, the later claim finds its attempt superseded,
-retires every lane anyway (its own included), and refuses. It reached a verdict, possibly
-blocking, so the approval that superseded it must not outlive it; two racing
-lanes both lose and one reruns. `check` captures lock-free, so a slow check never blocks a gate, and
+attempt check and receipt write, and `invalidate`. A superseded claim
+cannot publish an approval. By default it retires every lane because its
+verdict may be blocking. For a validated clean Codex review, a tier-1
+exemption or an empty diff, a superseded claim leaves newer approvals intact.
+Malformed, incomplete and blocking results retain the default behavior. `check` captures lock-free, so a slow check never blocks a gate, and
 takes the lock only for its deciding assertion — the attempt still live and the
 receipt still the one it validated — so a claim landing after its validation
 makes it refuse instead of approving a retired receipt (#533).
