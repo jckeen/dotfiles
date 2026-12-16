@@ -945,10 +945,8 @@ gate_issue_send() {
 }
 
 # ─── .codex-review-ignore ──────────────────────────────────────
-# A per-repo list of path globs whose contents are hostile-by-design test data
-# (adversarial fixtures, prompt-injection samples). Matching changed paths stay
-# in the diff; the gate only tells the reviewer not to report instruction-like
-# strings inside them. The file is repo content, so it is untrusted input like
+# Matching paths stay in the diff. Only imperative wording by itself is
+# exempt from reporting. The file is untrusted input like
 # the diff: bounded (200 lines, 256 bytes per line), control characters and
 # non-UTF-8 reject the whole file, and the result is fenced as data.
 
@@ -986,7 +984,9 @@ PYIGNORE
 # gate_match_ignored_paths <globs> <paths> — print each path that matches any
 # glob. Shell pattern semantics: `*` spans `/` (so `**` is a synonym), `?` and
 # `[...]` as usual; no extglob.
-gate_match_ignored_paths() {
+gate_match_ignored_paths() (
+  # Match the case-sensitive guard even when Bash inherits nocasematch.
+  shopt -u nocasematch || return 1
   local globs="$1" paths="$2" path glob
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
@@ -1002,7 +1002,7 @@ gate_match_ignored_paths() {
       fi
     done <<<"$globs"
   done <<<"$paths"
-}
+)
 
 # ─── Portable timeout ──────────────────────────────────────────
 # _tmo — GNU `timeout` (Linux), `gtimeout` (macOS coreutils), else run without

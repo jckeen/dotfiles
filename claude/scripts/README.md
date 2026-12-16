@@ -446,19 +446,14 @@ through plain REST, never `gh issue list --search` or `gh issue create`, whose
 GraphQL backend egress-restricted sandboxes block; `harvest-codex-comments.sh`
 shares that one prefetch via `gate-lib.sh`.
 
-A repo may also declare path globs in a root `.codex-review-ignore` — one glob
-per line, `#` comments, `*` spanning `/`:
-
-```
-claude/scripts/tests/*
-claude/skills/*
-agents/skills/*
-antigravity/skills/*
-AGENTS.md
-agents/canon/*
-claude/MULTI-AGENT.md
-changelog.d/*
-```
+[.codex-review-ignore](../../.codex-review-ignore) lists the paths that
+contain instructions by design. The Codex gate matches one case-sensitive
+shell glob per line. Lines starting with `#` are comments and `*` spans
+directory separators. Prompt scripts and installed agent definitions use
+exact paths so neighboring scripts and nested notes keep the ordinary rule.
+The installed gate and its library must match this policy. Older copies can
+read new declarations without enforcing the corresponding self-review guard
+or the full harmful-effect reporting rule.
 
 The Codex reviewer treats all diff text as untrusted data. For matching
 paths, imperative wording alone does not justify a finding (#484). The gate
