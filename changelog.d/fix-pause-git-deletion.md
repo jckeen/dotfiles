@@ -21,3 +21,8 @@
   and stops without reusing an existing temporary file.
 - The timer checks report fields before publication and refuses linked
   log and status files to protect historical recovery entries.
+- A Linux supervisor bounds each reporting stage. Install the two sibling
+  Python modules with the timer and reload the updated user unit. Snapshots
+  use atomic replacement. Failed worktree checks retain the last report.
+- The timer checks release and archive identities. Settings counts come
+  from validated array lengths, including when JSON uses decimal notation.

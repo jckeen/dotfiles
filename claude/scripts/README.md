@@ -656,7 +656,8 @@ Getting started:
 ## Daily branch and settings reports
 
 The timer runs `gh-bootstrap.sh --check --all DIR --records` with Python 3.
-Install the producer and `hygiene-cron.sh` together. The timer reads the
+Install the producer, `hygiene-cron.sh`, its sibling `hygiene_reports.py` and
+`hygiene_supervisor.py`, and the service unit together. The timer reads the
 machine report directly, checks the producer exit and verifies the record
 counts and end marker before writing `~/.local/state/hygiene/status.json`.
 An old producer, failed check or incomplete report leaves the previous
@@ -672,7 +673,18 @@ Invalid UTF-8 in display names becomes the Unicode replacement character.
 The settings check verifies repository identity and field types in the raw
 GitHub response. Keep the state directory private and stable during a run.
 The timer refuses linked log and status files and ignores Git trace destinations.
-The cache is written in place, so a write error can leave it incomplete.
+The publisher replaces each snapshot only after a complete write.
+
+The scheduled reports require Linux with a visible `/proc`. Run trusted
+foreground helpers that keep descendants in their process group. Each
+stage has a deadline. On timeout the supervisor discards buffered output
+and stops its own group. A failed settings or branch scan makes the run
+fail. An unavailable worktree helper leaves the previous snapshot in place
+and logs the failure. Check the log before relying on retained reports.
+Output errors, cancellation or uncertain cleanup stop further scans.
+A detached process that closes the report pipes can escape detection.
+The systemd service timeout bounds the whole run, including publication.
+Reload the user service manager after installing the updated unit.
 
 Branch inventory covers immediate directories, including hidden ones,
 and skips directory symlinks. The settings scan follows the existing

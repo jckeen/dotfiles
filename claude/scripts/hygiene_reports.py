@@ -1,0 +1,231 @@
+"""Generate and publish one scheduled hygiene report from trusted local tools."""
+
+from datetime import datetime, timezone
+import json
+import os
+import stat
+import sys
+
+# Isolated Python omits the script directory. Import only from this installation.
+sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+from hygiene_supervisor import run  # noqa: E402
+
+
+def publish(directory, name, data):
+    parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            prior = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if (
+                not stat.S_ISREG(prior.st_mode)
+                or prior.st_nlink != 1
+                or prior.st_uid != os.geteuid()
+            ):
+                sys.exit("Unexpected report destination")
+        tmp = name + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+        with os.fdopen(fd, "wb", buffering=0) as stream:
+            if stream.write(data) != len(data):
+                sys.exit("Incomplete report")
+            os.fsync(fd)
+            opened = os.fstat(fd)
+        if opened.st_nlink != 1 or not os.path.samestat(
+            opened, os.stat(tmp, dir_fd=parent, follow_symlinks=False)
+        ):
+            sys.exit("Report temporary file changed")
+        os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def generate(argv):
+    result = run(argv)
+    if result.stderr and os.write(2, result.stderr) != len(result.stderr):
+        sys.exit(74)
+    if result.returncode in (74, 120):
+        sys.exit(74)
+    if result.returncode:
+        print("unavailable")
+        sys.exit(0)
+    return result.stdout
+
+
+def decode(data):
+    fields = data.split(b"\0")
+    size, remainder = divmod(len(fields) - 10, 3)
+    total = str(size).encode()
+    if size < 0 or remainder or fields[:3] != [b"gh-bootstrap", b"1", total]:
+        raise ValueError("invalid report header or length")
+    groups = {state: [] for state in (b"clean", b"drift", b"skipped", b"error")}
+    for index in range(3, 3 + 3 * size, 3):
+        state, name, count = fields[index : index + 3]
+        if state not in groups or not name:
+            raise ValueError("invalid repository record")
+        if state == b"drift":
+            if len(count) != 1 or not b"1" <= count <= b"8":
+                raise ValueError("invalid drift count")
+        elif count != b"0":
+            raise ValueError("unexpected drift count")
+        groups[state].append(name.decode("utf-8", "replace"))
+    counts = [str(len(group)).encode() for group in groups.values()]
+    if fields[-7:] != [b"end", total, *counts, b""] or groups[b"error"]:
+        raise ValueError("inconsistent or failed report")
+    return groups[b"drift"], groups[b"skipped"]
+
+
+def settings(path, root, producer):
+    payload = generate([producer, "--check", "--all", root, "--records"])
+    try:
+        repos, skipped = decode(payload)
+    except ValueError:
+        print("unavailable")
+        return
+    # These are display names. Decode only after verifying the complete report.
+    checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    report = dict(
+        checked_at=checked_at,
+        dev_dir=os.fsencode(root).decode("utf-8", "replace"),
+        drift_count=len(repos),
+        drifted_repos=repos,
+        skipped_count=len(skipped),
+        skipped_repos=skipped,
+    )
+    data = (json.dumps(report) + "\n").encode("ascii")
+    publish(os.path.dirname(path), os.path.basename(path), data)
+    print("written")
+
+
+def worktrees(directory, name, helper, *args):
+    payload = generate([sys.executable, "-IBS", helper, *args])
+
+    def reject_constant(value):
+        raise ValueError("invalid JSON number in worktree report")
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate field")
+        return result
+
+    def require(condition):
+        if not condition:
+            raise ValueError("inconsistent worktree report")
+
+    def count(key, expected):
+        require(type(report[key]) is int and report[key] == expected)
+
+    def absolute(path):
+        # Git worktree paths are absolute and can include literal whitespace.
+        return (
+            isinstance(path, str)
+            and "\0" not in path
+            and os.path.isabs(path)
+            and os.path.normpath(path) == path
+        )
+
+    def object_id(value):
+        return (
+            isinstance(value, str)
+            and len(value) in (40, 64)
+            and all(c in "0123456789abcdef" for c in value)
+        )
+
+    def positive_pr(value):
+        return type(value) is int and value > 0
+
+    report = json.loads(
+        payload.decode("utf-8"), parse_constant=reject_constant, object_pairs_hook=unique
+    )
+    require(isinstance(report, dict) and isinstance(report["errors"], list))
+    for error in report["errors"]:
+        require(isinstance(error["repo"], str) and isinstance(error["reason"], str))
+
+    if args[0] == "inventory":
+        items = report["worktrees"]
+        require(isinstance(items, list))
+        for item in items:
+            require(absolute(item["path"]) and isinstance(item["reason"], str))
+            disposition, head, owner = item["disposition"], item["head"], item["owner"]
+            require(disposition in ("primary", "released", "retained"))
+            # A retained checkout may still have a release marker for an older HEAD.
+            require(head is None or object_id(head))
+            if owner is None:
+                require("pr" not in item)
+            else:
+                require(disposition != "primary" and isinstance(owner, str) and owner.strip())
+                require("\0" not in owner and positive_pr(item["pr"]))
+            if disposition == "released":
+                require(owner is not None and head and head.strip("0"))
+        count("released", sum(item["disposition"] == "released" for item in items))
+    else:
+        items = report["entries"]
+        require(isinstance(items, list) and report["applied"] is False)
+        archive, window = args[4], args[6]
+        root = os.path.realpath(archive)
+        require(report["archive_dir"] == root)
+        require(window.endswith("d") and window[:-1].isascii() and window[:-1].isdigit())
+        count("older_than_days", int(window[:-1]))
+        ages = []
+        live = 0
+        for item in items:
+            folder = item["archive"]
+            require(absolute(folder) and isinstance(item["reason"], str))
+            # Unmatched registrations name the checkout's parent, possibly the
+            # archive root or a nested directory. Every scanned entry is a direct child.
+            if item["kind"] == "orphan-registration":
+                require(os.path.commonpath([root, folder]) == root)
+            else:
+                require(folder != root and os.path.dirname(folder) == root)
+            require(
+                item["kind"]
+                in (
+                    "quarantine",
+                    "interrupted-expiry",
+                    "orphan-directory",
+                    "orphan-registration",
+                    "recovery-files",
+                )
+            )
+            if item["path"] is None:
+                require(item["pr"] is None and item["age_days"] is None)
+            else:
+                require(absolute(item["path"]) and positive_pr(item["pr"]))
+            require(item["age_days"] is None or type(item["age_days"]) is int)
+            require(item["disposition"] in ("kept", "expirable", "retained"))
+            if item["disposition"] == "expirable":
+                require(item["kind"] == "quarantine" and item["path"] is not None)
+                require(not os.path.islink(folder))
+                require(
+                    item["age_days"] is not None and item["age_days"] >= report["older_than_days"]
+                )
+            require((item["kind"] == "recovery-files") == (item["disposition"] == "kept"))
+            if item["disposition"] != "kept":
+                live += 1
+                if item["age_days"] is not None:
+                    ages.append(item["age_days"])
+        count("retired", live)
+        count("kept", len(items) - live)
+        count("expired", 0)
+        count("expirable", sum(item["disposition"] == "expirable" for item in items))
+        if ages:
+            count("oldest_days", max(ages))
+        else:
+            require(report["oldest_days"] is None)
+    count("retained", sum(item["disposition"] == "retained" for item in items))
+
+    # Escape lone surrogates from filesystem decoding as display replacements.
+    text = json.dumps(report, ensure_ascii=False, allow_nan=False)
+    data = ("".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in text) + "\n").encode()
+
+    publish(directory, name, data)
+    print("written")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4:
+        settings(*sys.argv[1:])
+    else:
+        worktrees(*sys.argv[1:])

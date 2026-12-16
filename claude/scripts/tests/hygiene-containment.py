@@ -144,6 +144,39 @@ class Containment(unittest.TestCase):
         self.assertFalse((self.home / "contact").exists())
         return proc
 
+    def test_live_refusal_precedes_inventory_checks(self):
+        self.tool("git", 'touch "$HOME/contact"; exit 9')
+        for mode in ("clean", "prune"):
+            for root, env in (
+                (self.scan, {"GIT_DIR": str(self.home / "absent")}),
+                (self.home / "missing", {}),
+            ):
+                with self.subTest(mode=mode, root=root):
+                    live = self.invoke(mode, root, "--yes", **env)
+                    self.assertEqual(live.returncode, 2)
+                    self.assertIn("deletion paused", live.stdout)
+                    self.assertEqual(self.invoke(mode, root, "--dry-run", **env).returncode, 1)
+        self.assertEqual(self.invoke("clean", "--gh").returncode, 1)
+
+    def test_decimal_settings_counts(self):
+        (self.home / "jq").symlink_to(shutil.which("jq"))
+        status = self.log / "status.json"
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data = dict(checked_at=now, drifted_repos=["org/one"], skipped_repos=["org/two"])
+        for count in ("1.0", "10e-1"):
+            raw = json.dumps(data)[:-1] + f', "drift_count":{count}, "skipped_count":{count}}}'
+            status.write_text(raw)
+            with self.subTest(count=count):
+                self.assertEqual(self.read_summary("C"), b"drifted: 1\nskipped: 1\n")
+                self.assertEqual(self.read_summary("C", "--json"), raw.encode())
+            for mode in ("--text", "--cli", "--reminder"):
+                with self.subTest(count=count, mode=mode):
+                    summary = self.read_summary("C", mode)
+                    self.assertIn(b"1 repo(s) drifted", summary)
+                    self.assertIn(b"org/one", summary)
+        status.write_text(json.dumps(dict(data, drift_count=1.5, skipped_count=1)))
+        self.assertEqual(self.read_summary("C"), b"settings unavailable\n")
+
     def test_manual(self):
         unique = self.git("rev-parse", "unique").strip()
         self.assertNotEqual(unique, self.tip)
@@ -746,6 +779,16 @@ touch "$HOME/contact"; exit 2
             self.assertIn(b"hygiene status", (self.log / "cron.log").read_bytes())
             self.assertEqual(status.read_bytes(), b"previous")
         (self.home / "python3").unlink()
+        temporary = self.log / "status.json.tmp"
+        temporary.write_bytes(b"retain")
+        self.assertEqual(self.invoke(cron=True).returncode, 74)
+        self.assertEqual(temporary.read_bytes(), b"retain")
+        self.assertEqual(status.read_bytes(), b"previous")
+        temporary.unlink()
+        with status.open("rb") as previous:
+            self.assertEqual(self.invoke(cron=True).returncode, 0)
+            self.assertEqual(previous.read(), b"previous")
+        self.assertEqual(json.loads(status.read_bytes())["drift_count"], 1)
         status.unlink()
         status.mkdir()
         self.assertEqual(self.invoke(cron=True).returncode, 74)
@@ -753,6 +796,50 @@ touch "$HOME/contact"; exit 2
         if Path("/dev/full").exists():
             status.symlink_to("/dev/full")
             self.assertEqual(self.invoke(cron=True).returncode, 74)
+
+    @unittest.skipIf(BASH3 or sys.platform != "linux", "Linux timer")
+    def test_timer_rejects_complete_output_from_stalled_helpers(self):
+        reports = self.report_fixtures()
+        # Use the real supervisor with a shorter deadline for this installation.
+        self.tool(
+            "python3",
+            """case "$2" in
+  */hygiene_reports.py)
+    shift
+    exec "$REAL" -IBS -c '
+import functools, pathlib, runpy, sys
+sys.argv.pop(0)
+sys.path.append(str(pathlib.Path(sys.argv[0]).parent))
+import hygiene_supervisor
+hygiene_supervisor.run = functools.partial(hygiene_supervisor.run, timeout=0.6)
+runpy.run_path(sys.argv[0], run_name="__main__")
+' "$@" ;;
+  *) exec "$REAL" "$@" ;;
+esac""",
+        )
+        self.tool(
+            "gh-bootstrap.sh",
+            'cat "$HOME/records"; if [ "$FAILED_STAGE" = settings ]; then sleep 4; fi',
+        )
+        self.tool("git-hygiene.sh", 'touch "$HOME/audit"')
+        status = self.log / "status.json"
+        for stage in ("settings", "inventory", "expire"):
+            with self.subTest(stage=stage):
+                (self.home / "audit").unlink(missing_ok=True)
+                status.write_bytes(b"previous")
+                for path, _ in reports.values():
+                    path.write_bytes(b"previous")
+                result = self.invoke(
+                    cron=True, REAL=sys.executable, FAILED_STAGE=stage, FAULT="stall"
+                )
+                self.assertEqual(result.returncode, int(stage == "settings"))
+                self.assertTrue((self.home / "audit").exists())
+                self.assertEqual(status.read_bytes() == b"previous", stage == "settings")
+                for name, (path, expected) in reports.items():
+                    if stage == name:
+                        self.assertEqual(path.read_bytes(), b"previous")
+                    else:
+                        self.assertEqual(json.loads(path.read_bytes()), expected)
 
     def worktree_helper(self):
         helper = self.home / "claude/scripts/worktree-lifecycle.py"
@@ -816,6 +903,10 @@ elif fault in ("encoding", "nan", "null", "object", "scalar"):
     data = {"encoding": b'"\xff"', "nan": b'{"count":NaN}', "null": b"null",
             "object": b"{}", "scalar": b'"success"'}[fault]
 sys.stdout.buffer.write(data)
+if fault == "stall":
+    import time
+    sys.stdout.flush()
+    time.sleep(4)
 if fault.isdigit():
     sys.exit(int(fault))
 if action == os.environ.get("FAIL_REPORT"):
@@ -823,6 +914,116 @@ if action == os.environ.get("FAIL_REPORT"):
     sys.exit(1)
 """)
         return reports
+
+    def check_report_identity(self, action, report, target, valid):
+        (self.home / f"{action}.out").write_text(json.dumps(report))
+        target.write_bytes(b"previous")
+        result = self.invoke(cron=True)
+        if valid:
+            self.assertEqual(result.returncode, 0)
+            display = json.dumps(report, ensure_ascii=False).encode("utf-8", "surrogateescape")
+            self.assertEqual(
+                json.loads(target.read_bytes()), json.loads(display.decode("utf-8", "replace"))
+            )
+        else:
+            self.assertEqual(result.returncode, 74)
+            self.assertEqual(target.read_bytes(), b"previous")
+
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_release_identity(self):
+        target, _ = self.report_fixtures()["inventory"]
+        # Linked checkouts can live outside the scan root, with literal whitespace.
+        row = dict(
+            path=str(self.home / "linked\n "),
+            head=self.tip,
+            owner="team A",
+            pr=1,
+            reason="released",
+            disposition="released",
+        )
+        report = dict(errors=[], retained=0, released=1)
+        for change in (
+            {},
+            {"head": "a" * 64},
+            {"path": ""},
+            {"path": "relative"},
+            {"owner": "  "},
+            {"head": "a"},
+            {"head": "x" * 40},
+            {"head": "0" * 40},
+            {"pr": -1},
+        ):
+            with self.subTest(change=change):
+                valid = not change or change == {"head": "a" * 64}
+                self.check_report_identity(
+                    "inventory", dict(report, worktrees=[row | change]), target, valid
+                )
+        # An unborn primary has no release identity.
+        primary = dict(
+            path=str(self.repo), head="0" * 40, owner=None, reason="primary", disposition="primary"
+        )
+        self.check_report_identity(
+            "inventory", dict(report, released=0, worktrees=[primary]), target, True
+        )
+
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_expiry_identity(self):
+        target, _ = self.report_fixtures()["expire"]
+        root = self.log / "worktree-archive"
+        root.mkdir(mode=0o700)
+        (root / "alias").symlink_to(self.repo)
+        row = dict(
+            archive=str(root / "retired.01"),
+            kind="quarantine",
+            path=str(self.home / "old"),
+            reason="retired",
+            pr=1,
+            age_days=30,
+            disposition="expirable",
+        )
+        report = dict(
+            archive_dir=str(root),
+            applied=False,
+            older_than_days=30,
+            errors=[],
+            kept=0,
+            expired=0,
+            retired=1,
+            retained=0,
+            expirable=1,
+            oldest_days=30,
+        )
+        self.check_report_identity("expire", dict(report, entries=[row]), target, True)
+        for change in (
+            {"pr": 0},
+            {"pr": -1},
+            {"path": "relative"},
+            {"archive": str(root)},
+            {"archive": str(root) + "-other/a"},
+            {"archive": str(root / ".." / "a")},
+            {"archive": str(root / "a" / "b")},
+            {"archive": str(root / "alias")},
+        ):
+            with self.subTest(change=change):
+                self.check_report_identity(
+                    "expire", dict(report, entries=[row | change]), target, False
+                )
+        # Orphan registrations report a parent anywhere under the archive.
+        orphan = dict(
+            archive=str(root / "a" / "nested"),
+            kind="orphan-registration",
+            path=None,
+            pr=None,
+            age_days=None,
+            disposition="retained",
+            reason="missing record",
+        )
+        self.check_report_identity(
+            "expire",
+            dict(report, entries=[orphan], oldest_days=None, retained=1, expirable=0),
+            target,
+            True,
+        )
 
     @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_timer_real_worktree_reports(self):

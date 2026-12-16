@@ -47,6 +47,17 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
+MODE="${MODE:-audit}"
+if $GH_CHECK && [[ "$MODE" != "prune" ]]; then
+  message "error: --gh only applies to prune" >&2; usage >&2; exit 1
+fi
+
+message "git-hygiene $MODE: deletion paused pending exclusive access."
+if [[ "$MODE" != audit ]] && ! $DRY_RUN; then
+  message 'Run audit for local observations. No branches were removed.' >&2
+  exit 2
+fi
+
 # -C does not override inherited repository/index/object routing. Reject the
 # same evidence overrides as worktree lifecycle before inspecting or changing
 # any repository. Only variable names belong in diagnostics.
@@ -66,22 +77,10 @@ if [[ -n "$git_environment_overrides" ]]; then
   exit 1
 fi
 
-MODE="${MODE:-audit}"
 ROOT="${ROOT:-$HOME/dev}"
 
 # A ROOT that doesn't exist would silently scan zero repos (#196) — fail loudly.
 [[ -d "$ROOT" ]] || { message "error: no such directory: $ROOT" >&2; usage >&2; exit 1; }
-
-if $GH_CHECK && [[ "$MODE" != "prune" ]]; then
-  message "error: --gh only applies to prune" >&2; usage >&2; exit 1
-fi
-
-
-message "git-hygiene $MODE: deletion paused pending exclusive access."
-if [[ "$MODE" != audit ]] && ! $DRY_RUN; then
-  message 'Run audit for local observations. No branches were removed.' >&2
-  exit 2
-fi
 
 # Explicit gitdir prevents discovery of an enclosing repository. Do not
 # read commit objects, resolve remotes, refresh the index or run status.

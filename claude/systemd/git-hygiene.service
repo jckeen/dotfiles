@@ -6,6 +6,10 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Per-stage deadlines leave time for cleanup and publication.
+TimeoutStartSec=16min
+TimeoutStopSec=15s
+KillMode=control-group
 WorkingDirectory=%h
 ExecStart=%h/dev/dotfiles/claude/scripts/hygiene-cron.sh
 
