@@ -97,9 +97,19 @@ def check_report(test, result, runtime, errors, repairs=()):
     test.assertEqual(
         [line for line in lines if line.startswith(("[ERR]", "PRESERVED  "))], expected
     )
-    test.assertCountEqual(
-        [line for line in lines if line.startswith(("[OK] RETIRED", "[OK] HEALED"))], repairs
-    )
+    successes = list(repairs)
+    if not errors:
+        config = {
+            "claude": "Claude",
+            "codex": "Codex public",
+            "antigravity": "Antigravity public",
+        }[runtime]
+        successes.append(f"[OK] All good. {config} config is in sync.")
+        if repairs and runtime == "claude":
+            successes.append("[OK] Self-healed 1 missing link(s).")
+        elif repairs:
+            successes.append(f"[OK] Cleaned up {len(repairs)} item(s).")
+    test.assertCountEqual([line for line in lines if line.startswith("[OK]")], successes)
     for line in lines:
         if line.startswith("[WARN]"):
             test.assertEqual(runtime, "claude", line)
