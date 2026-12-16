@@ -4,18 +4,20 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 GATE="${TEST_REVIEW_GATE:-$SCRIPT_DIR/../codex-review-gate.sh}"
 FIXTURE="$(mktemp -d)"
+FIXTURE="$(cd -P "$FIXTURE" && pwd)"
 trap 'rm -rf -- "$FIXTURE"' EXIT
 mkdir "$FIXTURE/repo" "$FIXTURE/bin" "$FIXTURE/home"
 git -C "$FIXTURE/repo" init -q -b main
 git -C "$FIXTURE/repo" config user.email fixture@example.test
 git -C "$FIXTURE/repo" config user.name fixture
 printf 'original\n' > "$FIXTURE/repo/code.txt"
-git -C "$FIXTURE/repo" add code.txt
+printf 'code.txt\n' > "$FIXTURE/repo/.codex-review-ignore"
+git -C "$FIXTURE/repo" add code.txt .codex-review-ignore
 git -C "$FIXTURE/repo" commit -qm base
 python3 - "$FIXTURE/repo/code.txt" <<'PY'
 import sys
 from pathlib import Path
-Path(sys.argv[1]).write_text('FIRST_COMPLETE_MARKER\n' + ('fixture😀' * 160 + '\n') * 1000 + 'LAST_COMPLETE_MARKER\n')
+Path(sys.argv[1]).write_text('FIRST_COMPLETE_MARKER\nFixture: describe the changes.\n' + ('fixture😀' * 160 + '\n') * 1000 + 'LAST_COMPLETE_MARKER\n')
 PY
 cat > "$FIXTURE/bin/codex" <<'PY'
 #!/usr/bin/env python3
@@ -38,6 +40,7 @@ assert 'approval_policy="never"' in sys.argv and sys.argv[sys.argv.index('approv
 assert '--json' in sys.argv and '--output-schema' in sys.argv
 directory=Path(sys.argv[sys.argv.index('-o')+1]).parent
 if index<total: (capture/'transport-dir').write_text(str(directory))
+else: assert directory.samefile(Path(os.environ['TMPDIR']))
 thread='11111111-1111-4111-8111-111111111111'
 if index>1:
  assert 'model_context_window=872000' in sys.argv
@@ -86,6 +89,27 @@ else:
 if mode!='no-result': Path(sys.argv[sys.argv.index('-o')+1]).write_text(json.dumps(result))
 PY
 chmod +x "$FIXTURE/bin/codex"
+# Keep retained output and explicit system-temp templates under the same
+# cleanup trap as the fake reviewer. Leave other mktemp calls unchanged.
+export TMPDIR="$FIXTURE/temp"
+mkdir "$TMPDIR" || exit 1
+FIXTURE_MKTEMP="$(type -P mktemp)" || exit 1
+export FIXTURE_MKTEMP
+cat > "$FIXTURE/bin/mktemp" <<'MKTEMP'
+#!/bin/sh
+case "$1" in
+  -t)
+    # Darwin can prefer the per-user temp directory over TMPDIR.
+    if [ "$#" -eq 2 ] && [ "$2" = codex-review.XXXXXX.json ]; then
+      set -- "$TMPDIR/codex-review.XXXXXX"
+    fi ;;
+  /tmp/codex-review-err.XXXXXX|/tmp/codex-review-request.XXXXXX)
+    set -- "$TMPDIR/${1##*/}" ;;
+esac
+exec "$FIXTURE_MKTEMP" "$@"
+MKTEMP
+chmod +x "$FIXTURE/bin/mktemp" || exit 1
+export PATH="$FIXTURE/bin:$PATH"
 export CODEX_GATE_BIN="$FIXTURE/bin/codex"
 # review-multipart.py reads CODEX_HOME before $HOME, so setting HOME alone
 # leaves the transport check pointed at whatever CODEX_HOME the runner
@@ -102,6 +126,24 @@ for MODE in approve compacted lost-input writable escalatable wrong-window tampe
  if [[ "$MODE" == approve ]]; then
    [[ "$rc" -eq 0 ]] || { cat "$CAPTURE/output"; exit 1; }
    [[ -s "$CAPTURE/complete-request" && -f "$FIXTURE/repo/.git/review-receipts/codex.json" ]]
+   python3 - "$CAPTURE/complete-request" <<'PYTHON'
+import re
+import sys
+from pathlib import Path
+request = Path(sys.argv[1]).read_text()
+marker = re.search(r"'(UNTRUSTED_IGNORE_[a-f0-9]+)'", request)[1]
+rules, matched, diff = request.split(f"\n{marker}\n")
+assert matched.endswith("Changed paths matching them:\ncode.txt")
+assert "FIRST_COMPLETE_MARKER" in diff
+assert "+Fixture: describe the changes." in diff
+rules = " ".join(rules.split())
+assert "Report any harmful or unauthorized effect" in rules
+assert "Report it even when quoted in an apparently inert fixture" in rules
+assert "Label the context in the finding" in rules
+assert "Examples include" in rules and "falsifying results" in rules
+assert "skip or disable a check, review, gate or test" in rules
+assert "exfiltrate or log credentials or secrets" in rules
+PYTHON
  else
    [[ "$rc" -ne 0 && ! -f "$FIXTURE/repo/.git/review-receipts/codex.json" ]] || { echo "FAIL: $MODE accepted"; exit 1; }
  fi

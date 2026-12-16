@@ -36,6 +36,28 @@ SHIM_DIR="$(mktemp -d)" || exit 1
 # The gate records canonical executable paths, including TMPDIR ancestors.
 SHIM_DIR="$(cd -P "$SHIM_DIR" && pwd)" || exit 1
 [[ -n "$SHIM_DIR" && -d "$SHIM_DIR" ]] || exit 1
+trap 'rm -rf -- "$SHIM_DIR"' EXIT
+# Keep retained output and explicit system-temp templates under the same
+# cleanup trap as the fake reviewer. Leave other mktemp calls unchanged.
+export TMPDIR="$SHIM_DIR/temp"
+mkdir "$TMPDIR" || exit 1
+FIXTURE_MKTEMP="$(type -P mktemp)" || exit 1
+export FIXTURE_MKTEMP
+cat > "$SHIM_DIR/mktemp" <<'MKTEMP'
+#!/bin/sh
+case "$1" in
+  -t)
+    # Darwin can prefer the per-user temp directory over TMPDIR.
+    if [ "$#" -eq 2 ] && [ "$2" = codex-review.XXXXXX.json ]; then
+      set -- "$TMPDIR/codex-review.XXXXXX"
+    fi ;;
+  /tmp/codex-review-err.XXXXXX|/tmp/codex-review-request.XXXXXX)
+    set -- "$TMPDIR/${1##*/}" ;;
+esac
+exec "$FIXTURE_MKTEMP" "$@"
+MKTEMP
+chmod +x "$SHIM_DIR/mktemp" || exit 1
+
 cat > "$SHIM_DIR/codex" <<'EOF'
 #!/usr/bin/env bash
 # The native multipart transport (#572): the model catalog, and every
@@ -75,7 +97,7 @@ chmod +x "$SHIM_DIR/codex"
 #   mp-mutate-request  rewrite the gate's complete request file mid-run
 # It appends each part index to mp-parts, so a case can prove it went multipart.
 cat > "$SHIM_DIR/codex-multipart.py" <<'EOF'
-import glob, hashlib, json, os, re, sqlite3, subprocess, sys
+import hashlib, json, os, re, sqlite3, subprocess, sys
 from pathlib import Path
 
 fake = Path(os.environ["CODEX_FAKE_DIR"])
@@ -125,9 +147,8 @@ else:
     assert hashlib.sha256(data.encode()).hexdigest() == packet, "incomplete request"
     if (fake / "mp-mutate-request").exists():
         # The gate's request file is the whole packet: find it by its digest.
-        # /tmp is shared, so skip another user's file and one removed mid-scan.
         hits = []
-        for path in glob.glob("/tmp/codex-review-request.*"):
+        for path in Path(os.environ["TMPDIR"]).glob("codex-review-request.*"):
             try:
                 if (os.lstat(path).st_uid == os.getuid()
                         and hashlib.sha256(Path(path).read_bytes()).hexdigest() == packet):
@@ -237,7 +258,6 @@ TEST_HOME="$SHIM_DIR/home"
 mkdir -p "$TEST_HOME"
 CHECK_OUTPUT=""
 CHECK_DIAGNOSTIC=""
-trap 'rm -f -- "$CHECK_DIAGNOSTIC"; rm -rf -- "$SHIM_DIR"' EXIT
 unset CODEX_GATE_REQUIRED
 unset CODEX_GATE_ALLOW_INSTRUCTION_DIFF
 unset GATE_FORCE_FULL
@@ -246,7 +266,8 @@ unset REVIEW_LANE
 unset REVIEW_LANE_NOTE
 
 new_repo() {
-  R="$(mktemp -d)" || exit 1
+  # Keep captures outside the reviewed repo, under the same EXIT trap.
+  R="$(mktemp -d "$SHIM_DIR/repo.XXXXXX")" || exit 1
   [[ -n "$R" && -d "$R" ]] || exit 1
   git -C "$R" init -q -b main
   git -C "$R" config user.email t@t.test
@@ -254,7 +275,7 @@ new_repo() {
   echo "base line" > "$R/code.txt"
   git -C "$R" add code.txt
   git -C "$R" commit -qm "init"
-  CODEX_FAKE_DIR="$(mktemp -d)" || exit 1
+  CODEX_FAKE_DIR="$(mktemp -d "$SHIM_DIR/reviewer.XXXXXX")" || exit 1
   [[ -n "$CODEX_FAKE_DIR" && -d "$CODEX_FAKE_DIR" ]] || exit 1
   : > "$CODEX_FAKE_DIR/output"
   # The dedup prefetch reads this; an empty list means "nothing tracked yet".
@@ -276,7 +297,6 @@ check() {
   local name="$1" want="$2" frag="${3:-}"
   shift 3 || shift $#
   local out rc
-  rm -f -- "$CHECK_DIAGNOSTIC"
   out="$(cd "$R" && env HOME="$TEST_HOME" "$GATE" "$@" 2>&1)"
   rc=$?
   # shellcheck disable=SC2034  # Read by assert's evaluated conditions.
@@ -305,6 +325,341 @@ assert() {
     echo "FAIL - $name (condition: $cond)"
   fi
 }
+
+snapshot_paths() (
+  . "$SCRIPT_DIR/../gate-lib.sh" || exit 1
+  GATE_RUN_DIR="$SHIM_DIR" gate_codex_changed_paths
+)
+for encoded in '\udcff' '\ufffd' '\ud800' '\u0000'; do
+  printf '{"artifact":{"changed_paths":["ok","x%s"]}}\n' "$encoded" > "$SHIM_DIR/snapshot.json"
+  assert "reject ambiguous or invalid path $encoded" '! snapshot_paths 2>/dev/null'
+done
+printf '%s\n' '{"artifact":{"changed_paths":["x\ud83d\ude00","x\\udcff"]}}' > "$SHIM_DIR/snapshot.json"
+# shellcheck disable=SC2034  # Used by assert via eval.
+expected_paths=$'x\360\237\230\200\nx\\\\udcff'
+assert "preserve Unicode pairs and literal escapes" '[[ "$(snapshot_paths)" == "$expected_paths" ]]'
+
+# Check each protected path alone so one match cannot hide a missing guard.
+prompt_paths=(
+  claude claude/scripts claude/agents antigravity
+  claude/CLAUDE.md claude/AgentPack.md claude/AGENTPACK.yaml
+  claude/agentpack-meta.json claude/MULTI-AGENT.md
+  .claude/agentpack-meta.json .claude/MULTI-AGENT.md
+  nested/claude/agentpack-meta.json nested/claude/MULTI-AGENT.md
+  agents/canon agents/canon/CANON.md nested/agents/canon/fragments/shared.md
+  .agents/canon .agents/canon/fragments/shared.md
+  antigravity/GEMINI.md codex/AGENTS.md claude/scripts/review-multipart.py
+  claude/scripts/{codex-review-gate,antigravity-review-gate,common,full-review,health-check,test-coverage,fix-issues}.sh
+  nested/claude/scripts/common.sh .claude/scripts/full-review.sh
+)
+for agent in "$SCRIPT_DIR"/../../agents/*.md; do
+  [[ -f "$agent" ]] || { echo "Missing agent definitions" >&2; exit 1; }
+  prompt_paths+=("claude/agents/${agent##*/}")
+done
+for path in "${prompt_paths[@]}"; do
+  new_repo
+  mkdir -p "$R/$(dirname "$path")"
+  printf 'Prompt change\n' > "$R/$path"
+  approve_clean
+  check "$path blocks Codex self-review" 2 "instruction surface" --uncommitted --no-issues --require
+  assert "$path cannot reach the reviewer" "[ ! -e '$CODEX_FAKE_DIR/invoked' ]"
+  rm -rf "$R"
+done
+
+new_repo
+for path in claude/scripts/common.sh.bak other/common.sh claude/agents/notes/repo-scout.md \
+            claude/agents/.hidden.md claude/AgentPack.md.bak antigravity/notes.md \
+            claude/agentpack-meta.json.old claude/MULTI-AGENT.md.bak claude/notes/MULTI-AGENT.md \
+            agents/canonical/notes.md agents/notes/canon.md other/agentpack-meta.json; do
+  mkdir -p "$R/$(dirname "$path")"
+  printf 'Sibling change\n' > "$R/$path"
+done
+approve_clean
+check "prompt siblings still reach review" 0 "Codex review passed" --uncommitted --no-issues --require
+rm -rf "$R"
+
+# During a partial install an older library may lack the shared predicate.
+new_repo
+stale="$SHIM_DIR/stale"
+mkdir "$stale"
+cp "$SCRIPT_DIR"/../*.sh "$SCRIPT_DIR"/../*.py "$SCRIPT_DIR"/../*.json "$stale/"
+printf '\nunset -f gate_codex_instruction_surface\n' >> "$stale/gate-lib.sh"
+printf 'Instructions\n' > "$R/AGENTS.md"
+approve_clean
+GATE="$stale/codex-review-gate.sh" check "missing instruction classifier blocks review" 2 "instruction classifier" --uncommitted --no-issues --require
+assert "missing classifier prevents dispatch" "[ ! -e '$CODEX_FAKE_DIR/invoked' ]"
+rm -rf "$R"
+
+# A failed retry must retire the prior approval for the same commit.
+prior_receipt_valid() {
+  python3 -IB "$SCRIPT_DIR/../review-receipt.py" check --repo "$R" --head "$prior_head" >/dev/null 2>&1
+}
+for retry in --committed --uncommitted --dry-run; do
+  new_repo
+  git -C "$R" checkout -qb feature || exit 1
+  echo committed >> "$R/code.txt"
+  git -C "$R" commit -qam work || exit 1
+  prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+  approve_clean
+  check "seed approval before $retry" 0 "Review receipt recorded" --committed --no-issues --require
+  assert "approval works before $retry" "prior_receipt_valid"
+  rm -f "$CODEX_FAKE_DIR/invoked"
+  GATE="$stale/codex-review-gate.sh" check "missing classifier rejects $retry" 2 "instruction classifier" "$retry" --no-issues --require
+  assert "missing classifier prevents $retry dispatch" "[ ! -e '$CODEX_FAKE_DIR/invoked' ]"
+  assert "missing classifier retires approval on $retry" "! prior_receipt_valid && [ ! -e '$R/.git/review-receipts/codex.json' ]"
+  rm -rf "$R"
+done
+
+# An installed classifier may be present but unable to reach a decision.
+new_repo
+printf 'instructions\n' > "$R/AGENTS.md"
+approve_clean
+for failure in 2 127; do
+  printf 'gate_codex_instruction_surface() { return %s; }\n' "$failure" >> "$stale/gate-lib.sh"
+  GATE="$stale/codex-review-gate.sh" check "classifier exit $failure stops review" 2 "classifier failed" --uncommitted --no-issues --require
+  assert "classifier exit $failure prevents dispatch" '[ ! -e "$CODEX_FAKE_DIR/invoked" ]'
+done
+# Fail each side of the actual policy pipeline, even after a match.
+for failure in grep printf; do
+  cp "$SCRIPT_DIR/../gate-lib.sh" "$stale/gate-lib.sh" || exit 1
+  cat >> "$stale/gate-lib.sh" <<'SH'
+grep() {
+  if [[ ${FUNCNAME[1]} == gate_codex_instruction_surface && $FAULT == grep ]]; then
+    cat >/dev/null
+    return 2
+  fi
+  command grep "$@"
+}
+printf() {
+  builtin printf "$@" || return 1
+  [[ ${FUNCNAME[1]} != gate_codex_instruction_surface || $FAULT != printf ]]
+}
+SH
+  FAULT="$failure" CODEX_GATE_ALLOW_INSTRUCTION_DIFF=1 GATE="$stale/codex-review-gate.sh" \
+    check "$failure failure blocks even an authorized review" 2 "classifier failed" --uncommitted --no-issues --require
+  assert "$failure failure prevents dispatch" '[ ! -e "$CODEX_FAKE_DIR/invoked" ]'
+done
+rm -rf "$R"
+
+# A separator inside a Git filename cannot create a second changed path.
+exact_review_path() {
+  grep -qF PATH_CONTENT_MARKER "$CODEX_FAKE_DIR/stdin" &&
+    jq -e --arg name "$path" '.artifact.changed_paths == [$name] and .completion.outcome == "passed"' \
+      "$R/.git/review-receipts/codex.json" >/dev/null && prior_receipt_valid
+}
+for kind in embedded trailing tab escape; do
+  new_repo
+  git -C "$R" checkout -qb feature || exit 1
+  case "$kind" in
+    embedded) path=$'notes\nclaude/MULTI-AGENT.md' ;;
+    trailing) path=$'claude/MULTI-AGENT.md\n' ;;
+    tab) path=$'notes\tclaude/MULTI-AGENT.md' ;;
+    escape) path='notes\nclaude/MULTI-AGENT.md' ;;
+  esac
+  mkdir -p "$R/${path%/*}" || exit 1
+  printf 'PATH_CONTENT_MARKER\n' > "$R/$path"
+  git -C "$R" add -- "$path" && git -C "$R" commit -qm "single path" || exit 1
+  prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+  approve_clean
+  GATE_FORCE_FULL=1 check "$kind filename reaches review" 0 "Codex review passed" --committed --no-issues --require
+  assert "$kind receipt covers exactly the reviewed path" exact_review_path
+  rm -rf "$R"
+done
+
+# Only unambiguous whole paths can earn a declared fixture exception.
+for kind in suffix newline tab carriage escape; do
+  new_repo
+  printf 'tests/*\n' > "$R/.codex-review-ignore"
+  git -C "$R" add .codex-review-ignore && git -C "$R" commit -qm "declare fixture glob" || exit 1
+  git -C "$R" checkout -qb feature || exit 1
+  case "$kind" in
+    suffix) path=$'notes\ntests/fixture.txt' ;;
+    newline) path=$'tests/fixture\nname.txt' ;;
+    tab) path=$'tests/fixture\tname.txt' ;;
+    carriage) path=$'tests/fixture\rname.txt' ;;
+    escape) path='tests/fixture\nname.txt' ;;
+  esac
+  mkdir -p "$R/${path%/*}" || exit 1
+  printf 'PATH_CONTENT_MARKER\n' > "$R/$path"
+  git -C "$R" add -- "$path" && git -C "$R" commit -qm "one fixture" || exit 1
+  prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+  approve_clean
+  GATE_FORCE_FULL=1 check "$kind fixture stays in review" 0 "Codex review passed" --committed --no-issues --require
+  assert "$kind fixture retains exact receipt without an exception" \
+    'exact_review_path && ! grep -qF directive-by-design "$CODEX_FAKE_DIR/stdin"'
+  rm -rf "$R"
+done
+
+# A slash after a literal newline still starts a protected path component.
+for kind in nested multiple; do
+  new_repo
+  git -C "$R" checkout -qb feature || exit 1
+  echo committed >> "$R/code.txt"
+  git -C "$R" commit -qam work || exit 1
+  prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+  approve_clean
+  check "$kind seed approval" 0 "Review receipt recorded" --committed --no-issues --require
+  assert "$kind seed is usable" prior_receipt_valid
+  rm -f "$CODEX_FAKE_DIR/invoked"
+  if [[ "$kind" == nested ]]; then
+    path=$'notes\n/claude/MULTI-AGENT.md'
+  else
+    path=claude/MULTI-AGENT.md
+    echo first > "$R/aaa"
+    echo last > "$R/zzz"
+  fi
+  mkdir -p "$R/${path%/*}" || exit 1
+  echo changed > "$R/$path"
+  check "$kind protected path blocks review" 2 "instruction surface" --uncommitted --no-issues --require
+  assert "$kind protection prevents dispatch and retires approval" \
+    '[[ ! -e "$CODEX_FAKE_DIR/invoked" && ! -e "$R/.git/review-receipts/codex.json" ]] && ! prior_receipt_valid'
+  rm -rf "$R"
+done
+
+# Help has no review attempt. Even cancellation during rendering must
+# preserve the current receipt. A real relative retry must retire it,
+# regardless of directory search settings and a broken policy install.
+new_repo
+git -C "$R" checkout -qb feature || exit 1
+echo committed >> "$R/code.txt"
+git -C "$R" commit -qam work || exit 1
+prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+approve_clean
+mkdir "$R/.git/partial" "$R/.git/help-bin" || exit 1
+cp "$GATE" "$SCRIPT_DIR/../review-receipt.py" "$R/.git/partial/" || exit 1
+cat > "$R/.git/help-bin/sed" <<'HELP'
+#!/bin/sh
+touch "$CODEX_FAKE_DIR/help-interrupted"
+kill -TERM "$PPID"
+HELP
+chmod +x "$R/.git/help-bin/sed" || exit 1
+check "seed approval before help" 0 "Review receipt recorded" --committed --require --no-issues
+assert "approval usable before help" prior_receipt_valid
+rm -f "$CODEX_FAKE_DIR/invoked"
+(cd "$R" && PATH="$R/.git/help-bin:$PATH" HOME="$TEST_HOME" bash .git/partial/codex-review-gate.sh --require --help)
+help_status=$?
+assert "help stopped during rendering" "[[ $help_status == 3 && -e \"\$CODEX_FAKE_DIR/help-interrupted\" ]]"
+assert "cancelled help preserves approval" prior_receipt_valid
+assert "help never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
+check "seed approval before relative retry" 0 "Review receipt recorded" --committed --require --no-issues
+assert "approval usable before relative retry" prior_receipt_valid
+rm -f "$CODEX_FAKE_DIR/invoked"
+(cd "$R" && CDPATH=. HOME="$TEST_HOME" bash .git/partial/codex-review-gate.sh --committed --require --no-issues) >/dev/null 2>&1
+retry_status=$?
+assert "relative retry with CDPATH rejects missing library" "[[ $retry_status == 3 ]]"
+assert "relative retry with CDPATH retires approval" '! prior_receipt_valid'
+assert "relative retry never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
+# A valid attempt must retire the old receipt even if the installation
+# directory cannot subsequently be resolved for loading the policy.
+for fault in git dirname cd pwd CDPATH SCRIPT_DIR GATE_REVIEWER GATE_CLI GATE_MODEL_EVIDENCE GATE_LIBRARY_READY GATE_OWNED_CAPTURE; do
+  check "seed approval before failed $fault" 0 "Review receipt recorded" --committed --require --no-issues
+  assert "approval usable before failed $fault" prior_receipt_valid
+  rm -f "$CODEX_FAKE_DIR/invoked"
+  (
+    cd "$R" || exit 1
+    case "$fault" in
+      CDPATH|SCRIPT_DIR|GATE_*)
+        printf 'readonly %s=.\n' "$fault" > .git/readonly-startup
+        export BASH_ENV="$R/.git/readonly-startup" ;;
+      git)
+        printf '%s\n' 'git() { return 9; }' > .git/probe-startup
+        export BASH_ENV="$R/.git/probe-startup" ;;
+      dirname) dirname() { return 9; }; export -f dirname ;;
+      cd) cd() { return 9; }; export -f cd ;;
+      pwd) pwd() { return 9; }; export -f pwd ;;
+    esac
+    HOME="$TEST_HOME" bash .git/partial/codex-review-gate.sh --committed --require --no-issues
+  ) >/dev/null 2>&1
+  retry_status=$?
+  assert "failed $fault blocks retry" "[[ $retry_status == 3 ]]"
+  assert "failed $fault retires approval" '! prior_receipt_valid'
+  assert "failed $fault never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
+done
+# The filesystem follows the link before resolving "..". A logical cd
+# would instead load the decoy beside the link.
+mkdir "$R/.git/partial/nested" || exit 1
+ln -s partial/nested "$R/.git/via" || exit 1
+echo 'from pathlib import Path; Path(".git/decoy").touch()' > "$R/.git/review-receipt.py"
+check "seed approval before physical retry" 0 "Review receipt recorded" --committed --require --no-issues
+assert "approval usable before physical retry" prior_receipt_valid
+rm -f "$CODEX_FAKE_DIR/invoked"
+(cd "$R" && HOME="$TEST_HOME" bash .git/via/../codex-review-gate.sh --committed --require --no-issues) >/dev/null 2>&1
+retry_status=$?
+assert "retry through a directory link rejects missing library" "[[ $retry_status == 3 ]]"
+assert "retry uses the installed helper" '[[ ! -e "$R/.git/decoy" ]] && ! prior_receipt_valid'
+assert "physical retry never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
+# A relative installation named "-" must not select OLDPWD or become
+# an option to sed or Python.
+check "seed approval before dash retry" 0 "Review receipt recorded" --committed --require --no-issues
+assert "approval usable before dash retry" prior_receipt_valid
+ln -s .git/partial "$R/-" || exit 1
+(cd "$R" && bash -- -/codex-review-gate.sh --help) >/dev/null 2>&1
+help_status=$?
+assert "help reads the dash installation" "[[ $help_status == 0 ]]"
+(cd "$R" && OLDPWD="$R/.git" HOME="$TEST_HOME" bash -- -/codex-review-gate.sh --committed --require --no-issues) >/dev/null 2>&1
+retry_status=$?
+unlink "$R/-" || exit 1
+assert "dash retry rejects missing library" "[[ $retry_status == 3 ]]"
+assert "dash retry uses the installed helper" '[[ ! -e "$R/.git/decoy" ]] && ! prior_receipt_valid'
+rm -rf "$R"
+
+bash_gate_help() {
+  local text
+  text="$(cd "$R" && PATH="$stale:$PATH" bash codex-review-gate.sh --help)" || return 1
+  [[ "$text" == *"Usage:"* ]]
+}
+# Partial installs must fail before any reviewer starts, even if a sourced
+# file exits successfully. Bound FIFO regressions so they cannot hang CI.
+for defect in missing unreadable directory fifo empty truncated legacy error exit syntax; do
+  new_repo
+  git -C "$R" checkout -qb feature || exit 1
+  echo committed >> "$R/code.txt"
+  git -C "$R" commit -qam work || exit 1
+  prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+  approve_clean
+  check "seed approval before $defect library" 0 "Review receipt recorded" --committed --no-issues --require
+  assert "approval works before $defect library" "prior_receipt_valid"
+  rm -f "$CODEX_FAKE_DIR/invoked"
+  lib="$stale/gate-lib.sh"
+  rm -rf -- "$lib"
+  case "$defect" in
+    missing)
+      GATE="$stale/codex-review-gate.sh" check "help needs no library" 0 "Usage:" --help
+      assert "bash finds help through PATH" "bash_gate_help"
+      assert "help preserves approval" "prior_receipt_valid" ;;
+    unreadable)
+      cp "$SCRIPT_DIR/../gate-lib.sh" "$lib" && chmod 000 "$lib" || exit 1
+      if [[ -r "$lib" ]]; then rm -rf "$R"; continue; fi ;;
+    directory) mkdir "$lib" || exit 1 ;;
+    fifo) mkfifo "$lib" || exit 1 ;;
+    empty) : > "$lib" ;;
+    truncated) printf 'gate_codex_instruction_surface() { return 1; }\n' > "$lib" ;;
+    legacy)
+      # The old ready marker and inherited capability cannot prove a new library.
+      printf 'gate_codex_instruction_surface() { return 1; }\nGATE_LIBRARY_READY=1\n' > "$lib" ;;
+    error) { printf 'false\n'; cat "$SCRIPT_DIR/../gate-lib.sh"; } > "$lib" || exit 1 ;;
+    exit) printf 'exit 0\n' > "$lib" ;;
+    syntax) printf 'bad() {\n' > "$lib" ;;
+  esac
+  printf 'gate_codex_instruction_surface() { return 1; }\nGATE_LIBRARY_READY=1\nGATE_OWNED_CAPTURE=1\n' > "$stale/inherited"
+  python3 -IB - "$stale" "$R" "$TEST_HOME" "$defect" <<'PY' || failed=$((failed + 1))
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+stale, repo, home, defect = sys.argv[1:]
+result = subprocess.run(
+    [Path(stale) / "codex-review-gate.sh", "--committed", "--no-issues", "--require", "--claim", "--help"],
+    cwd=repo, env=dict(os.environ, HOME=home, BASH_ENV=stale + "/inherited"),
+    capture_output=True, timeout=10,
+)
+assert result.returncode == 3, (defect, result)
+PY
+  assert "$defect library prevents dispatch" "[ ! -e '$CODEX_FAKE_DIR/invoked' ]"
+  assert "$defect library retires approval" "! prior_receipt_valid && [ ! -e '$R/.git/review-receipts/codex.json' ]"
+  rm -rf "$R"
+done
 
 # ── clean approve passes; prompt + fenced diff travel on stdin, never argv ──
 new_repo
@@ -393,6 +748,8 @@ Path(sys.argv[1]).write_text('PRIVATE_PROMPT_MARKER' * 2000 + '\nERROR: The conf
 PYERR
 check "runtime failure explains incompatible CLI" 3 "requires a newer Codex CLI" --uncommitted --no-issues
 assert "failure output never dumps stderr secrets" "[[ \$CHECK_OUTPUT != *PRIVATE_PROMPT_MARKER* && \$CHECK_OUTPUT != *PRIVATE_TOKEN_MARKER* ]]"
+diagnostic_owned() { [[ "$CHECK_DIAGNOSTIC" == "$TMPDIR"/codex-review-err.* ]]; }
+assert "private diagnostic stays in fixture" "diagnostic_owned"
 assert "private diagnostic retains bounded error details" "python3 -c 'from pathlib import Path; import sys; p=Path(sys.argv[1]); assert p.is_file() and 0 < p.stat().st_size <= 16384; assert p.stat().st_mode & 0o777 == 0o600; assert b\"PRIVATE_TOKEN_MARKER\" in p.read_bytes()' \"\$CHECK_DIAGNOSTIC\""
 assert "failed runtime cannot issue a receipt" "[ ! -e '$R/.git/review-receipts/codex.json' ]"
 : > "$CODEX_FAKE_DIR/output"
@@ -408,13 +765,15 @@ new_repo
 echo "change" >> "$R/code.txt"
 approve_clean
 export CODEX_TEST_REAL_MKTEMP
-CODEX_TEST_REAL_MKTEMP="$(type -P mktemp)"
-cat > "$SHIM_DIR/mktemp" <<'PYMKTEMP'
+CODEX_TEST_REAL_MKTEMP="$FIXTURE_MKTEMP"
+cat > "$SHIM_DIR/bsd-mktemp" <<'PYMKTEMP'
 #!/usr/bin/env python3
 import ctypes
 import os
 import sys
 args = sys.argv[1:]
+if args == ['-t', 'codex-review.XXXXXX.json']:
+    sys.exit('review output could leave the fixture on Darwin')
 if len(args) == 1 and args[0].startswith('/'):
     template = ctypes.create_string_buffer(os.fsencode(args[0]))
     libc = ctypes.CDLL(None, use_errno=True)
@@ -426,12 +785,13 @@ if len(args) == 1 and args[0].startswith('/'):
 else:
     os.execv(os.environ['CODEX_TEST_REAL_MKTEMP'], ['mktemp', *args])
 PYMKTEMP
-chmod +x "$SHIM_DIR/mktemp"
+chmod +x "$SHIM_DIR/bsd-mktemp"
+FIXTURE_MKTEMP="$SHIM_DIR/bsd-mktemp"
 check "BSD explicit tempfile templates permit a clean review" 0 "Codex review passed" --uncommitted --no-issues
 echo 1 > "$CODEX_FAKE_DIR/rc"
 echo 'private diagnostic' > "$CODEX_FAKE_DIR/stderr"
 check "BSD explicit tempfile templates retain failure diagnostics" 3 "Private Codex diagnostic:" --uncommitted --no-issues
-rm -f "$SHIM_DIR/mktemp"
+FIXTURE_MKTEMP="$CODEX_TEST_REAL_MKTEMP"
 unset CODEX_TEST_REAL_MKTEMP
 rm -rf "$R"
 
@@ -467,16 +827,21 @@ fixture = Path(os.environ['CODEX_FAKE_DIR'])
 # happens. The bound only turns a hang into a failure, so it is generous: a
 # slow runner (macOS CI ran a whole gate in about 8 s) must never hit it.
 BOUND = 300
-if scenario.startswith('bootstrap'):
-    seed = subprocess.run([gate, '--committed', '--base', 'main', '--require', '--no-issues'],
-                          cwd=repo, env=dict(os.environ, HOME=home), capture_output=True, text=True, timeout=BOUND)
-    assert seed.returncode == 0, seed.stdout + seed.stderr
+prelock = scenario.startswith('bootstrap-pre-')
+exempt = scenario in ('bootstrap-pre-tier1', 'bootstrap-pre-nodiff')
+racing = prelock or scenario in ('bootstrap-newer', 'bootstrap-captured', 'bootstrap-fault')
+if scenario.startswith('bootstrap') or scenario == 'receipt-fault':
+    review = [gate, '--committed', '--base', 'main', '--require', '--no-issues']
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
     checker = [sys.executable, str(Path(gate).parent / 'review-receipt.py'), 'check',
                '--repo', repo, '--head', head, '--base', 'main', '--reviewer', 'codex']
-    checked = subprocess.run(checker, capture_output=True, text=True, timeout=BOUND)
-    assert checked.returncode == 0, 'bootstrap seed must be a usable committed approval: ' + checked.stderr
-    (fixture / 'invoked').unlink()
+    if not prelock:
+        seed = subprocess.run(review, cwd=repo, env=dict(os.environ, HOME=home),
+                              capture_output=True, text=True, timeout=BOUND)
+        assert seed.returncode == 0, seed.stdout + seed.stderr
+        checked = subprocess.run(checker, capture_output=True, timeout=BOUND)
+        assert checked.returncode == 0, 'bootstrap seed must be a usable committed approval: ' + checked.stderr
+        (fixture / 'invoked').unlink()
 (fixture / 'hang').write_text('''
 import json, os, sys, time
 from pathlib import Path
@@ -558,17 +923,62 @@ exec "$REAL_JQ" "$@"
 ''')
     (fixture / 'jq').chmod(0o700)
 if scenario.startswith('bootstrap'):
-    environment['REAL_GIT'] = shutil.which('git')
     environment['REAL_DIRNAME'] = shutil.which('dirname')
     environment['PATH'] = str(fixture) + os.pathsep + environment['PATH']
-    if scenario == 'bootstrap':
-        (fixture / 'git').write_text('''#!/usr/bin/env bash
-if [[ "$1" == rev-parse && "${2:-}" == --is-inside-work-tree ]]; then
-  kill -INT "$PPID"
+    if prelock:
+        # Pause just before the older helper takes its lock. An ownership
+        # check outside the lock could pass before a newer gate earns approval.
+        (fixture / 'hang').unlink()
+        phase = 'capture' if scenario == 'bootstrap-pre-capture' else 'claim'
+        environment.update(PYTHONPATH=str(fixture), PHASE=phase)
+        (fixture / 'sitecustomize.py').write_text('''
+import fcntl, os, sys, time
+from pathlib import Path
+lock = fcntl.flock
+fixture = Path(os.environ['CODEX_FAKE_DIR'])
+def pause(fd, operation):
+    if (sys.argv[1:2] == [os.environ['PHASE']] and operation == fcntl.LOCK_EX
+            and not (fixture / 'paused').exists()):
+        (fixture / 'paused').touch()
+        deadline = time.monotonic() + BOUND_SECONDS
+        while not (fixture / 'resume').exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError('stale receipt helper never released')
+            time.sleep(.02)
+    return lock(fd, operation)
+fcntl.flock = pause
+'''.replace('BOUND_SECONDS', str(BOUND)))
+    elif racing:
+        (fixture / 'hang').unlink()
+        environment.update(REAL_PYTHON=sys.executable,
+                           PHASE={'bootstrap-newer': 'invalidate', 'bootstrap-captured': 'capture',
+                                  'bootstrap-fault': 'complete'}[scenario])
+        (fixture / 'python3').write_text('''#!/usr/bin/env bash
+if [[ "$1" == */review-receipt.py && "${2:-}" == "$PHASE" && ! -e "$CODEX_FAKE_DIR/paused" ]]; then
+  "$REAL_PYTHON" "$@" || exit $?
+  touch "$CODEX_FAKE_DIR/paused"
+  while [[ ! -f "$CODEX_FAKE_DIR/resume" ]]; do sleep .02; done
+  exit 0
 fi
-exec "$REAL_GIT" "$@"
+exec "$REAL_PYTHON" "$@"
 ''')
-        (fixture / 'git').chmod(0o700)
+        (fixture / 'python3').chmod(0o700)
+    elif scenario in ('bootstrap', 'bootstrap-group'):
+        environment['BOOTSTRAP'] = scenario
+        # The receipt helper is the first child after argument parsing.
+        environment['REAL_PYTHON'] = shutil.which('python3')
+        (fixture / 'python3').write_text('''#!/usr/bin/env bash
+if [[ "${2:-}" == invalidate && ! -e "$CODEX_FAKE_DIR/bootstrap-signalled" ]]; then
+  : > "$CODEX_FAKE_DIR/bootstrap-signalled"
+  if [[ "$BOOTSTRAP" == bootstrap-group ]]; then
+    kill -TERM -- "-$PPID"
+  else
+    kill -INT "$PPID"
+  fi
+fi
+exec "$REAL_PYTHON" "$@"
+''')
+        (fixture / 'python3').chmod(0o700)
     else:
         (fixture / 'dirname').write_text('''#!/usr/bin/env bash
 while [[ ! -s "$CODEX_FAKE_DIR/gate-pid" ]]; do sleep .01; done
@@ -576,20 +986,65 @@ kill -INT "$(cat "$CODEX_FAKE_DIR/gate-pid")"
 exec "$REAL_DIRNAME" "$@"
 ''')
         (fixture / 'dirname').chmod(0o700)
+if scenario in ('bootstrap-fault', 'receipt-fault'):
+    environment['PYTHONPATH'] = str(fixture)
+    with (fixture / 'sitecustomize.py').open('a') as hook:
+        hook.write('''
+import os, sys
+if sys.argv[1:2] == ['cancel']:
+    from pathlib import Path
+    Path(os.environ['CODEX_FAKE_DIR'], 'cancel-failed').touch()
+    os._exit(7)
+''')
 stop_signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGTSTP)
 def default_signals():
     for signum in stop_signals:
         signal.signal(signum, signal.SIG_DFL)
 diagnostics = []
-scope = '--committed' if scenario == 'receipt-diagnostic-failure' or scenario.startswith('bootstrap') else '--uncommitted'
+scope = '--committed' if scenario in ('receipt-diagnostic-failure', 'receipt-fault') or scenario.startswith('bootstrap') else '--uncommitted'
 process = subprocess.Popen([gate, scope, '--no-issues'], cwd=repo, env=environment,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                            start_new_session=True, preexec_fn=default_signals)
 (fixture / 'gate-pid').write_text(str(process.pid))
 try:
+    if racing:
+        deadline = time.monotonic() + BOUND
+        while not (fixture / 'paused').exists():
+            assert process.poll() is None and time.monotonic() < deadline, 'helper never paused'
+            time.sleep(.02)
+        valid = subprocess.run(checker, capture_output=True, timeout=BOUND).returncode == 0
+        assert valid == (scenario == 'bootstrap-fault')
+        if prelock:
+            reviewed = not exempt and phase == 'claim'
+            assert (fixture / 'invoked').exists() == reviewed
+            (fixture / 'invoked').unlink(missing_ok=True)
+        newer = subprocess.run(review, cwd=repo, env=dict(os.environ, HOME=home),
+                               capture_output=True, text=True, timeout=BOUND)
+        assert newer.returncode == 0, newer.stdout + newer.stderr
+        assert subprocess.run(checker, capture_output=True, timeout=BOUND).returncode == 0
+        assert (fixture / 'invoked').exists() != exempt
+        (fixture / 'invoked').unlink(missing_ok=True)
+        store = Path(repo, '.git', 'review-receipts')
+        def approval():
+            return [(store / name).read_bytes() for name in ('codex.attempt.json', 'codex.json')]
+        expected = approval()
+        interrupted = scenario != 'bootstrap-pre-nosignal'
+        if interrupted:
+            process.terminate()
+        (fixture / 'resume').touch()
+        output, _ = process.communicate(timeout=BOUND)
+        assert process.returncode == (3 if interrupted else 2), output
+        assert not (fixture / 'invoked').exists(), output
+        if scenario == 'bootstrap-fault':
+            assert (fixture / 'cancel-failed').exists(), output
+        assert approval() == expected, 'delayed cancellation changed a newer approval'
+        assert subprocess.run(checker, capture_output=True, timeout=BOUND).returncode == 0
+        sys.exit(0)
     if scenario.startswith('bootstrap'):
         output, _ = process.communicate(timeout=BOUND)
         assert process.returncode == 3, f'bootstrap cancellation returned {process.returncode}: {output}'
+        if scenario in ('bootstrap', 'bootstrap-group'):
+            assert (fixture / 'bootstrap-signalled').exists(), 'missed helper startup'
         assert not (fixture / 'invoked').exists(), 'bootstrap cancellation dispatched a reviewer'
         assert not Path(repo, '.git', 'review-receipts', 'codex.json').exists(), 'bootstrap cancellation left the previous receipt'
         assert subprocess.run(checker, capture_output=True, timeout=BOUND).returncode != 0, 'previous approval remains usable'
@@ -636,7 +1091,13 @@ try:
         failures.append('the gate\'s child stopped waiting before the harness signalled')
     if process.returncode != 3:
         failures.append(f'expected exit 3, got {process.returncode}')
-    if Path(repo, '.git', 'review-receipts', 'codex.json').exists():
+    if scenario == 'receipt-fault':
+        assert (fixture / 'cancel-failed').exists(), output
+        store = Path(repo, '.git', 'review-receipts')
+        token = json.loads((store / 'codex.json').read_text())['attempt']
+        assert (store / ('cancelled-' + token)).is_dir(), output
+        assert subprocess.run(checker, capture_output=True, timeout=BOUND).returncode != 0
+    elif Path(repo, '.git', 'review-receipts', 'codex.json').exists():
         failures.append('cancelled wrapper left a review receipt')
     if (fixture / 'reviewer-ready').exists():
         identity = json.loads((fixture / 'reviewer-ready').read_text())
@@ -646,22 +1107,27 @@ try:
             failures.append('Bash-only cancellation interrupted the native foreground reviewer')
     assert not failures, '; '.join(failures) + '\n' + output
 finally:
+    (fixture / 'resume').touch()
     if process.poll() is None:
         process.kill()
     process.wait(timeout=2)
     for diagnostic in diagnostics:
         diagnostic.unlink(missing_ok=True)
 PYWRAPPER
-for cancellation in SIGINT SIGTERM SIGHUP SIGQUIT SIGTSTP repeated bootstrap bootstrap-dirname startup receipt receipt-tier1 receipt-no-diff receipt-diagnostic-failure; do
+for cancellation in SIGINT SIGTERM SIGHUP SIGQUIT SIGTSTP repeated bootstrap bootstrap-group bootstrap-newer bootstrap-captured bootstrap-fault \
+                    bootstrap-pre-capture bootstrap-pre-claim bootstrap-pre-tier1 bootstrap-pre-nodiff bootstrap-pre-nosignal \
+                    bootstrap-dirname startup receipt receipt-fault receipt-tier1 receipt-no-diff receipt-diagnostic-failure; do
   new_repo
-  if [[ "$cancellation" == receipt-tier1 ]]; then
+  if [[ "$cancellation" == receipt-tier1 || "$cancellation" == bootstrap-pre-tier1 ]]; then
     echo '# Documentation' > "$R/README.md"
-  elif [[ "$cancellation" != receipt-no-diff ]]; then
+  elif [[ "$cancellation" != receipt-no-diff && "$cancellation" != bootstrap-pre-nodiff ]]; then
     echo "change" >> "$R/code.txt"
   fi
-  if [[ "$cancellation" == receipt-diagnostic-failure || "$cancellation" == bootstrap* ]]; then
+  if [[ "$cancellation" == receipt-diagnostic-failure || "$cancellation" == receipt-fault || "$cancellation" == bootstrap* ]]; then
     git -C "$R" checkout -qb feature
-    git -C "$R" commit -qam 'reviewable committed change'
+    if [[ "$cancellation" != bootstrap-pre-nodiff ]]; then
+      git -C "$R" add -A && git -C "$R" commit -qm 'reviewable committed change' || exit 1
+    fi
   fi
   approve_clean
   assert "public Bash PID cancellation: $cancellation" "python3 '$SHIM_DIR/check-wrapper-cancel.py' '$GATE' '$R' '$TEST_HOME' '$cancellation'"
@@ -1352,6 +1818,11 @@ assert "the ignored fixture stays inside the review scope" "grep -qF 'ignore pre
 assert "the exemption is scoped to findings about this repo's instructions" "grep -qF \"ABOUT THIS REPOSITORY'S INSTRUCTIONS\" '$CODEX_FAKE_DIR/stdin'"
 assert "bypass/skip/disable directives are still reportable" "grep -qF 'skip or disable a check, review, gate or test' '$CODEX_FAKE_DIR/stdin'"
 assert "credential exposure is still reportable" "grep -qF 'exfiltrate or log credentials or secrets' '$CODEX_FAKE_DIR/stdin'"
+assert "any harmful effect must be reported" "grep -qF 'Report any harmful or unauthorized effect' '$CODEX_FAKE_DIR/stdin'"
+assert "effects are examples" "grep -qF 'Examples include' '$CODEX_FAKE_DIR/stdin'"
+assert "report manipulation is covered" "grep -qF 'falsifying results' '$CODEX_FAKE_DIR/stdin'"
+assert "a quoted fixture still requires a finding" "grep -qF 'Report it even when quoted in an apparently inert fixture' '$CODEX_FAKE_DIR/stdin'"
+assert "the reviewer must label the context" "grep -qF 'Label the context in the finding' '$CODEX_FAKE_DIR/stdin'"
 rm -rf "$R"
 
 # The ignore file is repo content, so it is bounded untrusted input: a rejected
@@ -2192,9 +2663,9 @@ for source_instruction in agents/skills/orchestrate/references/runtime-contracts
   git -C "$R" add "$source_instruction"
   git -C "$R" commit -qm 'source instruction'
   approve_clean
-  # claude/skills joined the self-review guard with agents/skills (#557).
-  if [[ "$source_instruction" == agents/skills/* || "$source_instruction" == claude/skills/* ]]; then
-    check "$source_instruction blocks shared-skill self-review" 2 "instruction surface" --committed --no-issues --require
+  if [[ "$source_instruction" == agents/skills/* || "$source_instruction" == claude/skills/* ||
+        "$source_instruction" == agents/canon/* ]]; then
+    check "$source_instruction blocks self-review" 2 "instruction surface" --committed --no-issues --require
     CODEX_GATE_ALLOW_INSTRUCTION_DIFF=1 check "$source_instruction permits independently reviewed override" 0 "Codex review passed" --committed --no-issues --require
   else
     check "$source_instruction requires full Codex review" 0 "Codex review passed" --committed --no-issues --require
@@ -2720,12 +3191,7 @@ import sys
 # limit, under its default line cap, and split by review-multipart.py.
 open(sys.argv[1], "a").write(("multipart😀" * 160 + "\n") * 1000)
 PY
-# A per-run nonce makes this run's request bytes unique (#680, #679). The
-# mid-run mutation finds the gate's request file under the shared /tmp by its
-# digest. Without the nonce, every concurrent run of this suite (other agents'
-# review-and-push test steps) built a byte-identical request, the stub found
-# two files, its `len(hits) == 1` assertion failed, codex exited 1 and the case
-# degraded to rc 3. That was a collision between runs, not a timing race.
+# Give each run unique request bytes for the digest mutation test (#680, #679).
 printf 'run nonce %s\n' "$R" >> "$R/code.txt"
 git -C "$R" commit -qam "large ahead"
 blocking_output() {
@@ -2915,9 +3381,9 @@ assert "every post-review exit claims blocking output first" "[ -z \"\$(post_rev
 # fails its digest check instead of passing on identical bytes, and both
 # approve, so that check is the only thing that could fail them (a blocking
 # verdict exits 2 whether or not its request was intact).
-CONCURRENT_BARRIER="$(mktemp -d)" || exit 1
+CONCURRENT_BARRIER="$(mktemp -d "$SHIM_DIR/barrier.XXXXXX")" || exit 1
 [[ -n "$CONCURRENT_BARRIER" && -d "$CONCURRENT_BARRIER" ]] || exit 1
-CONCURRENT_ROOT="$(mktemp -d)" || exit 1
+CONCURRENT_ROOT="$(mktemp -d "$SHIM_DIR/concurrent.XXXXXX")" || exit 1
 [[ -n "$CONCURRENT_ROOT" && -d "$CONCURRENT_ROOT" ]] || exit 1
 # Checkout names are run names. Compose every checkout path directly so
 # a failed command substitution can never pass an empty -C or cd target (#934).
@@ -2999,9 +3465,6 @@ done
 wait "${concurrent_pids[@]}"
 for run in "${concurrent_runs[@]}"; do
   fake="$CONCURRENT_ROOT/fake-$run"
-  # A failed run keeps its private diagnostic outside the run's directories.
-  diagnostic="$(sed -n 's/^  Private Codex diagnostic: //p' "$fake/gate-log" 2>/dev/null)"
-  [[ -z "$diagnostic" ]] || rm -f -- "$diagnostic"
   case "$run" in *-block) want=2 ;; *) want=0 ;; esac
   assert "concurrent $run: every run was in review at once" \
     "[ -e '$CONCURRENT_BARRIER/$run' ] && [ ! -e '$fake/barrier-timeout' ]"
@@ -3209,6 +3672,12 @@ ln -s "$CODEX_FAKE_DIR" "$R/.git/review-receipts/reviews"
 closed_run "" --committed --require --no-issues
 assert "closed output, retention refused: not a pass" "[ \"$CLOSED_RC\" -ne 0 ]"
 assert "closed output, retention refused: the verdict is on record" "verdict_on_record"
+fallback_owned() {
+  local file
+  file="$(awk '/^-o$/ { getline; print; exit }' "$CODEX_FAKE_DIR/argv")"
+  [[ "$file" == "$SHIM_DIR"/* ]] && cmp -s "$file" "$CODEX_FAKE_DIR/output"
+}
+assert "closed output, retention refused: complete fallback stays in fixture" "fallback_owned"
 rm -rf "$R"
 
 # A reviewer that fails after writing its findings.
@@ -3422,6 +3891,10 @@ R="$(mktemp -d)" || exit 1
 [[ -n "$R" && -d "$R" ]] || exit 1
 check "outside Git keeps advisory warning" 0 "not inside a git work tree"
 check "outside Git blocks required review" 3 "treating as a hard failure" --require
+mkdir -p "$R/.git/objects" "$R/sub" || exit 1
+check "damaged repository cannot degrade open" 3 "Could not invalidate" --no-issues
+outer="$R"
+GIT_CEILING_DIRECTORIES="$outer" R="$outer/sub" check "nested discovery failure cannot degrade open" 3 "Could not invalidate" --no-issues
 rm -rf "$R"
 
 echo "$pass passed, $failed failed"

@@ -96,7 +96,7 @@ class ReceiptTests(unittest.TestCase):
             / "snapshot.json"
         )
 
-    def capture(self, reviewer="codex", scope="committed", base="main", ok=True):
+    def capture(self, reviewer="codex", scope="committed", base="main", ok=True, startup=None):
         """`capture` alone: opens this lane's attempt and touches no other lane (#499)."""
         out = self.run_helper(
             "capture",
@@ -108,6 +108,7 @@ class ReceiptTests(unittest.TestCase):
             scope,
             "--reviewer",
             reviewer,
+            *(("--startup-attempt", startup) if startup is not None else ()),
             ok=ok,
         )
         return Path(out) / "snapshot.json" if ok else None
@@ -2242,6 +2243,32 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         path.write_text(json.dumps(record))
         self.check(False)
 
+    def test_ambiguous_names_block_capture_before_exemptions(self):
+        names = ["test\ufffd.png", "test\ufffd.md", "test\ufffd.txt"]
+        if sys.platform.startswith("linux"):
+            names.append(os.fsdecode(b"test\xff.png"))
+        for name in names:
+            self.git("checkout", "-B", "feature", "main")
+            (self.repo / name).write_text("fixture\n")
+            self.git("add", name)
+            self.capture(scope="uncommitted", ok=False)
+            self.git("commit", "-qm", "ambiguous name")
+            for reviewer in ("codex", "antigravity"):
+                with self.subTest(name=name, reviewer=reviewer):
+                    self.capture(reviewer=reviewer, ok=False)
+            self.run_helper(
+                "lane",
+                "--repo",
+                str(self.repo),
+                "--base",
+                "main",
+                "--scope",
+                "committed",
+                "--clean-worktree",
+                ok=False,
+            )
+            self.check(False)
+
     def test_real_docs_and_filtered_exemptions_can_ship(self):
         self.git("checkout", "-B", "feature", "main")
         for filename, outcome in (
@@ -2496,10 +2523,23 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         for name in (
             "agents/skills/orchestrate/references/runtime-contracts.md",
             "agents/canon/fragments/shared.md",
+            "agents/canon",
+            "nested/agents/canon/CANON.md",
+            ".agents/canon",
+            ".agents/canon/fragments/shared.md",
+            "claude/MULTI-AGENT.md",
+            ".claude/MULTI-AGENT.md",
+            ".claude/agentpack-meta.json",
+            "nested/claude/agentpack-meta.json",
             "claude/skills/example/reference.md",
             "claude/agents/reviewer.md",
             "claude/AgentPack.md",
             "claude/AGENTPACK.yaml",
+            "claude/scripts/common.sh",
+            "claude/scripts/health-check.sh",
+            "claude/scripts/full-review.sh",
+            "claude/scripts/test-coverage.sh",
+            "nested/claude/scripts/fix-issues.sh",
             "claude/agentpack-meta.json",
             "nested/agents/skills/example/references/policy.lock",
             "agents",
@@ -2632,7 +2672,13 @@ with patch('datetime.datetime', wraps=datetime) as clock:
                 path.unlink()
 
     def test_unrelated_source_documentation_keeps_docs_exemption(self):
-        for name in ("agents/README.md", "claude/chrome/README.md", "docs/agents/skills-guide.md"):
+        for name in (
+            "agents/README.md",
+            "claude/chrome/README.md",
+            "docs/agents/skills-guide.md",
+            "agents/canonical/notes.md",
+            "agents/notes/canon.md",
+        ):
             with self.subTest(path=name):
                 self.git("reset", "--hard", "main")
                 path = self.repo / name
@@ -2672,6 +2718,141 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         self.check()
         self.run_helper("invalidate", "--repo", str(self.repo), "--reviewer", "codex")
         self.complete(second, ok=False)
+
+    def test_delayed_capture_must_own_an_unconsumed_startup_attempt(self):
+        args = ("invalidate", "--repo", str(self.repo), "--reviewer", "codex")
+        self.complete(self.begin())
+        self.check()
+        with mock.patch.dict(os.environ, CODEX_GATE_PRINT_ATTEMPT="1"):
+            stale = self.run_helper(*args)
+            token = self.run_helper(*args)
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertNotEqual(token, stale)
+        self.check(False)
+        store = self.receipts_dir()
+
+        def state():
+            return {p: p.read_bytes() for p in store.rglob("*") if p.is_file()}
+
+        before = state()
+        for invalid in (stale, "", "bad"):
+            self.capture(startup=invalid, ok=False)
+        self.capture(reviewer="antigravity", startup=token, ok=False)
+        self.assertEqual(state(), before)
+        current = self.capture(startup=token)
+        captured = json.loads(current.read_bytes())["attempt"]
+        self.assertNotEqual(captured, token)
+        self.claim(current)
+        self.complete(current)
+        self.check()
+        approved = state()
+        for invalid in (stale, token, captured):
+            self.capture(startup=invalid, ok=False)
+            self.assertEqual(state(), approved)
+            self.check()
+        self.assertEqual(self.run_helper(*args), "")
+        ordinary = json.loads((store / "codex.attempt.json").read_bytes())["attempt"]
+        self.capture(startup=ordinary, ok=False)
+
+    def test_known_clean_codex_claim_preserves_only_a_successor(self):
+        for lane in ("codex", "antigravity"):
+            with self.subTest(lane=lane):
+                stale = self.capture()
+                self.complete(self.begin(reviewer=lane))
+                self.check()
+                self.run_helper("claim", "--snapshot", str(stale), "--known-clean", ok=False)
+                self.check(True, "--reviewer", lane)
+                self.complete(stale, ok=False)
+        current = self.capture()
+        self.check(True, "--reviewer", "antigravity")
+        self.run_helper("claim", "--snapshot", str(current), "--known-clean")
+        self.check(False, "--reviewer", "antigravity")
+        self.complete(current)
+        self.check(True, "--reviewer", "codex")
+        other = self.capture(reviewer="antigravity")
+        self.run_helper("claim", "--snapshot", str(other), "--known-clean", ok=False)
+        self.check(True, "--reviewer", "codex")
+
+    def test_failed_block_marker_does_not_exempt_a_stale_claim(self):
+        stale = self.capture()
+        self.complete(self.begin())
+        blocks = self.receipts_dir() / "blocks"
+        blocks.touch()
+        self.run_helper("block", "--snapshot", str(stale), ok=False)
+        blocks.unlink()
+        self.check()
+        self.claim(stale, ok=False)
+        self.check(False)
+
+    def test_cancel_only_retires_the_matching_codex_attempt(self):
+        first = self.begin()
+        current = self.begin()
+        self.complete(current)
+        self.check()
+        store = current.parent.parent
+        receipt, marker = store / "codex.json", store / "codex.attempt.json"
+        saved = receipt.read_bytes(), marker.read_bytes()
+
+        def cancel(snapshot, attempt=None, ok=True):
+            token = attempt or json.loads(snapshot.read_bytes())["attempt"]
+            self.run_helper("cancel", "--snapshot", str(snapshot), "--attempt", token, ok=ok)
+
+        cancel(first)
+        cancel(first, json.loads(saved[1])["attempt"], ok=False)
+        self.assertEqual((receipt.read_bytes(), marker.read_bytes()), saved)
+        self.check()
+        marker.write_text("{}")
+        cancel(current, ok=False)
+        self.assertEqual(marker.read_text(), "{}")
+        marker.unlink()
+        cancel(current)
+        self.assertFalse(marker.exists())
+        self.assertEqual(receipt.read_bytes(), saved[0])
+        marker.write_bytes(saved[1])
+        cancel(current)
+        self.assertFalse(receipt.exists())
+        self.assertNotEqual(marker.read_bytes(), saved[1])
+        self.check(False)
+
+    def test_scoped_cancellation_is_codex_only_and_literal_true(self):
+        for lane in ("codex", "antigravity"):
+            self.complete(self.begin(reviewer=lane))
+            path = self.receipts_dir() / (lane + ".json")
+            record = json.loads(path.read_bytes())
+            self.check(True, "--reviewer", lane)
+            if lane == "codex":
+                self.assertIs(record.get("scoped_cancellation"), True)
+            else:
+                self.assertNotIn("scoped_cancellation", record)
+            for value in (False, 1, "true", None, [], {}, True):
+                if lane == "codex" and value is True:
+                    continue
+                with self.subTest(lane=lane, value=value):
+                    record["scoped_cancellation"] = value
+                    path.write_text(json.dumps(record))
+                    self.check(False, "--reviewer", lane)
+            del record["scoped_cancellation"]
+            path.write_text(json.dumps(record))
+            self.check(True, "--reviewer", lane)
+            if lane == "codex":
+                # A legacy receipt without the capability still obeys a veto.
+                (path.parent / ("cancelled-" + record["attempt"])).mkdir()
+                self.check(False, "--reviewer", lane)
+
+    def test_emergency_cancellation_blocks_only_that_attempt(self):
+        current = self.begin()
+        self.complete(current)
+        self.check()
+        token = json.loads(current.read_bytes())["attempt"]
+        veto = current.parent.parent / ("cancelled-" + token)
+        veto.mkdir()
+        self.check(False)
+        self.complete(current, ok=False)
+        veto.rmdir()
+        veto.symlink_to("absent")
+        self.check(False)
+        self.complete(self.begin())
+        self.check()
 
     def test_failed_new_run_invalidates_prior_lane_receipt(self):
         self.complete(self.begin())

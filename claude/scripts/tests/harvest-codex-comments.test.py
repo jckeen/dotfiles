@@ -10,13 +10,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 SCRIPT = SCRIPTS / "harvest-codex-comments.sh"
-GATE = SCRIPTS / "codex-review-gate.sh"
 BOT = "chatgpt-codex-connector[bot]"
 LABEL_ERROR = {"resource": "Issue", "field": "labels", "code": "invalid"}
 TITLE_ERROR = {"resource": "Issue", "field": "title", "code": "missing_field"}
@@ -75,12 +75,17 @@ base = "repos/example/repo/"
 if endpoint.endswith("/comments") and "/pulls/" in endpoint:
     if config.get("comments_fail"):
         sys.exit(1)
+    if "comments_raw" in config:
+        sys.stdout.write(config["comments_raw"])
+        sys.exit(config.get("comments_exit", 0))
     default = [{"id": 123, "path": "file.sh", "line": 1, "position": 1,
                 "user": {"login": "chatgpt-codex-connector[bot]"}, "body": "Review finding"}]
     print(json.dumps(config.get("comments", default)))
 elif endpoint == base + "pulls/1":
     print(config.get("title", "Fix the thing"))
 elif "issues?" in endpoint:
+    if config.get("prefetch_fail"):
+        sys.exit(1)
     lines = [config["existing"]] if config.get("existing") else []
     # The REST list is newest-first (sort=created, direction=desc by default).
     for x in reversed(state["issues"]):
@@ -169,7 +174,7 @@ class Harness:
         self.state = self.root / "state.json"
         self.posts = self.root / "posts.jsonl"
 
-    def run(self, *extra, **config):
+    def run(self, *extra, script=SCRIPT, cdpath="", startup=None, timeout=30, **config):
         """Run the script once; return (write calls made by THIS run, result)."""
         budget = config.pop("budget", 60000)
         self.fixture.write_text(json.dumps(config))
@@ -178,17 +183,22 @@ class Harness:
         env = {
             **os.environ,
             "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+            "CDPATH": cdpath,
+            "REAL_JQ": shutil.which("jq"),
             "HARVEST_FIXTURE": str(self.fixture),
             "HARVEST_STATE": str(self.state),
             "HARVEST_POSTS": str(self.posts),
             "HARVEST_BODY_BUDGET": str(budget),
         }
+        if startup:
+            env["BASH_ENV"] = str(startup)
         result = subprocess.run(
-            ["bash", str(SCRIPT), "--repo", "example/repo", "--pr", "1", *extra],
+            ["bash", "--", str(script), "--repo", "example/repo", "--pr", "1", *extra],
             env=env,
+            cwd=self.root,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=timeout,
         )
         if result.returncode != 0:
             raise AssertionError(result.stderr)
@@ -463,12 +473,271 @@ class HarvestTests(unittest.TestCase):
         self.assertIn("x&lt;!-- codex-review-pr:example/repo#2 -->.sh", calls[0]["body"])
 
     # ── #557: instruction-surface label ──────────────────────────────────
+    def test_policy_directory(self):
+        for folder, cdpath in (
+            ("scripts", "."),
+            ("-", ""),
+            ("-option", ""),
+            ("dir\n", ""),
+            ("link/..", ""),
+            ("link/..", "."),
+        ):
+            with self.subTest(folder=folder, cdpath=cdpath):
+                h = self.harness()
+                physical = h.root / ("real" if folder == "link/.." else folder)
+                physical.mkdir()
+                if folder == "link/..":
+                    (physical / "child").mkdir()
+                    (h.root / "link").symlink_to(physical / "child")
+                for source in (SCRIPT, SCRIPTS / "gate-lib.sh"):
+                    shutil.copy2(source, physical)
+                calls, result = h.run(
+                    script=folder + "/" + SCRIPT.name,
+                    cdpath=cdpath,
+                    comments=[comment(1, path="claude/MULTI-AGENT.md")],
+                )
+                self.assertEqual(len(calls), 1, result.stderr)
+                self.assertIn("instruction-surface", h.issues()[0]["labels"])
+
+    def test_library_load_failure_warns_without_harvesting(self):
+        for failure in (
+            "exit 0",
+            "exit 7",
+            "return 1",
+            "set +e; return 1",
+            "false\n:",
+            "if (",
+            "fifo",
+            "directory",
+        ):
+            with self.subTest(failure=failure):
+                h = self.harness()
+                script = shutil.copy2(SCRIPT, h.root)
+                library = h.root / "gate-lib.sh"
+                if failure == "fifo":
+                    os.mkfifo(library)
+                elif failure == "directory":
+                    library.mkdir()
+                else:
+                    library.write_text('gate_issue_prefetch() { GATE_ISSUE_INDEX=""; }\n' + failure)
+                calls, result = h.run("--quiet", script=script, timeout=5)
+                self.assertEqual(calls, [])
+                self.assertEqual(result.stderr.count("could not load gate-lib.sh"), 1)
+
+    def test_partial_policy_install(self):
+        h = self.harness()
+        script = shutil.copy2(SCRIPT, h.root)
+        calls, result = h.run(script=script)
+        self.assertEqual(calls, [])
+        self.assertIn("could not load", result.stderr)
+        # An older installation has issue prefetch but no shared classifier.
+        (h.root / "gate-lib.sh").write_text('gate_issue_prefetch() { GATE_ISSUE_INDEX=""; }\n')
+        calls, result = h.run(script=script)
+        self.assertEqual(len(calls), 1, result.stderr)
+        self.assertIn("instruction-surface", h.issues()[0]["labels"])
+
+    def test_failed_policy_lookup_requires_human_review(self):
+        h = self.harness()
+        script = shutil.copy2(SCRIPT, h.root)
+        (h.root / "gate-lib.sh").write_text(
+            'gate_issue_prefetch() { GATE_ISSUE_INDEX=""; }\n'
+            "gate_codex_instruction_surface() { return 2; }\n"
+        )
+        calls, result = h.run(script=script)
+        self.assertEqual(len(calls), 1, result.stderr)
+        self.assertIn("instruction-surface", h.issues()[0]["labels"])
+
+    def test_unavailable_dedup_never_writes(self):
+        for library in (
+            "GATE_ISSUE_INDEX=''",
+            "gate_issue_prefetch() { exit 0; }",
+            'gate_issue_prefetch() { GATE_ISSUE_INDEX=""; }\n'
+            "gate_codex_instruction_surface() { exit 7; }",
+            "gate_issue_prefetch() { return 1; }",
+            "gate_issue_prefetch() { :; }",
+        ):
+            with self.subTest(library=library):
+                h = self.harness()
+                script = shutil.copy2(SCRIPT, h.root)
+                (h.root / "gate-lib.sh").write_text(library + "\n")
+                calls, result = h.run(script=script)
+                self.assertEqual(calls, [])
+                self.assertIn("could not", result.stderr)
+        calls, result = self.harness().run(prefetch_fail=True)
+        self.assertEqual(calls, [])
+        self.assertIn("could not pre-fetch", result.stderr)
+
+    def test_partial_install_rejects_stale_dedup(self):
+        for inherited, library in (
+            ('gate_issue_prefetch() { GATE_ISSUE_INDEX=""; }\nreadonly -f gate_issue_prefetch', ""),
+            ('readonly GATE_ISSUE_INDEX=""', "gate_issue_prefetch() { :; }"),
+        ):
+            with self.subTest(inherited=inherited):
+                h = self.harness()
+                script = shutil.copy2(SCRIPT, h.root)
+                (h.root / "gate-lib.sh").write_text(library + "\n")
+                startup = h.root / "startup"
+                startup.write_text(inherited + "\n")
+                calls, result = h.run(script=script, startup=startup)
+                self.assertEqual(calls, [])
+                self.assertIn("could not", result.stderr)
+
+    def test_missing_line_anchors_abort_before_writes(self):
+        for key in ("line", "position"):
+            with self.subTest(missing=key):
+                row = comment(2)
+                del row[key]
+                calls, result = self.harness().run(comments=[comment(1), row])
+                self.assertEqual(calls, [])
+                self.assertIn("could not", result.stderr)
+        file_comment = comment(3, subject_type="file")
+        del file_comment["line"], file_comment["position"]
+        calls, result = self.harness().run(comments=[file_comment])
+        self.assertEqual(len(calls), 1, result.stderr)
+        self.assertIn("codex-comment-id:example/repo#1:3", calls[0]["body"])
+
+    def test_path_boundaries(self):
+        for path, guarded in (
+            ("notes\nclaude/MULTI-AGENT.md", False),
+            ("claude/MULTI-AGENT.md\n", False),
+            ("notes\n/claude/MULTI-AGENT.md", True),
+            ("\r\t/AGENTS.md", True),
+            ("AGENTS.md\r", False),
+            ("x\U0001f600", False),
+            (r"x\udcff", False),
+            ("notes\\nclaude/MULTI-AGENT.md", False),
+        ):
+            with self.subTest(path=path):
+                calls, result = self.harness().run(comments=[comment(1, path=path)])
+                self.assertEqual(len(calls), 1, result.stderr)
+                self.assertEqual("instruction-surface" in calls[0]["labels"], guarded)
+                display = re.sub(r"[\r\n\t]", " ", path).replace("\\", "\\\\")
+                self.assertIn(f"`{display}:1`", calls[0]["body"])
+
+    def test_incomplete_comment_pages(self):
+        page = json.dumps([comment(1)])
+        for bad in [
+            "",
+            "{}",
+            page + "\n{",
+            *(
+                page + "\n" + json.dumps([comment(2, path=path)])
+                for path in (
+                    None,
+                    "",
+                    1,
+                    False,
+                    {},
+                    "AGENTS.md\0extra",
+                    "x\udcff",
+                    "x\ufffd",
+                    "x\ud800",
+                )
+            ),
+        ]:
+            with self.subTest(bad=bad):
+                calls, result = self.harness().run(comments_raw=bad)
+                self.assertEqual(calls, [])
+                self.assertIn("could not", result.stderr)
+                self.assertNotIn("no " + BOT, result.stdout)
+        calls, result = self.harness().run(comments_raw=page, comments_exit=1)
+        self.assertEqual(calls, [])
+        self.assertIn("could not fetch", result.stderr)
+        h = self.harness()
+        pages = page + "\n[]\n" + json.dumps([comment(2, path="AGENTS.md")])
+        calls, _ = h.run(comments_raw=pages)
+        self.assertIn("instruction-surface", calls[0]["labels"])
+        self.assertIn("file.sh:1", calls[0]["body"])
+        self.assertIn("AGENTS.md:1", calls[0]["body"])
+        self.assertEqual(h.run(comments_raw=pages)[0], [])
+        calls, result = self.harness().run(comments=[])
+        self.assertEqual(calls, [])
+        self.assertIn("no " + BOT, result.stdout)
+
+    def test_invalid_member_aborts_all_pages(self):
+        page = json.dumps([comment(1)]) + "\n"
+        for member in [
+            None,
+            False,
+            {},
+            {"user": None},
+            {k: v for k, v in comment(2).items() if k != "user"},
+            *(comment(2, user=u) for u in [[], {}, {"login": 1}, {"login": ""}, {"login": "x\n"}]),
+            comment("2"),
+            comment(0),
+            comment(2.5),
+            comment(2, body=None),
+            comment(2, body={}),
+            comment(2, line=False),
+            comment(2, position="1"),
+            comment(2, original_line=[]),
+            comment(2, subject_type="thread"),
+        ]:
+            with self.subTest(member=member):
+                calls, result = self.harness().run(comments_raw=page + json.dumps([member]))
+                self.assertEqual(calls, [])
+                self.assertIn("could not fetch", result.stderr)
+
+    def test_nullable_authors_and_anchors(self):
+        calls, result = self.harness().run(
+            comments=[
+                comment(1, user=None),
+                comment(2, user={"login": "human"}),
+                comment(3, line=None, original_line=3, position=None, subject_type="line"),
+                comment(4, line=None, original_line=None, position=None, subject_type="file"),
+            ]
+        )
+        self.assertEqual(len(calls), 1, result.stderr)
+        self.assertIn("skipping outdated comment 3", result.stdout)
+        self.assertEqual(
+            re.findall(r"codex-comment-id:example/repo#1:(\d+)", calls[0]["body"]), ["4"]
+        )
+
+    def test_incomplete_comment_decode(self):
+        for fault in ('"$REAL_JQ" "$@"; exit 9', """ "$REAL_JQ" "$@" | sed '$d'"""):
+            with self.subTest(fault=fault):
+                h = self.harness()
+                jq = h.root / "jq"
+                jq.write_text("#!/bin/sh\n" + fault + "\n")
+                jq.chmod(0o755)
+                calls, result = h.run(comments=[comment(1), comment(2, path="AGENTS.md")])
+                self.assertEqual(calls, [])
+                self.assertIn("could not", result.stderr)
+                self.assertNotIn("no " + BOT, result.stdout)
+
     def test_instruction_surface_label(self):
         cases = [
             ("AGENTS.md", True),
             ("agents/skills/x/SKILL.md", True),
             ("claude/skills/x/SKILL.md", True),
             ("antigravity/skills/y/SKILL.md", True),
+            ("claude/agents", True),
+            ("nested/claude/agents/repo-scout.md", True),
+            ("claude/AgentPack.md", True),
+            ("claude/AGENTPACK.yaml", True),
+            ("claude/agentpack-meta.json", True),
+            ("claude/MULTI-AGENT.md", True),
+            (".claude/agentpack-meta.json", True),
+            (".claude/MULTI-AGENT.md", True),
+            ("nested/claude/agentpack-meta.json", True),
+            ("nested/claude/MULTI-AGENT.md", True),
+            ("agents/canon", True),
+            ("agents/canon/CANON.md", True),
+            ("nested/agents/canon/fragments/shared.md", True),
+            (".agents/canon", True),
+            (".agents/canon/fragments/shared.md", True),
+            ("claude/agentpack-meta.json.old", False),
+            ("claude/MULTI-AGENT.md.bak", False),
+            ("claude/notes/MULTI-AGENT.md", False),
+            ("agents/canonical/notes.md", False),
+            ("agents/notes/canon.md", False),
+            ("other/agentpack-meta.json", False),
+            ("claude/CLAUDE.md", True),
+            ("antigravity", True),
+            ("antigravity/GEMINI.md", True),
+            ("claude/scripts/common.sh", True),
+            ("claude/agents/notes/repo-scout.md", False),
+            ("claude/scripts/common.sh.bak", False),
             ("claude/skillset/notes.md", False),
             ("claude/scripts/foo.sh", False),
         ]
@@ -579,13 +848,6 @@ class HarvestTests(unittest.TestCase):
             got, [(55, ["codex-finding", "instruction-surface"]), (56, ["instruction-surface"])]
         )
         self.assertEqual([c for c in calls if c["kind"] != "label"], [])
-
-    def test_instruction_surface_regex_matches_gate(self):
-        gate = re.search(r"grep -qE '([^']+)' <<<\"\$CHANGED_PATHS\"", GATE.read_text())
-        mine = re.search(r"^INSTRUCTION_SURFACE_RE='([^']+)'$", SCRIPT.read_text(), re.M)
-        self.assertIsNotNone(gate, "self-review guard regex not found in the gate")
-        self.assertIsNotNone(mine, "INSTRUCTION_SURFACE_RE not found in the harvester")
-        self.assertEqual(mine.group(1), gate.group(1))
 
 
 HOOK = SCRIPTS.parent / "hooks" / "PreMergeCodexHarvest.hook.sh"
