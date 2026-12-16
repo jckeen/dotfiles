@@ -238,6 +238,33 @@ hygiene_supervisor.run(sys.argv[2:], timeout=0.4)
             proc.kill()
             proc.wait(timeout=2)
 
+    def test_streamed_launch_failure(self):
+        for executable in (self.pid, self.pid.parent):
+            with self.subTest(executable=executable):
+                result = subprocess.run(
+                    [sys.executable, "-IBS", SCRIPT, executable], capture_output=True, timeout=4
+                )
+                self.assertEqual(result.returncode, 126)
+                self.assertIn(b"cannot launch", result.stderr)
+
+    def test_streamed_timeout_discards_audit_completion(self):
+        # An audit may acknowledge completion on TERM or leave a descendant
+        # running after it exits. Neither grants another scan past the deadline.
+        for code, child in ((40, False), (41, True), (74, True), (120, False)):
+            with self.subTest(code=code, child=child):
+                result = supervisor.run(
+                    helper(f"""import os, signal, time
+signal.signal(signal.SIGTERM, lambda *_: os._exit({code}))
+if {child} and os.fork():
+    os._exit({code})
+time.sleep(8)
+"""),
+                    timeout=0.3,
+                    _stream=True,
+                )
+                self.assertEqual(result.returncode, code if code in (74, 120) else 124)
+                self.assertIn(b"timeout", result.stderr)
+
     def test_cli_diagnostic_failure(self):
         with open("/dev/full", "wb") as full:
             result = subprocess.run(

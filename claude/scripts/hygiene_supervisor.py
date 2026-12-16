@@ -119,7 +119,9 @@ def run(argv, timeout=180, *, _stream=False):
                 argv, stdin=subprocess.DEVNULL, stdout=sink, stderr=sink, start_new_session=True
             )
         except (OSError, ValueError):
-            return subprocess.CompletedProcess(argv, 1, b"", b"cannot launch hygiene helper\n")
+            return subprocess.CompletedProcess(
+                argv, 126 if _stream else 1, b"", b"cannot launch hygiene helper\n"
+            )
 
         output = None
         failure = b"hygiene helper timeout\n"
@@ -157,7 +159,10 @@ def run(argv, timeout=180, *, _stream=False):
             raise SystemExit(74)
 
     if output is None:
-        code = code if code in (74, 120) else 1
+        # Never pass through an audit completion received during shutdown.
+        # Output failures take priority even when the deadline elapsed.
+        if code not in (74, 120):
+            code = 124 if _stream else 1
         output = b"", failure
     return subprocess.CompletedProcess(argv, code, *output)
 

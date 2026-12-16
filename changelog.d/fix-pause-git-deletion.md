@@ -36,3 +36,6 @@
   combined 4 MiB. Local worktree checks disable Git transports and lazy
   fetching. Displayed archive names must distinguish different raw paths,
   including orphan registration parents.
+- Expiry reporting requires a completed branch audit. The timer checks
+  quarantine directories, checkout and recovery files before publishing
+  expirable entries. Status reports unavailable settings when jq is missing.

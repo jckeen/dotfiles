@@ -656,7 +656,7 @@ Getting started:
 ## Daily branch and settings reports
 
 The timer runs `gh-bootstrap.sh --check --all DIR --records` with Python 3.
-Install the producer, `hygiene-cron.sh`, its sibling `hygiene_reports.py` and
+Install the producer, `git-hygiene.sh`, `hygiene-cron.sh`, its sibling `hygiene_reports.py` and
 `hygiene_supervisor.py`, and the service unit together. The timer reads the
 machine report directly, checks the producer exit and verifies the record
 counts and end marker before writing `~/.local/state/hygiene/status.json`.
@@ -665,6 +665,7 @@ snapshot in place. The timer still runs independent local reports and
 returns a failure. Check the timestamp and `cron.log` in the same directory.
 
 `hygiene-status.sh --status` reports skipped repositories separately.
+Without jq it reports cached settings as unavailable.
 The timer checks only a single unambiguous GitHub.com HTTPS or Git SSH
 origin. Unsupported origins, rewritten URLs and repositories with no
 visible settings are skipped. Directories without an origin are omitted.
@@ -681,8 +682,11 @@ stage has a deadline. The supervisor limits combined captured output and
 diagnostics per helper to the byte budget in `hygiene_supervisor.py`.
 Branch audit streams directly to the log. On timeout or capture overflow
 the supervisor discards buffered output and stops its own group.
-A failed settings or branch scan makes the run
-fail. An unavailable worktree helper leaves the previous snapshot in place
+A failed settings or branch scan makes the run fail. A completed audit
+with repository errors still permits expiry reporting. Failure to start
+or finish the audit stops the run before expiry. Expirable entries need
+a directory in the private archive with a recovery file and a checkout
+containing a regular Git metadata file. An unavailable worktree helper leaves the previous snapshot in place
 and logs the failure. Even partial repository discovery errors prevent
 publication of the affected worktree report. Check the log before relying
 on retained reports. Release and archive identities must be unambiguous

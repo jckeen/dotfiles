@@ -112,14 +112,20 @@ else
 fi
 
 # Layer B — continue independent reporting even if one repository fails.
-inventory_status=0
 log "── git-hygiene audit (deletion paused) ──"
-python3 -IBS "$here/hygiene_supervisor.py" "$SCRIPT_DIR/git-hygiene.sh" audit "$DEV_DIR" || {
-  inventory_status=$?
-  # Only repository failures permit further reports on this log.
-  [[ "$inventory_status" == 1 ]] || exit "$inventory_status"
-  log "branch inventory failed (exit $inventory_status)"
-}
+audit_status=0
+python3 -IBS "$here/hygiene_supervisor.py" "$SCRIPT_DIR/git-hygiene.sh" --scheduled-audit "$DEV_DIR" || audit_status=$?
+# Only a completed scan acknowledges success (40) or repository errors (41).
+# Ordinary exits, including those of an older installation, cannot authorize expiry.
+case "$audit_status" in
+  40) inventory_status=0 ;;
+  41) inventory_status=1; log "branch inventory failed (exit 1)" ;;
+  74|120) exit "$audit_status" ;;
+  *)
+    log "branch inventory incomplete (exit $audit_status); stopping before expiry"
+    [[ "$audit_status" != 0 && "$audit_status" != 1 ]] || exit 74
+    exit "$audit_status" ;;
+esac
 
 # Layer C — retired-worktree expiry REPORT (never --apply; see header)
 if [[ -f "$worktree_helper" ]]; then

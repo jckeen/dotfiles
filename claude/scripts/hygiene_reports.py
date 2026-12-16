@@ -1,5 +1,6 @@
 """Generate and publish one scheduled hygiene report from trusted local tools."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
@@ -182,16 +183,48 @@ def inventory(report):
     count(report, "retained", sum(item["disposition"] == "retained" for item in items))
 
 
+@contextmanager
+def directory_fd(name, parent=None):
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def verify_archive(archive, root, scanned, expirable):
+    # Private state is stable during the timer. Verify physical evidence
+    # only for expiry claims. The original checkout can be long gone.
+    state, name = os.path.split(archive)
+    with directory_fd(state) as parent:
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            require(not scanned)  # Only unmatched registrations can remain.
+            return
+        require(info.st_uid == os.getuid() and not info.st_mode & 0o077)
+        with directory_fd(name, parent) as base:
+            require(os.path.samestat(os.fstat(base), os.stat(root, follow_symlinks=False)))
+            for folder in expirable:
+                with directory_fd(os.path.basename(folder), base) as child:
+                    record = os.stat("recovery.json", dir_fd=child, follow_symlinks=False)
+                    require(stat.S_ISREG(record.st_mode) and record.st_uid == os.getuid())
+                    with directory_fd("worktree", child) as checkout:
+                        gitfile = os.stat(".git", dir_fd=checkout, follow_symlinks=False)
+                        require(stat.S_ISREG(gitfile.st_mode))
+
+
 def expiry(report, args):
     items = report["entries"]
     require(isinstance(items, list) and report["applied"] is False)
     archive, window = args[4], args[6]
-    root = os.path.realpath(archive)
+    root = os.path.join(os.path.realpath(os.path.dirname(archive)), os.path.basename(archive))
     require(report["archive_dir"] == root)
     require(window.endswith("d") and window[:-1].isascii() and window[:-1].isdigit())
     count(report, "older_than_days", int(window[:-1]))
     paths = {display(root): root}
     scanned = set()
+    expirable = []
     ages = []
     live = 0
     for item in items:
@@ -226,7 +259,7 @@ def expiry(report, args):
         require(item["disposition"] in ("kept", "expirable", "retained"))
         if item["disposition"] == "expirable":
             require(item["kind"] == "quarantine" and item["path"] is not None)
-            require(not os.path.islink(folder))
+            expirable.append(folder)
             require(item["age_days"] is not None and item["age_days"] >= report["older_than_days"])
         require((item["kind"] == "recovery-files") == (item["disposition"] == "kept"))
         if item["disposition"] != "kept":
@@ -236,7 +269,8 @@ def expiry(report, args):
     count(report, "retired", live)
     count(report, "kept", len(items) - live)
     count(report, "expired", 0)
-    count(report, "expirable", sum(item["disposition"] == "expirable" for item in items))
+    count(report, "expirable", len(expirable))
+    verify_archive(archive, root, scanned, expirable)
     if ages:
         count(report, "oldest_days", max(ages))
     else:
@@ -257,6 +291,7 @@ def worktrees(directory, name, helper, *args):
     if args[0] == "inventory":
         inventory(report)
     else:
+        require(args[4] == os.path.join(directory, "worktree-archive"))
         expiry(report, args)
 
     # Even partial discovery can change the classification of an archive.

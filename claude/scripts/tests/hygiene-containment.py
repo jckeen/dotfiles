@@ -723,6 +723,31 @@ touch "$HOME/contact"; exit 2
             timeout=10,
         )
 
+    def test_status_without_decoder(self):
+        (self.log / "status.json").write_bytes(b"{}")
+        for body in (None, "exit 1", "exit 0", r"printf '0\t0\t2026-12-15T00:00:00Z\n'"):
+            if body:
+                self.tool("jq", body)
+            result = subprocess.check_output(
+                [SHELL, ROOT / "hygiene-status.sh", "--status"],
+                env={**self.env, "PATH": str(self.home)},
+            )
+            self.assertEqual(result, b"settings unavailable\n")
+
+    @timer
+    def test_incomplete_audit_preserves_expiry(self):
+        target, _ = self.report_fixtures()["expire"]
+        target.write_bytes(b"prior")
+        script = self.home / "git-hygiene.sh"
+        script.unlink()
+        for code in (None, 0, 1, 124, 126):
+            with self.subTest(code=code):
+                if code is not None:
+                    self.tool(script.name, f"exit {code}")
+                self.assertNotEqual(self.invoke(cron=True).returncode, 0)
+                self.assertFalse((self.home / "expire").exists())
+                self.assertEqual(target.read_bytes(), b"prior")
+
     def test_status_legacy_and_damaged_cache(self):
         (self.home / "jq").symlink_to(shutil.which("jq"))
         status = self.log / "status.json"
@@ -852,7 +877,7 @@ esac""",
         self.assertEqual((self.log / "cron.log").read_bytes().count(b"capture limit"), 3)
 
     def check_rejected_stage(self, reports, fault):
-        self.tool("git-hygiene.sh", 'touch "$HOME/audit"')
+        self.tool("git-hygiene.sh", 'touch "$HOME/audit"; exit 40')
         status = self.log / "status.json"
         for stage in ("settings", "inventory", "expire"):
             with self.subTest(stage=stage):
@@ -1015,6 +1040,12 @@ if action == os.environ.get("FAIL_REPORT"):
             "inventory", dict(report, released=0, worktrees=[primary]), target, True
         )
 
+    def quarantine_fixture(self, folder):
+        checkout = folder / "worktree"
+        checkout.mkdir(parents=True)
+        (checkout / ".git").write_text("gitdir: fixture\n")
+        (folder / "recovery.json").write_text("{}")
+
     @timer
     def test_expiry_identity(self):
         target, _ = self.report_fixtures()["expire"]
@@ -1042,7 +1073,36 @@ if action == os.environ.get("FAIL_REPORT"):
             expirable=1,
             oldest_days=30,
         )
+        folder = Path(row["archive"])
+        self.quarantine_fixture(folder)
         self.check_report_identity("expire", dict(report, entries=[row]), target, True)
+        # A valid-looking claim cannot replace the report when the evidence
+        # is missing, has the wrong type or redirects to another location.
+        checkout = folder / "worktree"
+        for part in (folder, checkout, checkout / ".git", folder / "recovery.json"):
+            saved = self.home / "saved"
+            part.rename(saved)
+            try:
+                for kind in ("absent", "link", "wrong type", "fifo"):
+                    with self.subTest(part=part, kind=kind):
+                        if kind == "link":
+                            part.symlink_to(saved)
+                        elif kind == "wrong type":
+                            if saved.is_dir():
+                                part.touch()
+                            else:
+                                part.mkdir()
+                        elif kind == "fifo":
+                            os.mkfifo(part)
+                        self.check_report_identity(
+                            "expire", dict(report, entries=[row]), target, False
+                        )
+                    if part.is_dir() and not part.is_symlink():
+                        part.rmdir()
+                    else:
+                        part.unlink(missing_ok=True)
+            finally:
+                saved.rename(part)
         for change in (
             {"pr": 0},
             {"pr": -1},
@@ -1057,6 +1117,25 @@ if action == os.environ.get("FAIL_REPORT"):
                 self.check_report_identity(
                     "expire", dict(report, entries=[row | change]), target, False
                 )
+        # The helper resolves its archive argument. Even a report rooted at
+        # the correct symlink target cannot authorize a redirected archive.
+        redirected = self.home / "redirected"
+        root.rename(redirected)
+        root.symlink_to(redirected)
+        try:
+            self.check_report_identity(
+                "expire",
+                dict(
+                    report,
+                    archive_dir=str(redirected),
+                    entries=[dict(row, archive=str(redirected / folder.name))],
+                ),
+                target,
+                False,
+            )
+        finally:
+            root.unlink()
+            redirected.rename(root)
         # Orphan registrations report a parent anywhere under the archive.
         orphan = dict(
             archive=str(root / "a" / "nested"),
@@ -1136,6 +1215,9 @@ if action == os.environ.get("FAIL_REPORT"):
     def test_expiry_entry_conflicts(self):
         target, _ = self.report_fixtures()["expire"]
         root = self.log / "worktree-archive"
+        root.mkdir(mode=0o700)
+        for name in ("entry", "entryé", "entry\udcfe", "child\udcfe", "child\udcff"):
+            self.quarantine_fixture(root / name)
         row = dict(
             archive=str(root / "entry"),
             kind="quarantine",
@@ -1295,17 +1377,20 @@ if action == os.environ.get("FAIL_REPORT"):
                 expiry.write_bytes(b"prior expiry")
                 log.write_bytes(b"")
                 result = self.invoke(cron=True, **override)
-                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.returncode, 74 if complete else 1)
                 with self.subTest(report="inventory"):
                     self.assertEqual(inventory.read_bytes(), b"prior inventory")
                 with self.subTest(report="expire"):
                     self.assertEqual(expiry.read_bytes(), b"prior expiry")
                 self.check_status(self.scan, ["sample"])
                 messages = log.read_bytes()
-                self.assertIn(b"branch inventory failed", messages)
+                self.assertIn(
+                    b"branch inventory incomplete" if complete else b"branch inventory failed",
+                    messages,
+                )
                 if not complete:
                     self.assertIn(self.tip.encode(), messages)
-                for action in (b"inventory", b"expire"):
+                for action in (b"inventory",) if complete else (b"inventory", b"expire"):
                     self.assertIn(b"worktree " + action + b" unavailable", messages)
 
     @timer
@@ -1406,7 +1491,7 @@ if action == os.environ.get("FAIL_REPORT"):
     def test_report_publication_failure(self):
         reports = self.report_fixtures()
         # Failure to publish a report must stop subsequent scans.
-        self.tool("git-hygiene.sh", 'touch "$HOME/audit"')
+        self.tool("git-hygiene.sh", 'touch "$HOME/audit"; exit 40')
         for action, fault in product(
             ("inventory", "expire"),
             (

@@ -91,10 +91,9 @@ else
     cat "$STATE_FILE"
     exit 0
   fi
-  command -v jq >/dev/null 2>&1 || exit 0
   # Validate a single snapshot, then use the array lengths. jq can preserve
   # a count as 1.0, which compares equal to 1 but is not a Bash integer.
-  if summary=$(jq -ers '
+  if command -v jq >/dev/null 2>&1 && summary=$(jq -ers '
     def names: type == "array" and all(.[]; type == "string" and length > 0);
     select(length == 1) | .[0] |
     select((.drifted_repos | names) and .drift_count == (.drifted_repos | length)) |
@@ -102,8 +101,9 @@ else
            ((.skipped_repos | names) and .skipped_count == (.skipped_repos | length))) |
     select((.checked_at | fromdateiso8601 | todateiso8601) == .checked_at) |
     ([(.drifted_repos | length), (.skipped_repos | length), .checked_at] | @tsv),
-    (.drifted_repos | join(", "))
-  ' "$STATE_FILE" 2>/dev/null); then
+    (.drifted_repos | join(", ")), "end"
+  ' "$STATE_FILE" 2>/dev/null) && [[ "$summary" == *$'\nend' ]]; then
+    summary=${summary%$'\nend'}
     IFS=$'\t' read -r drift_count skipped_count checked_at <<< "$summary"
   elif [[ "$MODE" == status ]]; then
     echo "settings unavailable"

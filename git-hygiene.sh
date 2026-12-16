@@ -26,6 +26,17 @@ Local observations require Python 3 and Git. Missing refs may be omitted by Git.
 EOF
 }
 
+# Private timer invocation. Its directory is literal, even if it resembles
+# an option. Only the final Python exit below acknowledges a completed scan.
+invocation=manual
+if [[ "${1:-}" == --scheduled-audit ]]; then
+  [[ $# -eq 2 && -n "${2:-}" ]] || exit 1
+  invocation=scheduled
+  MODE=audit
+  ROOT="$2"
+  shift 2
+fi
+
 # Duplicate positionals are rejected rather than last-wins: a second mode token
 # must not silently escalate audit→clean, and a second DIR must not silently
 # replace the first. A dir literally named audit/clean stays reachable as ./audit.
@@ -84,7 +95,7 @@ ROOT="${ROOT:-$HOME/dev}"
 
 # Explicit gitdir prevents discovery of an enclosing repository. Do not
 # read commit objects, resolve remotes, refresh the index or run status.
-exec python3 -IBS - "$ROOT" <<'PYTHON' || exit 74
+exec python3 -IBS - "$ROOT" "$invocation" <<'PYTHON' || exit 74
 import os
 from pathlib import Path
 import re
@@ -92,6 +103,7 @@ import stat
 import subprocess
 import sys
 
+scheduled = sys.argv[2] == "scheduled"
 env = dict(PATH=os.environ["PATH"], LC_ALL="C", GIT_ALLOW_PROTOCOL="",
            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
            GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
@@ -114,12 +126,22 @@ def observe(repo):
         return
     if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
         raise ValueError("unexpected Git storage")
-    result = subprocess.run(
-        ["git", "--git-dir=.git", "-c", "core.hooksPath=/dev/null",
-         "for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads/"],
-        cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-        timeout=15, check=True,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "--git-dir=.git", "-c", "core.hooksPath=/dev/null",
+             "for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads/"],
+            cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        if scheduled:
+            deliver("Cannot launch or finish Git for branch inventory", fd=2)
+            sys.exit(1)
+        raise
+    if scheduled and result.returncode < 0:
+        deliver("Git terminated during branch inventory", fd=2)
+        sys.exit(1)
+    result.check_returncode()
     if result.stderr or (result.stdout and not result.stdout.endswith(b"\n")):
         raise ValueError("incomplete branch listing")
     lines = result.stdout.split(b"\n")[:-1]
@@ -165,5 +187,7 @@ for entry in entries:
     for line in lines:
         oid, name = line.split(b"\t")
         deliver(f"  {oid.decode('ascii')} {ascii(os.fsdecode(name))}")
-sys.exit(int(failed))
+# Public statuses stay 0/1. The timer reserves 40/41 so a startup error
+# or early interpreter exit cannot be confused with either scan result.
+sys.exit((40 if scheduled else 0) + int(failed))
 PYTHON
