@@ -222,6 +222,7 @@ if overrides.intersection(os.environ) or any(k.startswith("GIT_CONFIG_") for k i
 for key in list(os.environ):
     if key.startswith("GIT_TRACE"):
         del os.environ[key]
+os.environ.update(GIT_TRACE2="0", GIT_TRACE2_EVENT="0", GIT_TRACE2_PERF="0")
 
 try:
     auth = subprocess.run(["gh", "auth", "status", "--hostname", "github.com"],

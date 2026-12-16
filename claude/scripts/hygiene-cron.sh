@@ -35,6 +35,8 @@ SCRIPT_DIR="${HYGIENE_SCRIPT_DIR:-$DEV_DIR/dotfiles}"
 
 # Never append Git diagnostics to a recovery ledger from a child process.
 for trace in "${!GIT_TRACE@}"; do unset "$trace" || exit 74; done
+# Unsetting alone restores trace2 targets from the user Git configuration.
+export GIT_TRACE2=0 GIT_TRACE2_EVENT=0 GIT_TRACE2_PERF=0
 umask 077
 mkdir -p "$LOG_DIR" || exit 74
 

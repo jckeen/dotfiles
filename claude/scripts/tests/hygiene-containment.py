@@ -458,7 +458,9 @@ touch "$HOME/contact"; exit 2
         ):
             with self.subTest(url=url):
                 self.git("remote", "set-url", "origin", url)
+                self.git("config", "--global", "trace2.perfTarget", self.report)
                 result = self.bootstrap(*args, GH_HOST="example.org", GIT_TRACE=str(self.report))
+                (self.home / ".gitconfig").unlink()
                 self.assertEqual(self.report.read_bytes(), b"earlier recovery\n")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, records(*[(b"clean", b"org/sample", 0)] * 2))
@@ -824,6 +826,7 @@ if action == os.environ.get("FAIL_REPORT"):
 
     @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_timer_real_worktree_reports(self):
+        self.git("config", "--global", "trace2.eventTarget", self.report)
         self.worktree_helper()
         archive = self.log / "worktree-archive"
         archive.mkdir(mode=0o700)
