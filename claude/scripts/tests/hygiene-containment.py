@@ -181,7 +181,7 @@ class Containment(unittest.TestCase):
         self.assertEqual(self.invoke("clean", "--gh").returncode, 1)
 
     def test_default_root_requires_home(self):
-        self.tool("mkdir", "exit 1")
+        self.tool("mkdir", 'touch "$TMPDIR/contact"; exit 1')
         del self.env["HOME"]
         for env in ({}, {"HOME": ""}):
             self.env.update(env)
@@ -857,9 +857,9 @@ exec "$HOME/local-git" "$@" """,
     def test_git_launcher_failures_stop_expiry(self):
         target, _ = self.report_fixtures()["expire"]
         target.write_bytes(b"previous")
-        for code in (74, 120, 124, 125, 126, 127, 137, 143):
+        for code in (None, 74, 120, 124, 125, 126, 127, 137, 143):
             with self.subTest(code=code):
-                self.tool("git", f"exit {code}")
+                self.tool("git", "kill -TERM $$" if code is None else f"exit {code}")
                 self.assertEqual(self.invoke(cron=True).returncode, 74)
                 self.assertFalse((self.home / "expire").exists())
                 self.assertEqual(target.read_bytes(), b"previous")
@@ -1660,9 +1660,9 @@ if action == os.environ.get("FAIL_REPORT"):
         recovery = archive / "recovery.json"
         recovery.write_text("previous recovery")
         reports = self.report_fixtures()
-        for branch_error in (False, True):
+        for branch_error in (0, 9, 128):
             if branch_error:
-                self.tool("git", "exit 9")
+                self.tool("git", f"exit {branch_error}")
             for deletion, failure in product(("0", "1"), ("", "inventory", "expire")):
                 with self.subTest(branch_error=branch_error, deletion=deletion, failure=failure):
                     run = f"{branch_error}-{deletion}-{failure}"
@@ -1678,7 +1678,7 @@ if action == os.environ.get("FAIL_REPORT"):
                         RUN=run,
                         FAIL_REPORT=failure,
                     )
-                    self.assertEqual(p.returncode, int(branch_error), p.stderr)
+                    self.assertEqual(p.returncode, int(bool(branch_error)), p.stderr)
                     messages = log.read_bytes()
                     self.assertIn(b"deletion paused", messages)
                     self.assertIn(
