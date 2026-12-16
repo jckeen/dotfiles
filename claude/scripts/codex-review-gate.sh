@@ -397,8 +397,9 @@ finish_review() {
   fi
   exit "$status"
 }
-trap finish_review EXIT
-trap cancel_review INT TERM HUP QUIT TSTP
+# Parsing options and rendering help do not start a review. Cancellation
+# here must leave the current approval alone.
+trap 'exit 3' INT TERM HUP QUIT TSTP
 
 # Argument errors and outside-repository warnings precede library loading.
 # The library supplies the colored versions during a review.
@@ -447,6 +448,12 @@ if [[ "$CLEAN_WORKTREE" == true && "$FORCE_COMMITTED" != true ]]; then
   red "Option --clean-worktree requires --committed."
   exit 2
 fi
+
+trap finish_review EXIT
+trap cancel_review INT TERM HUP QUIT TSTP
+# Resolve relative script directories from the caller, without a directory
+# search or the extra stdout that cd prints for a CDPATH match.
+unset CDPATH
 
 # Every non-approving exit once the reviewer may have written output passes
 # through here (#499): output that carries, or may carry, blocking findings is a

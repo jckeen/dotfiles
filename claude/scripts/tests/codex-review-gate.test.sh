@@ -392,6 +392,41 @@ for retry in --committed --uncommitted --dry-run; do
   rm -rf "$R"
 done
 
+# Help has no review attempt. Even cancellation during rendering must
+# preserve the current receipt. A real relative retry must retire it,
+# regardless of directory search settings and a broken policy install.
+new_repo
+git -C "$R" checkout -qb feature || exit 1
+echo committed >> "$R/code.txt"
+git -C "$R" commit -qam work || exit 1
+prior_head="$(git -C "$R" rev-parse HEAD)" || exit 1
+approve_clean
+mkdir "$R/.git/partial" "$R/.git/help-bin" || exit 1
+cp "$GATE" "$SCRIPT_DIR/../review-receipt.py" "$R/.git/partial/" || exit 1
+cat > "$R/.git/help-bin/sed" <<'HELP'
+#!/bin/sh
+touch "$CODEX_FAKE_DIR/help-interrupted"
+kill -TERM "$PPID"
+HELP
+chmod +x "$R/.git/help-bin/sed" || exit 1
+check "seed approval before help" 0 "Review receipt recorded" --committed --require --no-issues
+assert "approval usable before help" prior_receipt_valid
+rm -f "$CODEX_FAKE_DIR/invoked"
+(cd "$R" && PATH="$R/.git/help-bin:$PATH" HOME="$TEST_HOME" bash .git/partial/codex-review-gate.sh --require --help)
+help_status=$?
+assert "help stopped during rendering" "[[ $help_status == 3 && -e \"\$CODEX_FAKE_DIR/help-interrupted\" ]]"
+assert "cancelled help preserves approval" prior_receipt_valid
+assert "help never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
+check "seed approval before relative retry" 0 "Review receipt recorded" --committed --require --no-issues
+assert "approval usable before relative retry" prior_receipt_valid
+rm -f "$CODEX_FAKE_DIR/invoked"
+(cd "$R" && CDPATH=. HOME="$TEST_HOME" bash .git/partial/codex-review-gate.sh --committed --require --no-issues) >/dev/null 2>&1
+retry_status=$?
+assert "relative retry with CDPATH rejects missing library" "[[ $retry_status == 3 ]]"
+assert "relative retry with CDPATH retires approval" '! prior_receipt_valid'
+assert "relative retry never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
+rm -rf "$R"
+
 bash_gate_help() {
   local text
   text="$(cd "$R" && PATH="$stale:$PATH" bash codex-review-gate.sh --help)" || return 1
