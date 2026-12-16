@@ -162,6 +162,12 @@ class Containment(unittest.TestCase):
                     self.assertEqual(self.invoke(mode, root, "--dry-run", **env).returncode, 1)
         self.assertEqual(self.invoke("clean", "--gh").returncode, 1)
 
+    def test_closed_diagnostics(self):
+        cmd = [SHELL, "-c", 'exec "$@" 2>&-', "test", SHELL, ROOT / "git-hygiene.sh"]
+        for args in (["clean"], ["audit", "prune"], ["audit", self.home / "missing"]):
+            result = subprocess.run([*cmd, *args], env=self.env, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 74)
+
     def test_decimal_settings_counts(self):
         (self.home / "jq").symlink_to(shutil.which("jq"))
         status = self.log / "status.json"
@@ -180,6 +186,14 @@ class Containment(unittest.TestCase):
                     self.assertIn(b"org/one", summary)
         status.write_text(json.dumps(dict(data, drift_count=1.5, skipped_count=1)))
         self.assertEqual(self.read_summary("C"), b"settings unavailable\n")
+
+        data.update(drifted_repos=[f"org/repo{i}" for i in range(8000)], drift_count=8000)
+        status.write_text(json.dumps(dict(data, skipped_count=1)))
+        limit = 'ulimit -f 0 && exec "$@"'
+        launch = [SHELL, "-c", limit, "test", SHELL, ROOT / "hygiene-status.sh"]
+        summary = subprocess.check_output([*launch, "--status"], env=self.env)
+        self.assertEqual(summary, b"drifted: 8000\nskipped: 1\n")
+        self.assertIn(b"org/repo7999", self.read_summary("C", "--text"))
 
     def test_manual(self):
         unique = self.git("rev-parse", "unique").strip()

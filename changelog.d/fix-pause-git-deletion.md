@@ -14,3 +14,4 @@
   reporting requires a completed audit. Publication failures stop the run.
 - Install the updated scripts, both sibling Python modules and the user
   unit together. Reload the user service manager to limit writes to state.
+- Status handles large reports without temporary files. Failed branch diagnostics return 74.

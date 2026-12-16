@@ -10,7 +10,7 @@ GH_CHECK=false
 
 # EX_IOERR distinguishes a failed report from an unavailable repository.
 trap '' PIPE
-message() { printf '%s\n' "$1" || exit 74; }
+diagnose() { printf '%s\n' "$1" >&2 || exit 74; }
 
 usage() {
   cat <<'EOF' || exit 74
@@ -37,22 +37,20 @@ if [[ "${1:-}" == --scheduled-audit ]]; then
   shift 2
 fi
 
-# Duplicate positionals are rejected rather than last-wins: a second mode token
-# must not silently escalate audit→clean, and a second DIR must not silently
-# replace the first. A dir literally named audit/clean stays reachable as ./audit.
+# Reject duplicate modes and roots. Use ./audit for a directory named audit.
 while [[ $# -gt 0 ]]; do
   case "$1" in
     audit|clean|prune)
-      [[ -n "$MODE" ]] && { message "error: mode already set to '$MODE': $1" >&2; usage >&2; exit 1; }
+      [[ -n "$MODE" ]] && { diagnose "error: mode already set to '$MODE': $1"; usage >&2; exit 1; }
       MODE="$1" ;;
     --yes)       : ;;
     --dry-run)   DRY_RUN=true ;;
     --gh)        GH_CHECK=true ;;
     -h|--help)   usage; exit 0 ;;
-    -*)          message "unknown flag: $1" >&2; usage >&2; exit 1 ;;
+    -*)          diagnose "unknown flag: $1"; usage >&2; exit 1 ;;
     *)
-      [[ -n "$ROOT" ]] && { message "error: DIR already set to '$ROOT': $1" >&2; usage >&2; exit 1; }
-      [[ -n "$1" ]] || { message "error: empty DIR" >&2; exit 1; }
+      [[ -n "$ROOT" ]] && { diagnose "error: DIR already set to '$ROOT': $1"; usage >&2; exit 1; }
+      [[ -n "$1" ]] || { diagnose "error: empty DIR"; exit 1; }
       ROOT="$1" ;;
   esac
   shift
@@ -60,19 +58,16 @@ done
 
 MODE="${MODE:-audit}"
 if $GH_CHECK && [[ "$MODE" != "prune" ]]; then
-  message "error: --gh only applies to prune" >&2; usage >&2; exit 1
+  diagnose "error: --gh only applies to prune"; usage >&2; exit 1
 fi
 
-message "git-hygiene $MODE: deletion paused pending exclusive access."
+printf 'git-hygiene %s: deletion paused pending exclusive access.\n' "$MODE" || exit 74
 if [[ "$MODE" != audit ]] && ! $DRY_RUN; then
-  message 'Run audit for local observations. No branches were removed.' >&2
+  diagnose 'Run audit for local observations. No branches were removed.'
   exit 2
 fi
 
-# -C does not override inherited repository/index/object routing. Reject the
-# same evidence overrides as worktree lifecycle before inspecting or changing
-# any repository. Only variable names belong in diagnostics.
-# --help exits above.
+# -C cannot override inherited repository routing. Never print the values.
 git_environment_overrides=""
 for git_environment_name in "${!GIT_@}"; do
   case "$git_environment_name" in
@@ -84,14 +79,14 @@ for git_environment_name in "${!GIT_@}"; do
   esac
 done
 if [[ -n "$git_environment_overrides" ]]; then
-  message "error: Git environment overrides prevent verifying selected repositories; unset: $git_environment_overrides" >&2
+  diagnose "error: Git environment overrides prevent verifying selected repositories; unset: $git_environment_overrides"
   exit 1
 fi
 
 ROOT="${ROOT:-$HOME/dev}"
 
 # A ROOT that doesn't exist would silently scan zero repos (#196) — fail loudly.
-[[ -d "$ROOT" ]] || { message "error: no such directory: $ROOT" >&2; usage >&2; exit 1; }
+[[ -d "$ROOT" ]] || { diagnose "error: no such directory: $ROOT"; usage >&2; exit 1; }
 
 # Explicit gitdir prevents discovery of an enclosing repository. Do not
 # read commit objects, resolve remotes, refresh the index or run status.

@@ -655,27 +655,20 @@ Getting started:
 
 ## Daily branch and settings reports
 
-The timer runs `gh-bootstrap.sh --check --all DIR --records` with Python 3.
-Install the producer, `git-hygiene.sh`, `hygiene-cron.sh`, its sibling `hygiene_reports.py` and
-`hygiene_supervisor.py`, and the service unit together. The timer reads the
-machine report directly, checks the producer exit and verifies the record
-counts and end marker before writing `~/.local/state/hygiene/status.json`.
-An old producer, failed check or incomplete report leaves the previous
-snapshot in place. The timer still runs independent local reports and
-returns a failure. Check the timestamp and `cron.log` in the same directory.
+Install `gh-bootstrap.sh`, `git-hygiene.sh`, `hygiene-cron.sh`, its sibling
+Python modules and the service unit together. The timer checks the exit
+status, counts and end marker from `gh-bootstrap.sh --check --all DIR --records`.
+A failed settings check preserves `~/.local/state/hygiene/status.json`,
+allows independent reports and fails the run. Check timestamps and `cron.log`.
+`hygiene-status.sh --status` lists skips separately and reports unavailable
+settings without jq. Large summaries need no temporary file.
 
-`hygiene-status.sh --status` reports skipped repositories separately.
-Without jq it reports cached settings as unavailable.
-The timer checks only a single unambiguous GitHub.com HTTPS or Git SSH
-origin. Unsupported origins, rewritten URLs and repositories with no
-visible settings are skipped. A listed origin without a fetch URL is also
-skipped. Directories without an origin are omitted.
-The interactive settings commands retain their existing behavior.
-Invalid UTF-8 in display names becomes the Unicode replacement character.
-The settings check verifies repository identity and field types in the raw
-GitHub response. Keep the state directory private and stable during a run.
-The timer refuses linked log and status files and ignores Git trace destinations.
-The publisher replaces each snapshot only after a complete write.
+Only one unambiguous GitHub.com HTTPS or Git SSH origin qualifies. The
+timer verifies response identity and field types. It skips unsupported,
+rewritten or URL-less origins and unavailable settings, omitting directories
+without an origin. Interactive settings commands are unchanged. Keep state
+private and stable. The timer refuses linked log and status files, ignores
+Git trace destinations and replaces snapshots atomically.
 
 The scheduled reports require Linux with a visible `/proc`. Run trusted
 foreground helpers that keep descendants in their process group. Each
@@ -690,11 +683,9 @@ Git on PATH even for an empty directory. The scan root must be readable
 and searchable. Git runs from the caller’s directory. Expirable entries need
 a directory in the private archive with a recovery file and a checkout
 containing a regular Git metadata file. An unavailable worktree helper
-leaves the previous snapshot in place
-and logs the failure. Even partial repository discovery errors prevent
-publication of the affected worktree report. Check the log before relying
-on retained reports. Release and archive identities must be unambiguous
-after invalid bytes are replaced for display.
+or discovery error preserves the affected snapshot and logs the failure.
+Release and archive identities must remain distinct after invalid UTF-8
+bytes become replacement characters for display.
 Output errors, cancellation or uncertain cleanup stop further scans.
 After the helper exits, the supervisor checks that its group is gone.
 Slow zombie reaping or a reused group ID can stop the run conservatively.
@@ -710,10 +701,8 @@ requests are paused until exclusive access can be established.
 The timer disables Git transports and lazy fetching for local worktree
 reports. Missing promised objects can leave a checkout marked for retention.
 
-The timer publishes the worktree inventory and expiry report separately.
-A failed write or replacement stops the timer. Inspect the state directory
-and any leftover report file ending in `.tmp` before retrying. The timer
-will not reuse an existing temporary file.
+Inventory and expiry publish separately. Failed writes stop the timer.
+Inspect any leftover temporary files before retrying. The timer refuses reuse.
 
 ## Worktree lifecycle
 

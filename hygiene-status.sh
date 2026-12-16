@@ -93,6 +93,7 @@ else
   fi
   # Validate a single snapshot, then use the array lengths. jq can preserve
   # a count as 1.0, which compares equal to 1 but is not a Bash integer.
+  header=$'^([0-9]+)\t([0-9]+)\t([0-9TZ:-]+)\n'
   if command -v jq >/dev/null 2>&1 && summary=$(jq -ers '
     def names: type == "array" and all(.[]; type == "string" and length > 0);
     select(length == 1) | .[0] |
@@ -102,9 +103,11 @@ else
     select((.checked_at | fromdateiso8601 | todateiso8601) == .checked_at) |
     ([(.drifted_repos | length), (.skipped_repos | length), .checked_at] | @tsv),
     (.drifted_repos | join(", ")), "end"
-  ' "$STATE_FILE" 2>/dev/null) && [[ "$summary" == *$'\nend' ]]; then
+  ' "$STATE_FILE" 2>/dev/null) && [[ "$summary" == *$'\nend' && "$summary" =~ $header ]]; then
     summary=${summary%$'\nend'}
-    IFS=$'\t' read -r drift_count skipped_count checked_at <<< "$summary"
+    drift_count=${BASH_REMATCH[1]}
+    skipped_count=${BASH_REMATCH[2]}
+    checked_at=${BASH_REMATCH[3]}
   elif [[ "$MODE" == status ]]; then
     echo "settings unavailable"
     [[ -n "$retired_line" ]] && echo "$retired_line"
