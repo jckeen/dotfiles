@@ -2242,6 +2242,32 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         path.write_text(json.dumps(record))
         self.check(False)
 
+    def test_ambiguous_names_block_capture_before_exemptions(self):
+        names = ["test\ufffd.png", "test\ufffd.md", "test\ufffd.txt"]
+        if sys.platform.startswith("linux"):
+            names.append(os.fsdecode(b"test\xff.png"))
+        for name in names:
+            self.git("checkout", "-B", "feature", "main")
+            (self.repo / name).write_text("fixture\n")
+            self.git("add", name)
+            self.capture(scope="uncommitted", ok=False)
+            self.git("commit", "-qm", "ambiguous name")
+            for reviewer in ("codex", "antigravity"):
+                with self.subTest(name=name, reviewer=reviewer):
+                    self.capture(reviewer=reviewer, ok=False)
+            self.run_helper(
+                "lane",
+                "--repo",
+                str(self.repo),
+                "--base",
+                "main",
+                "--scope",
+                "committed",
+                "--clean-worktree",
+                ok=False,
+            )
+            self.check(False)
+
     def test_real_docs_and_filtered_exemptions_can_ship(self):
         self.git("checkout", "-B", "feature", "main")
         for filename, outcome in (

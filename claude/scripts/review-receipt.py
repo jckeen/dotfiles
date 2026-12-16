@@ -575,6 +575,10 @@ def passive_modes(modes):
 
 
 def excluded(path, modes):
+    # Both capture scopes and the object-only lane visit every changed path
+    # here, including passive assets which never reach the shell classifier.
+    if "\ufffd" in path or os.fsencode(path) != path.encode("utf-8"):
+        raise ValueError("ambiguous review path")
     return (
         not risk(path)
         and passive_modes(modes)

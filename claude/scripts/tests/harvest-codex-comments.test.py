@@ -565,6 +565,45 @@ class HarvestTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIn("no " + BOT, result.stdout)
 
+    def test_invalid_member_aborts_all_pages(self):
+        page = json.dumps([comment(1)]) + "\n"
+        for member in [
+            None,
+            False,
+            {},
+            {"user": None},
+            {k: v for k, v in comment(2).items() if k != "user"},
+            *(comment(2, user=u) for u in [[], {}, {"login": 1}, {"login": ""}, {"login": "x\n"}]),
+            comment("2"),
+            comment(0),
+            comment(2.5),
+            comment(2, body=None),
+            comment(2, body={}),
+            comment(2, line=False),
+            comment(2, position="1"),
+            comment(2, original_line=[]),
+            comment(2, subject_type="thread"),
+        ]:
+            with self.subTest(member=member):
+                calls, result = self.harness().run(comments_raw=page + json.dumps([member]))
+                self.assertEqual(calls, [])
+                self.assertIn("could not fetch", result.stderr)
+
+    def test_nullable_authors_and_anchors(self):
+        calls, result = self.harness().run(
+            comments=[
+                comment(1, user=None),
+                comment(2, user={"login": "human"}),
+                comment(3, line=None, original_line=3, position=None, subject_type="line"),
+                comment(4, line=None, original_line=None, position=None, subject_type="file"),
+            ]
+        )
+        self.assertEqual(len(calls), 1, result.stderr)
+        self.assertIn("skipping outdated comment 3", result.stdout)
+        self.assertEqual(
+            re.findall(r"codex-comment-id:example/repo#1:(\d+)", calls[0]["body"]), ["4"]
+        )
+
     def test_incomplete_comment_decode(self):
         for fault in ('"$REAL_JQ" "$@"; exit 9', """ "$REAL_JQ" "$@" | sed '$d'"""):
             with self.subTest(fault=fault):

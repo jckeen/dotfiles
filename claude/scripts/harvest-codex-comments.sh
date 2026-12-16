@@ -135,13 +135,24 @@ fi
 # workflow fails its run on the "could not" wording.
 # Validate all pages before processing any comments. Keep the lossless TSV
 # path for the shared classifier and sanitize only the displayed location.
+# GitHub requires user but permits explicit null (no attributable author).
+# Only ignore such records after checking the same fields as for named users.
 if ! rows="$(
   gh api "repos/$REPO/pulls/$PR/comments" --paginate 2>/dev/null |
     jq -sr --arg bot "$BOT" '
-      if length == 0 or any(.[]; type != "array") then error("invalid page") else . end
+      def positive_integer: type == "number" and (tostring | test("^[1-9][0-9]*$"));
+      def valid_comment:
+        type == "object" and has("user") and
+        (.user == null or (.user | type == "object" and
+          (.login | type == "string" and length > 0 and (test("[[:space:][:cntrl:]\ufffd]") | not)))) and
+        (.id | positive_integer) and
+        (.path | type == "string" and length > 0 and index("\u0000") == null and index("\ufffd") == null) and
+        (.body | type == "string" and index("\u0000") == null) and
+        (has("subject_type") == false or .subject_type == "line" or .subject_type == "file") and
+        all(.line, .original_line, .position; . == null or positive_integer);
+      if length == 0 or any(.[]; type != "array") then error("invalid page")
+      elif all(.[][]; valid_comment) then . else error("invalid comment") end
       | (.[][] | select(.user.login == $bot)
-        | if (.path | type != "string" or length == 0 or index("\u0000") != null or index("\ufffd") != null)
-          then error("invalid path") else . end
         | [ (.id|tostring), .path,
             (.path | gsub("[\t\r\n]"; " ")),
             ((.line // .original_line // 0)|tostring),

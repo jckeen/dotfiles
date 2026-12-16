@@ -323,8 +323,7 @@ assert() {
 
 snapshot_paths() (
   . "$SCRIPT_DIR/../gate-lib.sh" || exit 1
-  GATE_RUN_DIR="$SHIM_DIR"
-  gate_codex_changed_paths
+  GATE_RUN_DIR="$SHIM_DIR" gate_codex_changed_paths
 )
 for encoded in '\udcff' '\ufffd' '\ud800' '\u0000'; do
   printf '{"artifact":{"changed_paths":["ok","x%s"]}}\n' "$encoded" > "$SHIM_DIR/snapshot.json"

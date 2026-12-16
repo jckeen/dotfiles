@@ -467,6 +467,10 @@ The harvester uses the same rule to label findings for human review.
 Both callers encode each path as a single TSV field before classification.
 Both refuse paths containing the Unicode replacement character, even
 when literal. jq can produce that same character from invalid input.
+The shared receipt helper rejects ambiguous names before filtering assets
+or classifying documentation, including for clean-worktree requests.
+The harvester checks all comment records before filtering authors. A null
+author on an otherwise valid record cannot identify a bot and is skipped.
 A newline inside a filename cannot create another path. The harvester
 sanitizes displayed locations separately. The Codex gate applies the
 ordinary review rule to paths that require TSV escaping, even when the
