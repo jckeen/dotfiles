@@ -40,6 +40,7 @@ assert 'approval_policy="never"' in sys.argv and sys.argv[sys.argv.index('approv
 assert '--json' in sys.argv and '--output-schema' in sys.argv
 directory=Path(sys.argv[sys.argv.index('-o')+1]).parent
 if index<total: (capture/'transport-dir').write_text(str(directory))
+else: assert directory.samefile(Path(os.environ['TMPDIR']))
 thread='11111111-1111-4111-8111-111111111111'
 if index>1:
  assert 'model_context_window=872000' in sys.argv
@@ -97,6 +98,11 @@ export FIXTURE_MKTEMP
 cat > "$FIXTURE/bin/mktemp" <<'MKTEMP'
 #!/bin/sh
 case "$1" in
+  -t)
+    # Darwin can prefer the per-user temp directory over TMPDIR.
+    if [ "$#" -eq 2 ] && [ "$2" = codex-review.XXXXXX.json ]; then
+      set -- "$TMPDIR/codex-review.XXXXXX"
+    fi ;;
   /tmp/codex-review-err.XXXXXX|/tmp/codex-review-request.XXXXXX)
     set -- "$TMPDIR/${1##*/}" ;;
 esac

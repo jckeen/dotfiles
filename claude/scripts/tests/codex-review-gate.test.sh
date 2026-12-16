@@ -46,6 +46,11 @@ export FIXTURE_MKTEMP
 cat > "$SHIM_DIR/mktemp" <<'MKTEMP'
 #!/bin/sh
 case "$1" in
+  -t)
+    # Darwin can prefer the per-user temp directory over TMPDIR.
+    if [ "$#" -eq 2 ] && [ "$2" = codex-review.XXXXXX.json ]; then
+      set -- "$TMPDIR/codex-review.XXXXXX"
+    fi ;;
   /tmp/codex-review-err.XXXXXX|/tmp/codex-review-request.XXXXXX)
     set -- "$TMPDIR/${1##*/}" ;;
 esac
@@ -767,6 +772,8 @@ import ctypes
 import os
 import sys
 args = sys.argv[1:]
+if args == ['-t', 'codex-review.XXXXXX.json']:
+    sys.exit('review output could leave the fixture on Darwin')
 if len(args) == 1 and args[0].startswith('/'):
     template = ctypes.create_string_buffer(os.fsencode(args[0]))
     libc = ctypes.CDLL(None, use_errno=True)
