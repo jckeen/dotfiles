@@ -33,6 +33,7 @@ class SyncTests(unittest.TestCase):
         self.tools = self.root / "tools"
         self.tools.mkdir()
         self.shell_options = []
+        self.sync = SYNC
         self.calls = self.root / "calls"
         self.cli = self.tools / "claude"
         self.cli.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/calls"\n')
@@ -45,7 +46,7 @@ class SyncTests(unittest.TestCase):
     def check(self, *warnings, calls=(), success=False, locale="C"):
         self.calls.write_text("")
         result = subprocess.run(
-            [self.tools / "bash", *self.shell_options, SYNC],
+            [self.tools / "bash", *self.shell_options, self.sync],
             cwd=self.root,
             env=dict(
                 LC_ALL=locale,
@@ -130,7 +131,7 @@ class SyncTests(unittest.TestCase):
                 self.manifest.write_text("# Unicode — 日本語\n# [GLOBAL] — x\r\n a@m\t# 🦊")
                 self.check(calls=["plugin install a@m"], success=True, locale=locale)
 
-    def test_unicode_comments_preserve_scope_and_active_veto(self):
+    def test_unicode_comments_preserve_scope(self):
         self.manifest.write_text("# removed: a@m\n# [Per-Project] — 日本語\r\na@m # note ➜")
         for locale in ("C", "C.UTF-8"):
             self.check(
@@ -138,6 +139,43 @@ class SyncTests(unittest.TestCase):
                 success=True,
                 locale=locale,
             )
+
+    def test_unicode_prose_does_not_set_scope_or_block_global_fallback(self):
+        self.shell_options = ["-O", "nocasematch", "-O", "extglob"]
+        for python in (True, False):
+            if not python:
+                self.python.unlink()
+            for locale in ("C", "C.UTF-8"):
+                with self.subTest(python=python, locale=locale):
+                    self.manifest.write_text(
+                        "# [GLOBAL] (unlike [per-project])\r\n#\u00a0[notes]\n"
+                        "# → [per-project]\n#\u2003[global notes]\n# 日本語\nnew@m"
+                    )
+                    self.check(calls=["plugin install new@m"], success=True, locale=locale)
+
+    def test_duplicate_entries_do_not_repeat_actions(self):
+        self.settings.write_text('{"enabledPlugins":{"first@m":true}}')
+        self.manifest.write_text("# [Per-Project]\nfirst@m\nfirst@m # still active\n")
+        self.check(calls=["plugin disable --scope user first@m"], success=True)
+        self.manifest.write_text(
+            "new@m\nnew@m\n# [per-project]\nother@m\n#\u00a0[notes]\nother@m\n"
+        )
+        self.check(
+            calls=[
+                "plugin install new@m",
+                "plugin install other@m",
+                "plugin disable --scope user other@m",
+            ],
+            success=True,
+        )
+
+    def test_conflicting_scopes_block_all_actions_and_report_removals(self):
+        for first, second in (("GLOBAL", "Per-Project"), ("per-project", "global")):
+            with self.subTest(first=first):
+                self.manifest.write_text(
+                    f"# [{first}]\nfirst@m\n# [{second}]\nfirst@m\n" + REMOVALS
+                )
+                self.check("manifest", "old@m", "other@m")
 
     def test_missing_python(self):
         self.python.unlink()
@@ -337,6 +375,42 @@ runpy.run_path(sys.argv[0], run_name="__main__")
                     awk.write_text("#!/bin/sh\n" + command + "\n")
                     awk.chmod(0o700)
                 self.check("old@m", "other@m")
+
+    def test_scope_disagreement_with_complete_output_blocks_every_action(self):
+        # A complete-looking scope stream can still omit a real project ID.
+        awk = self.tools / "awk"
+        real = awk.resolve()
+        awk.unlink()
+        awk.write_text(f'#!/bin/sh\n"{real}" "$@" | grep -vx first@m\n')
+        awk.chmod(0o700)
+        self.registry.write_text('{"plugins":{"old@m":[{}],"other@m":[{}]}}')
+        self.check("manifest", "old@m", "other@m")
+
+    def test_selection_must_match_every_active_decision(self):
+        selection = self.root / ".config/dotfiles/services"
+        selection.parent.mkdir(parents=True)
+        selection.write_text("services=claude\n")
+        # Deselection must never turn an active ID into a pending removal.
+        self.registry.write_text('{"plugins":{"skip@openai-codex":[{}]}}')
+        self.manifest.write_text(
+            "# removed: skip@openai-codex\nnew@m\nskip@openai-codex\n" + REMOVALS
+        )
+        self.check(calls=["plugin install new@m"], success=True)
+
+        checkout = self.root / "checkout"
+        self.sync = checkout / "claude/scripts" / SYNC.name
+        self.sync.parent.mkdir(parents=True)
+        for name in (SYNC.name, "checker-lib.sh", "sync-plugin-state.py"):
+            shutil.copy2(SYNC.parent / name, self.sync.parent / name)
+        shutil.copy2(SYNC.parents[2] / "lib-checks.sh", checkout)
+        services = SYNC.parents[2] / "lib-services.sh"
+        for output in ("!", "new@m new@m !", "new@m skip@openai-codex !", "! new@m !"):
+            with self.subTest(output=output):
+                (checkout / services.name).write_text(
+                    services.read_text()
+                    + f"\nservices_filter_plugins() {{ cat >/dev/null; printf '%s\\n' {output}; }}\n"
+                )
+                self.check("manifest", "old@m", "other@m")
 
     def test_silent_flag_validator(self):
         awk = self.tools / "awk"

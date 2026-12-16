@@ -88,37 +88,74 @@ if ! manifest_text="$( { cat -- "$MANIFEST" && printf '\001'; } | LC_ALL=C tr '\
 fi
 manifest_text="${manifest_text%$'\001'}"$'\n'
 [[ "$manifest_text" != *$'\001'* ]] || invalid=1
-removed=()
-active_all=""
-collect_manifest() {
-  local LC_ALL=C line p
-  # Use setup's ID grammar. Unicode text in comments is fine, but the
-  # hook's JS whitespace after # can hide a directive from C-locale awk.
-  local id='[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9_][a-zA-Z0-9_.-]*'
-  local space=$'\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf'
-  local ambiguous="^[[:space:]]*#[[:space:]]*($space)([[:space:]]|$space)*(\\[|removed:)"
-  while IFS= read -r line; do
-    if [[ "$line" =~ ^[[:space:]]*#[[:space:]]*removed:[[:space:]]*($id)[[:space:]]*$ ]]; then
-      removed+=("${BASH_REMATCH[1]}")
-      continue
-    fi
-    if [[ "$line" =~ $ambiguous || "$line" =~ ^[[:space:]]*#[[:space:]]*removed: ]]; then
-      invalid=1
-    fi
-    p="${line%%#*}"
-    [[ "$p" =~ ^[[:space:]]*$ ]] && continue
-    if [[ "$p" =~ ^[[:space:]]*($id)[[:space:]]*$ ]]; then
-      active_all+="${BASH_REMATCH[1]}"$'\n'
-    else
-      invalid=1
-    fi
-  done <<<"$manifest_text"
-}
-collect_manifest
 case ",$selected_services," in
   *,claude,*) ;;
   *) exit 0 ;;
 esac
+
+# One event per validated ID. Keep the complete per-project sequence for
+# comparison with setup, but never plan two actions for the same entry.
+removed=()
+wanted=()
+projects=()
+active_all=""
+per_project=""
+record_plugin() {
+  local kind="$1" id="$2" previous=global
+  if [[ "$kind" == removed ]]; then
+    removed+=("$id")
+    return
+  fi
+  if [[ $'\n'"$active_all" == *$'\n'"$id"$'\n'* ]]; then
+    if [[ $'\n'"$per_project" == *$'\n'"$id"$'\n'* ]]; then previous=project; fi
+    [[ "$kind" == "$previous" ]] || invalid=1
+  else
+    active_all+="$id"$'\n'
+    # Match setup's selection rule and verify it with the shared filter below.
+    if [[ "$id" != *@openai-codex ]] || DOTFILES_SELECTED_SERVICES="$selected_services" service_selected codex; then
+      wanted+=("$id")
+      if [[ "$kind" == project ]]; then projects+=("$id"); fi
+    fi
+  fi
+  if [[ "$kind" == project ]]; then per_project+="$id"$'\n'; fi
+}
+
+collect_manifest() {
+  local LC_ALL=C line p section=global consumed=0
+  local id='[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9_][a-zA-Z0-9_.-]*'
+  local global='[Gg][Ll][Oo][Bb][Aa][Ll]'
+  local project='[Pp][Ee][Rr]-[Pp][Rr][Oo][Jj][Ee][Cc][Tt]'
+  # Non-ASCII JS whitespace can hide real directives from C-locale awk.
+  # Bracketed prose such as [notes] is never a section marker.
+  local space=$'\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf'
+  local prefix='^[[:space:]]*#[[:space:]]*'
+  local directive="\\[($global|$project)\\]"
+  local ambiguous="$prefix($space)([[:space:]]|$space)*($directive|removed:)"
+  while IFS= read -r line; do
+    consumed=$((consumed + ${#line} + 1))
+    if [[ "$line" =~ $prefix$directive ]]; then
+      case "${BASH_REMATCH[1]}" in
+        [Gg]*) section=global ;;
+        *) section=project ;;
+      esac
+    elif [[ "$line" =~ ${prefix}removed:[[:space:]]*($id)[[:space:]]*$ ]]; then
+      record_plugin removed "${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ $ambiguous || "$line" =~ ${prefix}removed: ]]; then
+      invalid=1
+    else
+      p="${line%%#*}"
+      [[ "$p" =~ ^[[:space:]]*$ ]] && continue
+      if [[ "$p" =~ ^[[:space:]]*($id)[[:space:]]*$ ]]; then
+        record_plugin "$section" "${BASH_REMATCH[1]}"
+      else
+        invalid=1
+      fi
+    fi
+  done <<<"$manifest_text"
+  # A here-string adds one newline. A partial read cannot authorize action.
+  (( consumed == ${#manifest_text} + 1 ))
+}
+collect_manifest || invalid=1
 
 # An active entry always wins over a removal, even if deselected.
 pending=()
@@ -129,36 +166,25 @@ for p in "${removed[@]}"; do
   seen+="$p"$'\n'
 done
 
-# Both filters must consume the last record. Pick a marker outside the
-# manifest and strip it before accepting any IDs for the CLI.
-marker=__scope_end__
-while [[ "$active_all" == *"$marker"* ]]; do marker+="$marker"; done
-checked_selection() {
-  local output
-  output="$(services_filter_plugins "$selected_services" && printf .)" || return 1
-  [[ $'\n'"$output" == *$'\n'"$marker"$'\n.' ]] || return 1
-  output=${output%"$marker"$'\n.'}
-  [[ "$output" != *"$marker"* ]] || return 1
-  printf '%s' "$output"
+# Both existing parsers must agree with the plan. Compare all output,
+# including a final non-ID marker, before trusting even an empty result.
+check_plan() {
+  local scope selected expected
+  scope="$(printf '%s# [per-project]\n!\n' "$manifest_text" |
+    LC_ALL=C manifest_per_project_plugins | LC_ALL=C tr '\000' '\001' && printf .)" || return 1
+  [[ "$scope" == "$per_project"$'!\n.' ]] || return 1
+  selected="$(printf '%s!\n' "$active_all" | services_filter_plugins "$selected_services" |
+    LC_ALL=C tr '\000' '\001' && printf .)" || return 1
+  expected="$(printf '%s\n' "${wanted[@]}" '!')" || return 1
+  [[ "$selected" == "$expected"$'\n.' ]]
 }
-if (( invalid )) || ! selected="$(printf '%s%s\n' "$active_all" "$marker" | checked_selection)" ||
-   ! per_project="$(printf '%s# [per-project]\n%s\n' "$manifest_text" "$marker" |
-       LC_ALL=C manifest_per_project_plugins | checked_selection)"; then
+if (( invalid )) || ! check_plan; then
   echo "✘ Cannot determine plugin scopes from manifest" >&2
   for p in "${pending[@]}"; do
     echo "✘ $p is marked removed but was not checked" >&2
   done
   exit 1
 fi
-wanted=()
-while IFS= read -r p; do
-  [[ -z "$p" ]] || wanted+=("$p")
-done <<<"$selected"
-
-projects=()
-while IFS= read -r p; do
-  [[ -z "$p" ]] || projects+=("$p")
-done <<<"$per_project"
 
 # The helper answers in request order, never by copying JSON keys into a
 # shell list. K plus one bit per ID means known, F nonregular, U unknown.

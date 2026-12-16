@@ -5,5 +5,6 @@
   links no longer count as absent files.
 - Python 3 is required for these checks, including on a fresh machine.
   Global-only installs retain the fallback to the Claude CLI.
-- Sync refuses ambiguous manifest whitespace and malformed IDs before calling
-  the CLI. Unicode prose in comments remains supported.
+- Sync processes duplicate entries once and refuses conflicting scopes,
+  ambiguous directives and malformed IDs before calling the CLI. Unicode
+  prose in comments, including bracketed notes, remains supported.
