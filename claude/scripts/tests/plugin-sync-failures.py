@@ -94,6 +94,7 @@ class SyncTests(unittest.TestCase):
             b"[]",
             b'{"enabledPlugins":null}',
             b'{"enabledPlugins":{"first@m":1}}',
+            b'{"enabledPlugins":{"first@m":null}}',
             b'{"other":NaN}',
             "{}".encode("utf-16"),
             b"\xef\xbb\xbf{}",
@@ -262,10 +263,10 @@ exec "{real}" "$@"
                 self.python.chmod(0o700)
                 self.check("old@m")
 
-    def test_conflicting_repeated_decisions(self):
+    def test_excess_bits_after_deduplication(self):
         self.manifest.write_text("# [per-project]\nold@m\nold@m\n")
         self.python.unlink()
-        for frame in ("K10:K00:end", "K11:K10:end"):
+        for frame in ("K10:K0:end", "K1:K10:end"):
             with self.subTest(frame=frame):
                 self.python.write_text(f"#!/bin/sh\nprintf '{frame}\\n'\n")
                 self.python.chmod(0o700)
@@ -404,7 +405,13 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             shutil.copy2(SYNC.parent / name, self.sync.parent / name)
         shutil.copy2(SYNC.parents[2] / "lib-checks.sh", checkout)
         services = SYNC.parents[2] / "lib-services.sh"
-        for output in ("!", "new@m new@m !", "new@m skip@openai-codex !", "! new@m !"):
+        for output in (
+            "!",
+            "new@m !",
+            "new@m new@m old@m other@m !",
+            "new@m skip@openai-codex old@m other@m !",
+            "! new@m old@m other@m !",
+        ):
             with self.subTest(output=output):
                 (checkout / services.name).write_text(
                     services.read_text()
@@ -412,18 +419,23 @@ runpy.run_path(sys.argv[0], run_name="__main__")
                 )
                 self.check("manifest", "old@m", "other@m")
 
-    def test_silent_flag_validator(self):
-        awk = self.tools / "awk"
-        real = awk.resolve()
-        awk.unlink()
-        self.manifest.write_text(PROJECT)
-        awk.write_text(f"""#!/bin/sh
-if [ -e "$HOME/started" ]; then cat >/dev/null; exit 0; fi
-: > "$HOME/started"
-exec "{real}" "$@"
-""")
-        awk.chmod(0o700)
-        self.check("settings.json")
+    def test_removals_respect_selected_services(self):
+        selection = self.root / ".config/dotfiles/services"
+        selection.parent.mkdir(parents=True)
+        selection.write_text("services=claude\n")
+        self.registry.write_text('{"plugins":{"skip@openai-codex":[{}],"old@m":[{}]}}')
+        removed = "# removed: skip@openai-codex\n"
+        self.manifest.write_text(removed + REMOVALS)
+        self.check(calls=["plugin uninstall --scope user old@m"], success=True)
+        self.manifest.write_text(removed)
+        self.check(success=True)
+        selection.write_text("services=claude,codex\n")
+        self.check(calls=["plugin uninstall --scope user skip@openai-codex"], success=True)
+        selection.write_text("services=claude\n")
+        self.python.unlink()
+        self.check(success=True)
+        self.manifest.write_text(removed + "new@m\n")
+        self.check(calls=["plugin install new@m"], success=True)
 
     def test_registry_changes_while_settings_open(self):
         self.on_open(

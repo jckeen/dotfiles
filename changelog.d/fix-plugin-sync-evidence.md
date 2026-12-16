@@ -2,7 +2,11 @@
 
 - Sync reports pending removals it cannot evaluate and fails when it cannot
   verify selected per-project settings. Inaccessible directories and broken
-  links no longer count as absent files.
+  links no longer count as absent files. Sync leaves plugins for deselected
+  services installed, even when the manifest marks them removed.
+- Registry and settings reads are limited to 1 MiB per file. A null
+  `enabledPlugins` map or null setting for a selected per-project plugin
+  fails the enablement check.
 - Python 3 is required for these checks, including on a fresh machine.
   Global-only installs retain the fallback to the Claude CLI.
 - Sync processes duplicate entries once and refuses conflicting scopes,

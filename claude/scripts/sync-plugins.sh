@@ -31,7 +31,7 @@
 # may have installed plugins of their own that the manifest never listed. To
 # retire a plugin on every machine, replace its line with a whole-line comment
 # `# removed: <plugin>@<marketplace>`; this script then uninstalls its
-# USER-scope install. An active manifest line for the same id wins.
+# USER-scope install when its services are selected. An active line wins.
 
 set -eo pipefail
 # Inherited matching options must not change removal or service eligibility.
@@ -93,6 +93,12 @@ case ",$selected_services," in
   *) exit 0 ;;
 esac
 
+# Match setup's selection rule for every action, including uninstalls.
+# Claude was checked above. The shared filter verifies the full plan below.
+eligible() {
+  [[ "$1" != *@openai-codex ]] || DOTFILES_SELECTED_SERVICES="$selected_services" service_selected codex
+}
+
 # One event per validated ID. Keep the complete per-project sequence for
 # comparison with setup, but never plan two actions for the same entry.
 removed=()
@@ -111,8 +117,7 @@ record_plugin() {
     [[ "$kind" == "$previous" ]] || invalid=1
   else
     active_all+="$id"$'\n'
-    # Match setup's selection rule and verify it with the shared filter below.
-    if [[ "$id" != *@openai-codex ]] || DOTFILES_SELECTED_SERVICES="$selected_services" service_selected codex; then
+    if eligible "$id"; then
       wanted+=("$id")
       if [[ "$kind" == project ]]; then projects+=("$id"); fi
     fi
@@ -159,11 +164,11 @@ collect_manifest || invalid=1
 
 # An active entry always wins over a removal, even if deselected.
 pending=()
-seen=$'\n'"$active_all"
+candidates="$active_all"
 for p in "${removed[@]}"; do
-  [[ "$seen" == *$'\n'"$p"$'\n'* ]] && continue
-  pending+=("$p")
-  seen+="$p"$'\n'
+  [[ $'\n'"$candidates" == *$'\n'"$p"$'\n'* ]] && continue
+  candidates+="$p"$'\n'
+  if eligible "$p"; then pending+=("$p"); fi
 done
 
 # Both existing parsers must agree with the plan. Compare all output,
@@ -173,9 +178,9 @@ check_plan() {
   scope="$(printf '%s# [per-project]\n!\n' "$manifest_text" |
     LC_ALL=C manifest_per_project_plugins | LC_ALL=C tr '\000' '\001' && printf .)" || return 1
   [[ "$scope" == "$per_project"$'!\n.' ]] || return 1
-  selected="$(printf '%s!\n' "$active_all" | services_filter_plugins "$selected_services" |
+  selected="$(printf '%s!\n' "$candidates" | services_filter_plugins "$selected_services" |
     LC_ALL=C tr '\000' '\001' && printf .)" || return 1
-  expected="$(printf '%s\n' "${wanted[@]}" '!')" || return 1
+  expected="$(printf '%s\n' "${wanted[@]}" "${pending[@]}" '!')" || return 1
   [[ "$selected" == "$expected"$'\n.' ]]
 }
 if (( invalid )) || ! check_plan; then
@@ -188,24 +193,12 @@ fi
 
 # The helper answers in request order, never by copying JSON keys into a
 # shell list. K plus one bit per ID means known, F nonregular, U unknown.
-# An empty request has exactly one answer. Repeated IDs must get the
-# same decision without changing their order or count in the manifest.
+# Each request contains unique IDs. An empty request has only one answer.
 valid_flags() {
-  local flags="$1" confirmed
-  shift
-  if (( $# == 0 )); then [ "$flags" = K ]; return; fi
+  local flags="$1" size="$2"
+  if (( size == 0 )); then [ "$flags" = K ]; return; fi
   case "$flags" in F|U) return 0 ;; esac
-  (( ${#flags} == $# + 1 )) || return 1
-  confirmed="$(printf '%s\n' "$flags" "$@" | LC_ALL=C awk '
-    NR == 1 { bits = $0; next }
-    {
-      id = "id:" $0
-      bit = substr(bits, NR, 1)
-      if (id in seen && seen[id] != bit) exit 1
-      seen[id] = bit
-    }
-    END { if (NR != length(bits)) exit 1; print "complete" }
-  ')" && [ "$confirmed" = complete ]
+  (( ${#flags} == size + 1 ))
 }
 
 # Bash drops NULs and strips trailing newlines in command substitution.
@@ -227,8 +220,8 @@ elif result="$(printf '%s\0' "${wanted[@]}" "${pending[@]}" "${projects[@]}" |
      [[ "$result" == *"$frame_end" && "${result%"$frame_end"}" =~ ^(K[01]*|F|U):(K[01]*|F|U):end$ ]]; then
   registry="${BASH_REMATCH[1]}"
   settings="${BASH_REMATCH[2]}"
-  if ! valid_flags "$registry" "${wanted[@]}" "${pending[@]}" ||
-     ! valid_flags "$settings" "${projects[@]}"; then
+  if ! valid_flags "$registry" "$count" ||
+     ! valid_flags "$settings" "${#projects[@]}"; then
     registry=U
     settings=U
   fi
