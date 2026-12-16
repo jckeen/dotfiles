@@ -314,9 +314,14 @@ gate_codex_instruction_surface() {
   pattern+='|frontend-architect|growth-strategist|launch-operator|package-scout|perf-accessibility|product-strategist|qa-lead'
   pattern+='|repo-scout|schema-reviewer|security-reviewer|sme-context|sme-evals|sme-models|sme-mods|sme-skills|sme-workflows'
   pattern+='|test-architect|test-writer|trust-safety|ux-reviewer)\.md$'
-  # Read the full list without a here-string temporary file. Treat matcher
-  # errors conservatively so a failed scan cannot grant a self-review.
-  printf '%s\n' "$1" | grep -E "$pattern" >/dev/null || [[ ${PIPESTATUS[0]} != 0 || ${PIPESTATUS[1]} != 1 ]]
+  # Inspect both statuses even under errexit. Only a completed match
+  # may reach the operator override. A normal nonmatch returns 1.
+  ! printf '%s\n' "$1" | grep -E "$pattern" >/dev/null
+  case "${PIPESTATUS[0]}:${PIPESTATUS[1]}" in
+    0:0) return 0 ;;
+    0:1) return 1 ;;
+    *)   return 2 ;;
+  esac
 }
 
 gate_assert_unchanged() {

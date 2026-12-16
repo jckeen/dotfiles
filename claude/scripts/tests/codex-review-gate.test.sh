@@ -414,6 +414,26 @@ for failure in 2 127; do
   GATE="$stale/codex-review-gate.sh" check "classifier exit $failure stops review" 2 "classifier failed" --uncommitted --no-issues --require
   assert "classifier exit $failure prevents dispatch" '[ ! -e "$CODEX_FAKE_DIR/invoked" ]'
 done
+# Fail each side of the actual policy pipeline, even after a match.
+for failure in grep printf; do
+  cp "$SCRIPT_DIR/../gate-lib.sh" "$stale/gate-lib.sh" || exit 1
+  cat >> "$stale/gate-lib.sh" <<'SH'
+grep() {
+  if [[ ${FUNCNAME[1]} == gate_codex_instruction_surface && $FAULT == grep ]]; then
+    cat >/dev/null
+    return 2
+  fi
+  command grep "$@"
+}
+printf() {
+  builtin printf "$@" || return 1
+  [[ ${FUNCNAME[1]} != gate_codex_instruction_surface || $FAULT != printf ]]
+}
+SH
+  FAULT="$failure" CODEX_GATE_ALLOW_INSTRUCTION_DIFF=1 GATE="$stale/codex-review-gate.sh" \
+    check "$failure failure blocks even an authorized review" 2 "classifier failed" --uncommitted --no-issues --require
+  assert "$failure failure prevents dispatch" '[ ! -e "$CODEX_FAKE_DIR/invoked" ]'
+done
 rm -rf "$R"
 
 # A separator inside a Git filename cannot create a second changed path.
