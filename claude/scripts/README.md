@@ -653,6 +653,57 @@ Getting started:
 7. **Morning review**: `./review-and-push.sh /path/to/repo` (AI reviews changes, prompts before push)
 8. **Schedule with cron** when you trust the workflow (see Scheduling section above)
 
+## Daily branch and settings reports
+
+Install `gh-bootstrap.sh`, `git-hygiene.sh`, `hygiene-cron.sh`, its sibling
+Python modules and the service unit together. The timer checks the exit
+status, counts and end marker from `gh-bootstrap.sh --check --all DIR --records`.
+A failed settings check preserves `~/.local/state/hygiene/status.json`,
+allows independent reports and fails the run. Check timestamps and `cron.log`.
+`hygiene-status.sh --status` lists skips separately and reports unavailable
+settings without jq. Large summaries need no temporary file.
+
+Only one unambiguous GitHub.com HTTPS or Git SSH origin qualifies. The
+timer verifies response identity and field types. It skips unsupported,
+rewritten or URL-less origins and unavailable settings, omitting directories
+without an origin. Interactive settings commands are unchanged. Keep state
+private and stable. The timer refuses linked log and status files, ignores
+Git trace destinations and replaces snapshots atomically.
+
+The scheduled reports require Linux with a visible `/proc`. Run trusted
+foreground helpers that keep descendants in their process group. Each
+stage has a deadline. The supervisor limits combined captured output and
+diagnostics per helper to the byte budget in `hygiene_supervisor.py`.
+Branch audit streams directly to the log. On timeout or capture overflow
+the supervisor discards buffered output and stops its own group.
+A failed settings or branch scan makes the run fail. A completed audit
+with repository errors still permits expiry reporting. Failure to start
+or finish the audit stops the run before expiry. Scheduled audits require
+Git on PATH even for an empty directory. The scan root must be readable
+and searchable. Git runs from the caller’s directory. Expirable entries need
+a directory in the private archive with a recovery file and a checkout
+containing a regular Git metadata file. An unavailable worktree helper
+or discovery error preserves the affected snapshot and logs the failure.
+Release and archive identities must remain distinct after invalid UTF-8
+bytes become replacement characters for display.
+Output errors, cancellation or uncertain cleanup stop further scans.
+After the helper exits, the supervisor checks that its group is gone.
+Slow zombie reaping or a reused group ID can stop the run conservatively.
+A detached process that closes the report pipes can escape detection.
+The systemd service timeout bounds the whole run, including publication.
+Reload the user service manager after installing the updated unit.
+
+Branch inventory covers immediate directories, including hidden ones,
+and skips directory symlinks. The settings scan follows the existing
+`--all` scope of visible directories, including directory symlinks.
+Audit and dry runs report local branch tips only. Live clean and prune
+requests are paused until exclusive access can be established.
+The timer disables Git transports and lazy fetching for local worktree
+reports. Missing promised objects can leave a checkout marked for retention.
+
+Inventory and expiry publish separately. Failed writes stop the timer.
+Inspect any leftover temporary files before retrying. The timer refuses reuse.
+
 ## Worktree lifecycle
 
 `worktree-lifecycle.py inventory --repo /path/to/repo` reports task worktrees

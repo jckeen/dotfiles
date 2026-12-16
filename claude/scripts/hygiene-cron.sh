@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
 # hygiene-cron — daily systemd-fired wrapper that:
 #   1. Runs `gh-bootstrap --check --all ~/dev`, writes JSON status for hooks
-#   2. Runs `git-hygiene prune ~/dev --yes --gh` — deletes only safely-dead
-#      local branches (see git-hygiene.sh for the SAFE class), logs each
-#      deletion with its SHA, and pushes an ntfy summary when ≥1 was deleted.
-#      The summary carries counts only — ntfy topics are effectively public,
-#      so repo and branch names stay in the local log.
+#   2. Reports observed branch tips locally. Deletion is paused.
 #   3. Runs `worktree-lifecycle.py expire` in REPORT MODE ONLY over the
-#      retired-worktree archive, after the prune, and
+#      retired-worktree archive, after the audit, and
 #      writes retired-worktrees.json for `hygiene-status.sh`. The timer never
 #      passes --apply: removing a retired checkout needs the operator's cleanup
 #      authorization. The report asserts --trust-process-manager so its
@@ -19,22 +15,17 @@
 #          --older-than 30d --trust-process-manager --apply
 #
 # Triggered by git-hygiene.timer. Logs to ~/.local/state/hygiene/cron.log;
-# the last run's deletions land in last-prune.tsv, all of them in deletions.tsv
-# (repo, branch, sha, reason — recover with `git branch <name> <sha>`).
+# historical last-prune.tsv and deletions.tsv remain available for recovery.
+# HYGIENE_DELETE and HYGIENE_GH_CHECK cannot re-enable deletion.
 #
 # Env:
-#   HYGIENE_DELETE=0      audit + status only; skip the prune (default: on)
-#   HYGIENE_GH_CHECK=0    prune without the GitHub merged-PR check (default: on)
 #   HYGIENE_DEV_DIR       root scanned (default: ~/dev)
 #   HYGIENE_EXPIRE_WINDOW retired-worktree report window (default: 30d)
 #   HYGIENE_SCRIPT_DIR    where gh-bootstrap.sh / git-hygiene.sh live
 #                         (default: $HYGIENE_DEV_DIR/dotfiles; tests point it at
 #                         a stub directory)
-#   NTFY_TOPIC / NTFY_SERVER  as for ntfy-awaiting-input.sh; NTFY_TOPIC falls
-#                         back to the settings.json env block (systemd units do
-#                         not inherit the Claude env)
-
 set -uo pipefail
+[[ -n "${HOME:-}" ]] || exit 74
 
 DEV_DIR="${HYGIENE_DEV_DIR:-$HOME/dev}"
 # State file is XDG-neutral (not under ~/.claude/) so Codex/Claude/CLI all share one source
@@ -43,117 +34,117 @@ LOG_DIR="$HOME/.local/state/hygiene"
 LOG_FILE="$LOG_DIR/cron.log"
 SCRIPT_DIR="${HYGIENE_SCRIPT_DIR:-$DEV_DIR/dotfiles}"
 
-mkdir -p "$LOG_DIR"
+# Never append Git diagnostics to a recovery ledger from a child process.
+for trace in "${!GIT_TRACE@}"; do unset "$trace" || exit 74; done
+# Unsetting alone restores trace2 targets from the user Git configuration.
+export GIT_TRACE2=0 GIT_TRACE2_EVENT=0 GIT_TRACE2_PERF=0
+umask 077
+# Resolve the launcher itself. The suffix protects trailing newlines in its directory.
+here="$(python3 -IBS -c '
+import os, pathlib, sys
+sys.stdout.buffer.write(os.fsencode(pathlib.Path(sys.argv[1]).resolve(strict=True).parent) + b"/.")
+' "${BASH_SOURCE[0]}")" || exit 74
+[[ "$here" == /*/. ]] || exit 74
+reports="$here/hygiene_reports.py"
+mkdir -p "$LOG_DIR" || exit 74
 
 now_iso() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
 
-# Push a summary via ntfy. Mirrors ntfy-awaiting-input.sh: https-only server
-# matching a strict pattern, topic charset [A-Za-z0-9_-], body sanitized and
-# piped (never an argv), silent skip on any validation miss. Body on stdin.
-notify_ntfy() {
-  local title="$1"
-  local server="${NTFY_SERVER:-https://ntfy.sh}" topic="${NTFY_TOPIC:-}"
-  if [[ -z "$topic" && -r "$HOME/.claude/settings.json" ]] && command -v jq >/dev/null 2>&1; then
-    topic=$(jq -r '.env.NTFY_TOPIC // empty' "$HOME/.claude/settings.json" 2>/dev/null || true)
+# The state directory is private and stable during a run. Refuse reverse
+# aliases too, including a ledger symlink whose target does not yet exist.
+for ledger in "$LOG_DIR/last-prune.tsv" "$LOG_DIR/deletions.tsv"; do
+  [[ ! -L "$ledger" ]] || exit 74
+done
+[[ ! -L "$LOG_FILE" && ( ! -e "$LOG_FILE" || -f "$LOG_FILE" ) ]] || exit 74
+exec 9>>"$LOG_FILE" || exit 74
+if ! ready="$(python3 -IBS - "$LOG_FILE" <<'PYTHON'
+import os
+import stat
+import sys
+
+log = os.fstat(9)
+if (stat.S_ISREG(log.st_mode) and log.st_nlink == 1 and log.st_uid == os.geteuid()
+        and os.path.samestat(log, os.lstat(sys.argv[1]))):
+    print("ready")
+PYTHON
+)" || [[ "$ready" != ready ]]; then
+  exit 74
+fi
+exec >&9 2>&1 9>&- || exit 74
+log() { printf '%s\n' "$@" || exit 74; }
+log "" "═══ hygiene-cron $(now_iso) ═══"
+
+[[ -d "$DEV_DIR" && -r "$DEV_DIR" && -x "$DEV_DIR" ]] || { log "scan root unavailable"; exit 74; }
+
+# Layer A — check-only even with an older producer. Machine records stay
+# in a byte pipe. The shell receives only the publication acknowledgement.
+log "── gh-bootstrap --check --all $DEV_DIR --records ──"
+drift_status=0
+if ! written="$(python3 -IBS "$reports" "$STATE_FILE" "$DEV_DIR" "$SCRIPT_DIR/gh-bootstrap.sh")"; then
+  log "cannot write hygiene status"
+  exit 74
+fi
+case "$written" in
+  written) log "wrote $STATE_FILE" ;;
+  unavailable)
+    log "repository settings check failed; status not updated"
+    drift_status=1 ;;
+  *) log "cannot verify hygiene status"; exit 74 ;;
+esac
+
+# Inventory and expiry must never obtain missing objects from a promisor.
+# Disable transports too for Git releases without GIT_NO_LAZY_FETCH.
+export GIT_ALLOW_PROTOCOL='' GIT_NO_LAZY_FETCH=1
+
+# Keep helper failure separate from failure to publish a completed report.
+# Open the temporary name exclusively. A leftover file needs inspection.
+worktree_helper="$SCRIPT_DIR/claude/scripts/worktree-lifecycle.py"
+publish_report() {
+  local name=$1 result
+  shift
+  if ! result="$(python3 -IBS "$reports" "$LOG_DIR" "$name" "$worktree_helper" "$@")"; then
+    log "cannot publish $LOG_DIR/$name; inspect the output directory"
+    exit 74
   fi
-  if [[ -z "$topic" ]]; then
-    echo "ntfy: NTFY_TOPIC unset — summary not sent"; cat >/dev/null; return 0
-  fi
-  local server_re='^https://[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9_/-]*)?$'
-  if ! [[ "$server" =~ $server_re && "$topic" =~ ^[A-Za-z0-9_-]+$ ]]; then
-    echo "ntfy: NTFY_SERVER/NTFY_TOPIC failed validation — summary not sent"; cat >/dev/null; return 0
-  fi
-  if tr -cd '[:print:]\n' | head -c 2000 | curl -s -o /dev/null --max-time 15 \
-       -H "Title: $title" -H "Priority: default" -H "Tags: broom" \
-       --data-binary "@-" "${server}/${topic}"; then
-    echo "ntfy: summary sent"
-  else
-    echo "ntfy: send failed (curl exit $?)"
-  fi
+  case "$result" in
+    written) log "wrote $LOG_DIR/$name" ;;
+    unavailable) log "worktree $1 unavailable; previous snapshot retained" ;;
+    *) log "cannot verify $LOG_DIR/$name"; exit 74 ;;
+  esac
 }
 
-# Append all output to the log file
-exec >>"$LOG_FILE" 2>&1
-echo
-echo "═══ hygiene-cron $(now_iso) ═══"
-
-# Layer A — daily drift check
-echo "── gh-bootstrap --check --all $DEV_DIR ──"
-check_output=$("$SCRIPT_DIR/gh-bootstrap.sh" --check --all "$DEV_DIR" 2>&1 || true)
-echo "$check_output"
-
-# Parse output for drifted repos (lines containing "drift:")
-mapfile -t drifted < <(echo "$check_output" | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' | grep -E ' — [0-9]+ drift:' | awk -F' — ' '{print $1}' | sed 's/^[^A-Za-z0-9]*//')
-drift_count=${#drifted[@]}
-
-# Build JSON status
-{
-  echo "{"
-  echo "  \"checked_at\": \"$(now_iso)\","
-  echo "  \"dev_dir\": \"$DEV_DIR\","
-  echo "  \"drift_count\": $drift_count,"
-  echo "  \"drifted_repos\": ["
-  for i in "${!drifted[@]}"; do
-    sep=","; [[ $i -eq $((drift_count-1)) ]] && sep=""
-    echo "    \"${drifted[$i]}\"$sep"
-  done
-  echo "  ]"
-  echo "}"
-} > "$STATE_FILE"
-echo "wrote $STATE_FILE (drift_count=$drift_count)"
-
-# Worktree disposition is separate from GitHub settings drift. Inventory is
-# read-only: the timer never releases or removes another session's worktree.
-worktree_helper="$SCRIPT_DIR/claude/scripts/worktree-lifecycle.py"
-if [[ -f "$worktree_helper" ]] && command -v python3 >/dev/null 2>&1; then
-  if python3 "$worktree_helper" inventory --root "$DEV_DIR" > "$LOG_DIR/worktrees.json.tmp"; then
-    mv "$LOG_DIR/worktrees.json.tmp" "$LOG_DIR/worktrees.json"
-    echo "wrote $LOG_DIR/worktrees.json (worktree disposition inventory)"
-  else
-    rm -f "$LOG_DIR/worktrees.json.tmp"
-    echo "worktree inventory unavailable; previous snapshot retained"
-  fi
-fi
-
-# Layer B — daily safe prune
-if [[ "${HYGIENE_DELETE:-1}" == "0" ]]; then
-  echo "── HYGIENE_DELETE=0 — skipping git-hygiene prune ──"
+if [[ -f "$worktree_helper" ]]; then
+  publish_report worktrees.json inventory --root "$DEV_DIR"
 else
-  REPORT="$LOG_DIR/last-prune.tsv"
-  : > "$REPORT"
-  gh_flag=()
-  [[ "${HYGIENE_GH_CHECK:-1}" != "0" ]] && gh_flag=(--gh)
-  echo "── git-hygiene prune $DEV_DIR --yes ${gh_flag[*]:-} ──"
-  HYGIENE_REPORT="$REPORT" "$SCRIPT_DIR/git-hygiene.sh" prune "$DEV_DIR" --yes "${gh_flag[@]}" 2>&1 \
-    || echo "git-hygiene exited $?"
-
-  deleted_count=$(grep -c . "$REPORT" || true)
-  if [[ "$deleted_count" -gt 0 ]]; then
-    cat "$REPORT" >> "$LOG_DIR/deletions.tsv"
-    repo_count=$(cut -f1 "$REPORT" | sort -u | wc -l)
-    echo "pruned $deleted_count branch(es) across $repo_count repo(s) — recovery SHAs in $LOG_DIR/deletions.tsv"
-    # Counts only: an ntfy topic is readable by anyone who guesses it, so the
-    # private repo/branch names (and $HOME) never leave this machine.
-    echo "git-hygiene pruned $deleted_count branch(es) across $repo_count repo(s); details and recovery SHAs in ${LOG_FILE/#"$HOME"/\~}" \
-      | notify_ntfy "git-hygiene: pruned $deleted_count branch(es)"
-  else
-    echo "pruned 0 branches — no notification"
-  fi
+  log "worktree inventory unavailable; helper missing; previous snapshot retained"
 fi
+
+# Layer B — continue independent reporting even if one repository fails.
+log "── git-hygiene audit (deletion paused) ──"
+audit_status=0
+python3 -IBS "$here/hygiene_supervisor.py" "$SCRIPT_DIR/git-hygiene.sh" --scheduled-audit "$DEV_DIR" || audit_status=$?
+# Only a completed scan acknowledges success (40) or repository errors (41).
+# Ordinary exits, including those of an older installation, cannot authorize expiry.
+case "$audit_status" in
+  40) inventory_status=0 ;;
+  41) inventory_status=1; log "branch inventory failed (exit 1)" ;;
+  74|120) exit "$audit_status" ;;
+  *)
+    log "branch inventory incomplete (exit $audit_status); stopping before expiry"
+    [[ "$audit_status" != 0 && "$audit_status" != 1 ]] || exit 74
+    exit "$audit_status" ;;
+esac
 
 # Layer C — retired-worktree expiry REPORT (never --apply; see header)
-if [[ -f "$worktree_helper" ]] && command -v python3 >/dev/null 2>&1; then
+if [[ -f "$worktree_helper" ]]; then
   archive_dir="$LOG_DIR/worktree-archive"
   window="${HYGIENE_EXPIRE_WINDOW:-30d}"
-  echo "── worktree-lifecycle expire --older-than $window (report only) ──"
-  if python3 "$worktree_helper" expire --root "$DEV_DIR" --archive-dir "$archive_dir" \
-      --older-than "$window" --trust-process-manager > "$LOG_DIR/retired-worktrees.json.tmp"; then
-    mv "$LOG_DIR/retired-worktrees.json.tmp" "$LOG_DIR/retired-worktrees.json"
-    echo "wrote $LOG_DIR/retired-worktrees.json (report only; nothing deleted)"
-  else
-    rm -f "$LOG_DIR/retired-worktrees.json.tmp"
-    echo "retired-worktree report unavailable; previous snapshot retained"
-  fi
+  log "── worktree-lifecycle expire --older-than $window (report only) ──"
+  publish_report retired-worktrees.json expire --root "$DEV_DIR" --archive-dir "$archive_dir" \
+      --older-than "$window" --trust-process-manager
+else
+  log "worktree expire unavailable; helper missing; previous snapshot retained"
 fi
 
-echo "═══ hygiene-cron done ═══"
+log "═══ hygiene-cron done ═══"
+exit "$((inventory_status || drift_status))"

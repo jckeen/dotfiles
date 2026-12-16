@@ -74,6 +74,7 @@ fi
 
 # State file missing — silent except in modes that always emit, or while a
 # retired worktree is expirable
+skipped_count=0
 if [[ ! -f "$STATE_FILE" ]]; then
   case "$MODE" in
     json)   echo '{"error":"state file not found"}'; exit 0 ;;
@@ -85,12 +86,36 @@ if [[ ! -f "$STATE_FILE" ]]; then
   [[ "$expirable" -gt 0 ]] || exit 0
   drift_count=0
   checked_at=""
-  drifted_repos=()
 else
-  command -v jq >/dev/null 2>&1 || exit 0
-  drift_count=$(jq -r '.drift_count // 0' "$STATE_FILE" 2>/dev/null || echo 0)
-  checked_at=$(jq -r '.checked_at // empty' "$STATE_FILE" 2>/dev/null || echo "")
-  mapfile -t drifted_repos < <(jq -r '.drifted_repos[]?' "$STATE_FILE" 2>/dev/null)
+  if [[ "$MODE" == json ]]; then
+    cat "$STATE_FILE"
+    exit 0
+  fi
+  # Validate a single snapshot, then use the array lengths. jq can preserve
+  # a count as 1.0, which compares equal to 1 but is not a Bash integer.
+  header=$'^([0-9]+)\t([0-9]+)\t([0-9TZ:-]+)\n'
+  if command -v jq >/dev/null 2>&1 && summary=$(jq -ers '
+    def names: type == "array" and all(.[]; type == "string" and length > 0);
+    select(length == 1) | .[0] |
+    select((.drifted_repos | names) and .drift_count == (.drifted_repos | length)) |
+    select((has("skipped_count") or has("skipped_repos") | not) or
+           ((.skipped_repos | names) and .skipped_count == (.skipped_repos | length))) |
+    select((.checked_at | fromdateiso8601 | todateiso8601) == .checked_at) |
+    ([(.drifted_repos | length), (.skipped_repos | length), .checked_at] | @tsv),
+    (.drifted_repos | join(", ")), "end"
+  ' "$STATE_FILE" 2>/dev/null) && [[ "$summary" == *$'\nend' && "$summary" =~ $header ]]; then
+    summary=${summary%$'\nend'}
+    drift_count=${BASH_REMATCH[1]}
+    skipped_count=${BASH_REMATCH[2]}
+    checked_at=${BASH_REMATCH[3]}
+  elif [[ "$MODE" == status ]]; then
+    echo "settings unavailable"
+    [[ -n "$retired_line" ]] && echo "$retired_line"
+    exit 0
+  else
+    drift_count=0
+    checked_at=""
+  fi
 fi
 
 # Compute staleness
@@ -109,20 +134,16 @@ is_stale=0
 is_drifted=0
 [[ "$drift_count" -gt 0 ]] && is_drifted=1
 
-
-# JSON / status modes always emit, regardless of cleanliness
 case "$MODE" in
-  json)
-    cat "$STATE_FILE"
-    exit 0 ;;
   status)
     if [[ "$is_drifted" -eq 1 ]]; then
       echo "drifted: $drift_count"
     elif [[ "$is_stale" -eq 1 ]]; then
       echo "stale: ${stale_hours}h"
-    else
+    elif [[ "$skipped_count" == 0 ]]; then
       echo "settings clean (checked ${stale_hours}h ago)"
     fi
+    [[ "$skipped_count" == 0 ]] || echo "skipped: $skipped_count"
     [[ -n "$retired_line" ]] && echo "$retired_line"
     exit 0 ;;
 esac
@@ -135,7 +156,8 @@ fi
 # Compose body lines
 body=()
 if [[ "$is_drifted" -eq 1 ]]; then
-  repos_csv=$(printf '%s, ' "${drifted_repos[@]}" | sed 's/, $//')
+  # The first line contains the counts and timestamp. The rest lists the names.
+  repos_csv="${summary#*$'\n'}"
   body+=("$drift_count repo(s) drifted from canonical auto-hygiene settings: $repos_csv")
   body+=("Run: gh-bootstrap.sh --all ~/dev")
 fi
