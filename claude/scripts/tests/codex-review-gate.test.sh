@@ -405,6 +405,17 @@ for retry in --committed --uncommitted --dry-run; do
   rm -rf "$R"
 done
 
+# An installed classifier may be present but unable to reach a decision.
+new_repo
+printf 'instructions\n' > "$R/AGENTS.md"
+approve_clean
+for failure in 2 127; do
+  printf 'gate_codex_instruction_surface() { return %s; }\n' "$failure" >> "$stale/gate-lib.sh"
+  GATE="$stale/codex-review-gate.sh" check "classifier exit $failure stops review" 2 "classifier failed" --uncommitted --no-issues --require
+  assert "classifier exit $failure prevents dispatch" '[ ! -e "$CODEX_FAKE_DIR/invoked" ]'
+done
+rm -rf "$R"
+
 # A separator inside a Git filename cannot create a second changed path.
 exact_review_path() {
   grep -qF PATH_CONTENT_MARKER "$CODEX_FAKE_DIR/stdin" &&
@@ -515,13 +526,16 @@ assert "relative retry with CDPATH retires approval" '! prior_receipt_valid'
 assert "relative retry never dispatched" '[[ ! -e "$CODEX_FAKE_DIR/invoked" ]]'
 # A valid attempt must retire the old receipt even if the installation
 # directory cannot subsequently be resolved for loading the policy.
-for fault in dirname cd pwd; do
+for fault in dirname cd pwd CDPATH SCRIPT_DIR GATE_REVIEWER GATE_CLI GATE_MODEL_EVIDENCE GATE_LIBRARY_READY; do
   check "seed approval before failed $fault" 0 "Review receipt recorded" --committed --require --no-issues
   assert "approval usable before failed $fault" prior_receipt_valid
   rm -f "$CODEX_FAKE_DIR/invoked"
   (
     cd "$R" || exit 1
     case "$fault" in
+      CDPATH|SCRIPT_DIR|GATE_*)
+        printf 'readonly %s=.\n' "$fault" > .git/readonly-startup
+        export BASH_ENV="$R/.git/readonly-startup" ;;
       dirname) dirname() { return 9; }; export -f dirname ;;
       cd) cd() { return 9; }; export -f cd ;;
       pwd) pwd() { return 9; }; export -f pwd ;;

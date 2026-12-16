@@ -499,7 +499,10 @@ surface that blocks the review.
 
 Update `codex-review-gate.sh`, `gate-lib.sh` and `review-receipt.py` together.
 For an in-repository review, the Codex gate retires its previous approval
-before resolving the library directory. A missing or incomplete library stops review.
+before clearing CDPATH, setting reviewer metadata or resolving the library
+directory. A missing or incomplete library stops review. Only classifier
+status 1 establishes an ordinary path. An error stops review even with
+the instruction override.
 Retirement requires Python 3, a working receipt helper and a writable receipt
 store. If retirement fails, the gate stops and the previous approval may remain.
 

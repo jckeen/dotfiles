@@ -16,3 +16,4 @@
 - Reject ambiguous replacement characters in decoded snapshot and comment paths before applying filename policy.
 - Check changed names before asset or documentation exemptions. Reject malformed review comments before selecting bot findings.
 - Skip harvesting when the issue index is unavailable or a line comment lacks anchor fields.
+- Retire approvals before directory setup and stop dispatch if path classification fails.

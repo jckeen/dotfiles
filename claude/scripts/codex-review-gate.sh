@@ -451,10 +451,6 @@ fi
 
 trap finish_review EXIT
 trap cancel_review INT TERM HUP QUIT TSTP
-# Resolve relative script directories from the caller, without a directory
-# search or the extra stdout that cd prints for a CDPATH match.
-unset CDPATH
-
 # Every non-approving exit once the reviewer may have written output passes
 # through here (#499): output that carries, or may carry, blocking findings is a
 # verdict, so claim and exit 2; only output verifiably free of them keeps the
@@ -487,10 +483,6 @@ degrade() {
   exit 0
 }
 
-# shellcheck disable=SC2034  # Shared gate-lib.sh dispatch metadata.
-GATE_REVIEWER=codex GATE_CLI=codex
-# shellcheck disable=SC2034  # Do not invent an observed identity from config.
-GATE_MODEL_EVIDENCE="Codex CLI configuration default; actual model unobserved"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || degrade "not inside a git work tree."
 
 # Retire this lane before loading policy. A partial install must not leave
@@ -503,25 +495,32 @@ fi
 
 # Resolve the absolute path only after retirement. The initial helper
 # path already follows the filesystem, including directory links and "..".
-SCRIPT_DIR="${gate_path%/*}"
 # No attempt or output to clean up yet. Bash 3.2 can exit successfully
 # during a failed source. Normalize every premature exit here, including
 # cancellation, without invalidating a newer attempt in the EXIT handler.
 library_failure() {
   trap '' PIPE
-  printf 'Cannot load the complete review library: %s/gate-lib.sh\n' "$SCRIPT_DIR" >&2 || :
+  printf 'Cannot load the complete review library: %s/gate-lib.sh\n' "${gate_path%/*}" >&2 || :
   exit 3
 }
 trap library_failure EXIT
 trap 'exit 3' INT TERM HUP QUIT TSTP
+# Resolve relative script directories from the caller, without a directory
+# search or the extra stdout that cd prints for a CDPATH match.
+unset CDPATH || exit 3
+
+# shellcheck disable=SC2034  # Shared gate-lib.sh dispatch metadata.
+GATE_REVIEWER=codex GATE_CLI=codex
+# shellcheck disable=SC2034  # Do not invent an observed identity from config.
+GATE_MODEL_EVIDENCE="Codex CLI configuration default; actual model unobserved"
 SCRIPT_DIR="$(dirname "$gate_path" && printf .)" || exit 3
 SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
 SCRIPT_DIR="$(cd -P -- "$SCRIPT_DIR" && pwd -P && printf .)" || exit 3
 SCRIPT_DIR=${SCRIPT_DIR%$'\n.'}
 SCHEMA="$SCRIPT_DIR/codex-review-schema.json"
 RECEIPT_HELPER="$SCRIPT_DIR/review-receipt.py"
-unset GATE_LIBRARY_READY
-unset -f gate_codex_instruction_surface gate_codex_changed_paths
+unset GATE_LIBRARY_READY || exit 3
+unset -f gate_codex_instruction_surface gate_codex_changed_paths || exit 3
 [[ -f "$SCRIPT_DIR/gate-lib.sh" && -r "$SCRIPT_DIR/gate-lib.sh" ]] || exit 3
 # Keep errexit active inside the library. Only its final line confirms load.
 # shellcheck source=gate-lib.sh
@@ -670,6 +669,9 @@ if gate_codex_instruction_surface "$CHANGED_PATHS"; then
     exit 2
   fi
   yellow "⚠ Instruction-surface diff allowed by CODEX_GATE_ALLOW_INSTRUCTION_DIFF=1 — independent review must already be complete."
+elif [[ $? != 1 ]]; then
+  red "Instruction classifier failed. Check the installed gate library."
+  exit 2
 fi
 
 # ─── Proportionality valve (#212) ──────────────────────────────
