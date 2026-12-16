@@ -1,6 +1,6 @@
 """Exercise git-hygiene and the scheduled wrapper without live services."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from itertools import product
 import json
 import os
@@ -14,6 +14,20 @@ import unittest
 SHELL = sys.argv.pop(1)
 BASH3 = subprocess.check_output([SHELL, "-c", 'echo "${BASH_VERSINFO[0]}"']).strip() == b"3"
 ROOT = Path(__file__).resolve().parents[3]
+
+
+CLEAN = b"true\ttrue\ttrue\ttrue\tfalse\tfalse\tPR_TITLE\tPR_BODY\n"
+
+
+def records(*rows):
+    n = str(len(rows)).encode()
+    fields = [b"gh-bootstrap", b"1", n]
+    for state, name, count in rows:
+        fields.extend((state, name, str(count).encode()))
+    fields.extend((b"end", n))
+    for key in (b"clean", b"drift", b"skipped", b"error"):
+        fields.append(str(sum(state == key for state, _, _ in rows)).encode())
+    return b"\0".join(fields) + b"\0"
 
 
 def snapshot(root):
@@ -65,7 +79,7 @@ class Containment(unittest.TestCase):
         )
         for tool in ("gh", "curl"):
             self.tool(tool, 'touch "$HOME/contact"; exit 1')
-        self.tool("gh-bootstrap.sh", 'echo "sample — 1 drift: merge policy"')
+        self.fake_records(records((b"drift", b"sample", 1)))
         shutil.copy2(ROOT / "git-hygiene.sh", home / "git-hygiene.sh")
         origin = home / "origin"
         self.git("init", "-q", "-b", "main", origin, cwd=home)
@@ -290,7 +304,7 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
         self.assertEqual(p.returncode, 74)
         self.assertFalse((self.home / "contact").exists())
 
-    @unittest.skipIf(BASH3, "systemd runner uses Bash mapfile")
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_timer_transient_output_failure(self):
         # Limit only audit output. The timer can still write to its own log.
         helper = self.home / "claude/scripts/worktree-lifecycle.py"
@@ -327,28 +341,273 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
                 self.assertEqual(result.returncode, 74)
                 self.assertEqual(json.loads((self.log / "worktrees.json").read_bytes()), {})
 
-    def check_status(self, root, names):
+    def fake_records(self, data, code=0):
+        (self.home / "records").write_bytes(data)
+        self.tool(
+            "gh-bootstrap.sh",
+            """if [ "$#" != 4 ] || [ "$1" != --check ] || [ "$2" != --all ] ||
+   [ "$3" != "${HYGIENE_DEV_DIR:-$HOME/dev}" ] || [ "$4" != --records ]; then
+    touch "$HOME/contact"; exit 2
+fi
+cat "$HOME/records"
+"""
+            + ("kill -TERM $$" if code is None else f"exit {code}"),
+        )
+
+    def bootstrap(self, *args, **env):
+        proc = subprocess.run(
+            [SHELL, self.home / "gh-bootstrap.sh", *args],
+            cwd=self.home,
+            env={**self.env, **env},
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertFalse((self.home / "contact").exists(), proc)
+        return proc
+
+    def producer(self):
+        shutil.copy2(ROOT / "gh-bootstrap.sh", self.home / "gh-bootstrap.sh")
+        # Keep the real file-only branch inventory separate from origin lookups.
+        (self.home / "local-git").symlink_to(shutil.which("git", path=self.env["PATH"]))
+        self.tool(
+            "git",
+            r"""
+case "$*" in
+  "--git-dir=.git "*" for-each-ref "*) exec "$HOME/local-git" "$@" ;;
+esac
+if [ "$1" = -C ] && [ "$3" = remote ]; then
+    name=$(basename "$2")
+    case "$name" in linked|sample) ;; *) touch "$HOME/contact"; exit 2 ;; esac
+    case "$GIT_CASE" in
+        absent) [ "$#" = 3 ] && exit 0; exit 2 ;;
+        broken) [ "$#" = 3 ] && exit 0; exit 9 ;;
+    esac
+    if [ "$#" = 5 ] && [ "$4" = get-url ] && [ "$5" = origin ]; then
+        printf 'git@github.com:%s/%s.git\n' "${ORG:-org}" "$name"; exit 0
+    fi
+fi
+touch "$HOME/contact"; exit 2
+""",
+        )
+        self.tool(
+            "gh",
+            r"""
+if [ "$*" = "auth status" ]; then exit "${AUTH:-0}"; fi
+if [ "$#" = 4 ] && [ "$1" = api ] && [ "$3" = --jq ]; then
+    case "$2" in
+        "repos/${ORG:-org}/linked"|"repos/${ORG:-org}/sample")
+            if [ "$GIT_CASE" = absent ]; then touch "$HOME/contact"; exit 2; fi
+            cat "$HOME/${2##*/}.tsv" || exit 2
+            if [ "$2" = repos/org/sample ]; then exit "${API:-0}"; fi
+            exit 0 ;;
+    esac
+fi
+touch "$HOME/contact"; exit 2
+""",
+        )
+        for name in ("linked", "sample"):
+            (self.home / f"{name}.tsv").write_bytes(CLEAN)
+
+    @unittest.skipIf(BASH3, "gh-bootstrap uses Bash associative arrays")
+    def test_records_check_only(self):
+        # GH is still the contact sentinel. Even authentication would fail this test.
+        shutil.copy2(ROOT / "gh-bootstrap.sh", self.home / "gh-bootstrap.sh")
+        for args in (["--all", self.scan, "--records"], ["--check", "--records"]):
+            with self.subTest(args=args):
+                (self.home / "contact").unlink(missing_ok=True)
+                self.assertEqual(self.bootstrap(*args).returncode, 2)
+
+    @unittest.skipIf(BASH3, "gh-bootstrap uses Bash associative arrays")
+    def test_records(self):
+        self.producer()
+        args = ["--check", "--all", self.scan, "--records"]
+        (self.home / "linked.tsv").write_bytes(b"\t" * 7 + b"\n")
+        sample = self.home / "sample.tsv"
+        for row, state, count in (
+            (CLEAN, b"clean", 0),
+            (CLEAN.replace(b"true", b"false", 1), b"drift", 1),
+            (
+                b"false\tfalse\tfalse\tfalse\ttrue\ttrue\tCOMMIT_OR_PR_TITLE\tCOMMIT_MESSAGES\n",
+                b"drift",
+                8,
+            ),
+        ):
+            with self.subTest(count=count):
+                sample.write_bytes(row)
+                result = self.bootstrap(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    result.stdout,
+                    records((b"skipped", b"org/linked", 0), (state, b"org/sample", count)),
+                )
+        human = self.bootstrap(*args[:-1])
+        self.assertEqual(human.returncode, 0)
+        self.assertIn(b"8 drift:", human.stdout)
+        self.assertIn(b"skipped", human.stdout)
+        self.assertNotIn(b"\0", human.stdout)
+        self.assertEqual(self.bootstrap(*args, AUTH="1").returncode, 2)
+        partial = self.bootstrap(*args, API="1")
+        self.assertEqual(partial.returncode, 1)
+        self.assertEqual(
+            partial.stdout, records((b"skipped", b"org/linked", 0), (b"error", b"org/sample", 0))
+        )
+        absent = self.bootstrap(*args, GIT_CASE="absent")
+        self.assertEqual((absent.returncode, absent.stdout), (0, records()))
+        with self.subTest(fault="get-url error with empty remote list"):
+            self.assertNotEqual(self.bootstrap(*args, GIT_CASE="broken").returncode, 0)
+        self.assertNotEqual(
+            self.bootstrap("--check", "--all", self.home / "missing", "--records").returncode, 0
+        )
+        for row in (
+            b"",
+            CLEAN[:-1],
+            CLEAN[:-1] + b"\r\n",
+            CLEAN.replace(b"PR_TITLE", b"???"),
+            CLEAN * 2,
+            CLEAN.split(b"\t", 1)[1],
+            CLEAN.replace(b"true", b"", 1),
+            CLEAN.replace(b"true", b"unknown", 1),
+            b"\t" * 6 + b"\n",
+            CLEAN.replace(b"true", b"tru\0e", 1),
+        ):
+            with self.subTest(row=row):
+                sample.write_bytes(row)
+                self.assertEqual(self.bootstrap(*args).returncode, 1)
+
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_timer_keeps_status_on_drift_failure(self):
+        # #1015. Never turn a failed or partial scan into fresh clean settings.
+        self.producer()
+        (self.home / "linked.tsv").write_bytes(CLEAN.replace(b"true", b"false", 1))
+        status = self.log / "status.json"
+        helper = self.home / "claude/scripts/worktree-lifecycle.py"
+        helper.parent.mkdir(parents=True)
+        helper.write_text("import json, sys\nprint(json.dumps(sys.argv[1]))\n")
+        for fault in ({"AUTH": "1"}, {"API": "1"}, {"GIT_CASE": "broken"}):
+            with self.subTest(fault=fault):
+                status.write_bytes(b"previous")
+                for name in ("worktrees", "retired-worktrees"):
+                    (self.log / f"{name}.json").write_bytes(b"previous")
+                (self.log / "cron.log").write_bytes(b"")
+                result = self.invoke(cron=True, **fault)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(status.read_bytes(), b"previous")
+                self.assertIn(self.tip.encode(), (self.log / "cron.log").read_bytes())
+                for name, action in (("worktrees", "inventory"), ("retired-worktrees", "expire")):
+                    self.assertEqual(json.loads((self.log / f"{name}.json").read_bytes()), action)
+        for locale in ("C", "C.UTF-8"):
+            owner = b'\xff"org'
+            recovered = self.invoke(cron=True, LC_ALL=locale, ORG=os.fsdecode(owner))
+            self.assertEqual(recovered.returncode, 0, recovered.stderr)
+            self.check_status(self.scan, [owner.decode("utf-8", "replace") + "/linked"])
+
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_incomplete_records(self):
+        status = self.log / "status.json"
+        status.write_bytes(b"previous")
+        (self.home / "gh-bootstrap.sh").unlink()
+        self.assertEqual(self.invoke(cron=True).returncode, 1)
+        self.assertEqual(status.read_bytes(), b"previous")
+        data = records((b"drift", b"one", 1), (b"clean", b"two", 0))
+        for bad in (
+            b"",
+            b"one \xe2\x80\x94 1 drift: policy\n",
+            data[:-1],
+            data.split(b"clean")[0],
+            data + b"extra",
+            data.replace(b"one", b""),
+            data.replace(b"clean", b"unknown"),
+            records((b"clean", b"one", 1)),
+            records((b"drift", b"one", 9)),
+            records((b"drift", b"one", 0)),
+            data.replace(b"gh-bootstrap", b"other"),
+            data.replace(b"end", b"broken"),
+            data.replace(b"\x001\x00", b"\x0001\x00", 1),
+            data.replace(b"end\x002", b"end\x003"),
+            records((b"error", b"one", 0)),
+        ):
+            with self.subTest(bad=bad):
+                status.write_bytes(b"previous")
+                self.fake_records(bad)
+                self.assertEqual(self.invoke(cron=True).returncode, 1)
+                self.assertEqual(status.read_bytes(), b"previous")
+        for code in (1, 2, 74, None):
+            with self.subTest(code=code):
+                self.fake_records(data, code)
+                status.write_bytes(b"previous")
+                self.assertEqual(self.invoke(cron=True).returncode, 74 if code == 74 else 1)
+                self.assertEqual(status.read_bytes(), b"previous")
+
+    def read_summary(self, locale, mode="--status"):
+        return subprocess.check_output(
+            [SHELL, ROOT / "hygiene-status.sh", mode],
+            cwd=self.home,
+            env={**self.env, "LC_ALL": locale},
+            timeout=10,
+        )
+
+    def test_status_legacy_and_damaged_cache(self):
+        (self.home / "jq").symlink_to(shutil.which("jq"))
+        status = self.log / "status.json"
+        (self.log / "retired-worktrees.json").write_bytes(b'{"retired":0}')
+        legacy = dict(drifted_repos=[], drift_count=0)
+        legacy["checked_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        status.write_text(json.dumps(legacy))
+        self.assertEqual(
+            self.read_summary("C"), b"settings clean (checked 0h ago)\nretired worktrees: 0\n"
+        )
+        for broken in (
+            b"",
+            b"not json",
+            status.read_bytes()[:-1],
+            json.dumps(dict(legacy, skipped_count=0, skipped_repos=["fork"])).encode(),
+        ):
+            with self.subTest(broken=broken):
+                status.write_bytes(broken)
+                self.assertEqual(
+                    self.read_summary("C"), b"settings unavailable\nretired worktrees: 0\n"
+                )
+
+    def check_status(self, root, names, skipped=()):
         status = json.loads((self.log / "status.json").read_bytes().decode("utf-8"))
         datetime.strptime(status["checked_at"], "%Y-%m-%dT%H:%M:%SZ")
         self.assertEqual(status["dev_dir"], os.fsencode(root).decode("utf-8", "replace"))
         self.assertEqual(status["drift_count"], len(names))
         self.assertEqual(status["drifted_repos"], names)
+        self.assertEqual(status["skipped_count"], len(skipped))
+        self.assertEqual(status["skipped_repos"], list(skipped))
 
-    @unittest.skipIf(BASH3, "systemd runner uses Bash mapfile")
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_timer_json(self):
         root = self.home / 'quote" slash\\test\nline\ttab'
         root.mkdir()
-        self.tool("gh-bootstrap.sh", """printf '%s — 1 drift: policy\\n' "$NAME" """)
-        raw = b'sample"\\test\t\xff'
-        p = self.invoke(cron=True, HYGIENE_DEV_DIR=str(root), NAME=os.fsdecode(raw))
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.check_status(root, [raw.decode("utf-8", "replace")])
-        self.tool("gh-bootstrap.sh", "echo clean")
+        # Homebrew jq may be outside the fixture's minimal PATH.
+        (self.home / "jq").symlink_to(shutil.which("jq"))
+        raw = [b'\xffsample"\\test\t\xff', b'"prefix\nline\r\\n\x1b[31m', "μ".encode()]
+        drift = [(b"drift", name, 1) for name in raw]
+        skipped = (b"skipped", b"org/fork", 0)
+        for locale in ("C", "C.UTF-8"):
+            for items in (drift, []):
+                with self.subTest(locale=locale, items=items):
+                    self.fake_records(records(*items, skipped))
+                    p = self.invoke(cron=True, HYGIENE_DEV_DIR=str(root), LC_ALL=locale)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    self.check_status(
+                        root,
+                        [name.decode("utf-8", "replace") for _, name, _ in items],
+                        ["org/fork"],
+                    )
+                    self.assertEqual(
+                        self.read_summary(locale, "--json"), (self.log / "status.json").read_bytes()
+                    )
+                    output = self.read_summary(locale)
+                    self.assertEqual(output, (b"drifted: 3\n" if items else b"") + b"skipped: 1\n")
+        self.fake_records(records())
         self.tool("date", "exit 9")
         self.assertEqual(self.invoke(cron=True).returncode, 0)
         self.check_status(self.scan, [])
 
-    @unittest.skipIf(BASH3, "systemd runner uses Bash mapfile")
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_status_failure(self):
         status = self.log / "status.json"
         status.write_bytes(b"previous")
@@ -365,7 +624,7 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
             status.symlink_to("/dev/full")
             self.assertEqual(self.invoke(cron=True).returncode, 74)
 
-    @unittest.skipIf(BASH3, "systemd runner uses Bash mapfile")
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_timer(self):
         helper = self.home / "claude/scripts/worktree-lifecycle.py"
         helper.parent.mkdir(parents=True)

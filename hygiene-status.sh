@@ -74,6 +74,7 @@ fi
 
 # State file missing — silent except in modes that always emit, or while a
 # retired worktree is expirable
+skipped_count=0
 if [[ ! -f "$STATE_FILE" ]]; then
   case "$MODE" in
     json)   echo '{"error":"state file not found"}'; exit 0 ;;
@@ -88,9 +89,28 @@ if [[ ! -f "$STATE_FILE" ]]; then
   drifted_repos=()
 else
   command -v jq >/dev/null 2>&1 || exit 0
-  drift_count=$(jq -r '.drift_count // 0' "$STATE_FILE" 2>/dev/null || echo 0)
-  checked_at=$(jq -r '.checked_at // empty' "$STATE_FILE" 2>/dev/null || echo "")
-  mapfile -t drifted_repos < <(jq -r '.drifted_repos[]?' "$STATE_FILE" 2>/dev/null)
+  if [[ "$MODE" == status ]]; then
+    # Read both counts and the timestamp from one complete cache snapshot.
+    # Older snapshots have neither skipped field.
+    if ! summary=$(jq -ers '
+      def names: type == "array" and all(.[]; type == "string" and length > 0);
+      select(length == 1) | .[0] |
+      select((.drifted_repos | names) and .drift_count == (.drifted_repos | length)) |
+      select((has("skipped_count") or has("skipped_repos") | not) or
+             ((.skipped_repos | names) and .skipped_count == (.skipped_repos | length))) |
+      select((.checked_at | fromdateiso8601 | todateiso8601) == .checked_at) |
+      [.drift_count, (.skipped_count // 0), .checked_at] | @tsv
+    ' "$STATE_FILE" 2>/dev/null); then
+      echo "settings unavailable"
+      [[ -n "$retired_line" ]] && echo "$retired_line"
+      exit 0
+    fi
+    IFS=$'\t' read -r drift_count skipped_count checked_at <<< "$summary"
+  else
+    drift_count=$(jq -r '.drift_count // 0' "$STATE_FILE" 2>/dev/null || echo 0)
+    checked_at=$(jq -r '.checked_at // empty' "$STATE_FILE" 2>/dev/null || echo "")
+    mapfile -t drifted_repos < <(jq -r '.drifted_repos[]?' "$STATE_FILE" 2>/dev/null)
+  fi
 fi
 
 # Compute staleness
@@ -120,9 +140,10 @@ case "$MODE" in
       echo "drifted: $drift_count"
     elif [[ "$is_stale" -eq 1 ]]; then
       echo "stale: ${stale_hours}h"
-    else
+    elif [[ "$skipped_count" == 0 ]]; then
       echo "settings clean (checked ${stale_hours}h ago)"
     fi
+    [[ "$skipped_count" == 0 ]] || echo "skipped: $skipped_count"
     [[ -n "$retired_line" ]] && echo "$retired_line"
     exit 0 ;;
 esac

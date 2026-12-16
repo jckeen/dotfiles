@@ -21,6 +21,7 @@ Usage: git-hygiene [audit|clean|prune] [DIR] [--yes] [--dry-run] [--gh]
   --yes       accepted for compatibility, cannot authorize deletion
   --gh        prune only, no remote or GitHub queries
 Live cleanup requests return 2. No tracking refs or recovery logs are updated.
+Inventory includes hidden directories and skips symlinked directories.
 Local observations require Python 3 and Git. Missing refs may be omitted by Git.
 EOF
 }

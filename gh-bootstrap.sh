@@ -169,7 +169,125 @@ check_repo() {
   fi
 }
 
+# Machine reports are check-only. Keep the human CLI and its default apply
+# path separate. The NUL fields are header/version/count, one state/name/
+# drift-count triple per origin, then end/count/clean/drift/skipped/error.
+check_records() {
+  local field
+  local -a settings=()
+  require_gh >&2
+  for field in "${FIELDS[@]}"; do
+    settings+=("$field=${DESIRED[$field]}")
+  done
+  exec python3 -IBS - "$1" "${settings[@]}" <<'PYTHON'
+import os
+import re
+import stat
+import subprocess
+import sys
+
+root = os.fsencode(sys.argv[1])
+settings = dict(arg.split("=", 1) for arg in sys.argv[2:])
+query = "[" + ", ".join("." + key for key in settings) + "] | @tsv"
+
+
+def emit(*fields):
+    data = b"".join(field + b"\0" for field in fields)
+    try:
+        if os.write(1, data) == len(data):
+            return
+    except OSError:
+        pass
+    sys.exit(74)
+
+
+def origins():
+    # Same direct children (including directory links) as --all. An
+    # unreadable directory must not look like an empty scan.
+    if not os.access(root, os.R_OK | os.X_OK):
+        raise ValueError("cannot read scan root")
+    with os.scandir(root) as children:
+        for entry in sorted(children, key=lambda item: item.name):
+            if entry.name.startswith(b".") or not entry.is_dir():
+                continue
+            try:
+                mode = os.stat(os.path.join(entry.path, b".git")).st_mode
+            except FileNotFoundError:
+                continue
+            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                raise ValueError("unexpected Git storage")
+            remote = ["git", "-C", entry.path, "remote"]
+            result = subprocess.run(remote + ["get-url", "origin"], capture_output=True)
+            if result.returncode == 2 and not result.stdout:
+                # Confirm an unconfigured origin independently of Git's
+                # translated diagnostic. Other failures are not absence.
+                names = subprocess.check_output(remote)
+                if (not names or names.endswith(b"\n")) and b"origin" not in names.split(b"\n"):
+                    continue
+            result.check_returncode()
+            url = result.stdout
+            if not url.endswith(b"\n") or len(url) == 1 or b"\0" in url:
+                raise ValueError("invalid origin")
+            # Match resolve_repo's HTTPS and SSH suffixes, without decoding.
+            match = re.search(rb"[:/]([^/:]+/[^/]+?)(?:\.git)?\Z", url[:-1])
+            yield match[1] if match else url[:-1]
+
+
+options = {
+    "squash_merge_commit_title": (b"PR_TITLE", b"COMMIT_OR_PR_TITLE"),
+    "squash_merge_commit_message": (b"PR_BODY", b"COMMIT_MESSAGES", b"BLANK"),
+}
+
+
+def check(name):
+    result = subprocess.run(["gh", "api", b"repos/" + name, "--jq", query],
+                            stdout=subprocess.PIPE)
+    row = result.stdout
+    if result.returncode or not row.endswith(b"\n") or row.count(b"\n") != 1 or b"\0" in row:
+        return b"error", 0
+    values = row[:-1].split(b"\t")
+    if len(values) != len(settings):
+        return b"error", 0
+    if not any(values):
+        return b"skipped", 0
+    count = 0
+    for value, (key, want) in zip(values, settings.items()):
+        if value not in options.get(key, (b"true", b"false")):
+            return b"error", 0
+        count += value != want.encode()
+    return (b"drift" if count else b"clean"), count
+
+
+try:
+    repos = list(origins())
+except (OSError, ValueError, subprocess.SubprocessError):
+    sys.exit("gh-bootstrap: cannot enumerate repository origins")
+total = str(len(repos)).encode()
+counts = dict.fromkeys((b"clean", b"drift", b"skipped", b"error"), 0)
+emit(b"gh-bootstrap", b"1", total)
+for name in repos:
+    state, count = check(name)
+    counts[state] += 1
+    emit(state, name, str(count).encode())
+    print(f"{name!r}: {state.decode()} ({count} drift)", file=sys.stderr)
+emit(b"end", total, *(str(count).encode() for count in counts.values()))
+sys.exit(int(bool(counts[b"error"])))
+PYTHON
+}
+
 main() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --records|--records=*)
+        if [ "$#" = 4 ] && [ "$1" = --check ] && [ "$2" = --all ] &&
+           [ -n "$3" ] && [ "$3" != --records ] && [ "$4" = --records ]; then
+          check_records "$3"
+        fi
+        echo 'Usage: gh-bootstrap --check --all DIR --records' >&2
+        exit 2 ;;
+    esac
+  done
   require_gh
 
   local mode=apply

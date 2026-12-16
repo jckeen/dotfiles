@@ -10,3 +10,9 @@
   returns status 74. An unavailable repository still permits independent
   reports. The timer writes escaped JSON display names and replaces invalid
   UTF-8 bytes with the Unicode replacement character.
+- The daily settings check uses machine-readable records. Failed or
+  incomplete checks preserve previous results and return a failure after
+  independent reports run. The status command shows skipped repositories
+  separately and flags unreadable reports. Update the producer and timer together.
+- Local branch inventory includes hidden directories and skips directory
+  symlinks. The settings check retains its existing discovery scope.

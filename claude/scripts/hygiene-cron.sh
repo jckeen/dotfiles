@@ -42,41 +42,81 @@ exec >>"$LOG_FILE" 2>&1 || exit 74
 log() { printf '%s\n' "$@" || exit 74; }
 log "" "═══ hygiene-cron $(now_iso) ═══"
 
-# Layer A — daily drift check
-log "── gh-bootstrap --check --all $DEV_DIR ──"
-check_output=$("$SCRIPT_DIR/gh-bootstrap.sh" --check --all "$DEV_DIR" 2>&1 || true)
-log "$check_output"
-
-# Parse output for drifted repos (lines containing "drift:")
-mapfile -t drifted < <(printf '%s\n' "$check_output" | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' | grep -E ' — [0-9]+ drift:' | awk -F' — ' '{print $1}' | sed 's/^[^A-Za-z0-9]*//')
-drift_count=${#drifted[@]}
-
-# These fields are display text. Replace undecodable filesystem bytes
-# before JSON encoding, and serialize before touching the previous report.
-if ! written="$(python3 -IBS - "$STATE_FILE" "$DEV_DIR" "${drifted[@]}" <<'PYTHON'
+# Layer A — check-only even with an older producer. Machine records stay
+# in a byte pipe. The shell receives only the publication acknowledgement.
+log "── gh-bootstrap --check --all $DEV_DIR --records ──"
+drift_status=0
+if ! written="$(python3 -IBS - "$STATE_FILE" "$DEV_DIR" "$SCRIPT_DIR/gh-bootstrap.sh" <<'PYTHON'
 from datetime import datetime, timezone
 import json
 import os
+import subprocess
 import sys
 
-def display(text):
-    return os.fsencode(text).decode("utf-8", "replace")
 
-path, root, *repos = sys.argv[1:]
+def decode(data):
+    fields = data.split(b"\0")
+    size, remainder = divmod(len(fields) - 10, 3)
+    total = str(size).encode()
+    if size < 0 or remainder or fields[:3] != [b"gh-bootstrap", b"1", total]:
+        raise ValueError("invalid report header or length")
+    groups = {state: [] for state in (b"clean", b"drift", b"skipped", b"error")}
+    for index in range(3, 3 + 3 * size, 3):
+        state, name, count = fields[index:index + 3]
+        if state not in groups or not name:
+            raise ValueError("invalid repository record")
+        if state == b"drift":
+            if len(count) != 1 or not b"1" <= count <= b"8":
+                raise ValueError("invalid drift count")
+        elif count != b"0":
+            raise ValueError("unexpected drift count")
+        groups[state].append(name.decode("utf-8", "replace"))
+    counts = [str(len(group)).encode() for group in groups.values()]
+    if fields[-7:] != [b"end", total, *counts, b""] or groups[b"error"]:
+        raise ValueError("inconsistent or failed report")
+    return groups[b"drift"], groups[b"skipped"]
+
+
+path, root, producer = sys.argv[1:]
+try:
+    result = subprocess.run([producer, "--check", "--all", root, "--records"],
+                            stdin=subprocess.DEVNULL, capture_output=True)
+except OSError:
+    print("unavailable")
+    sys.exit(0)
+if result.stderr and os.write(2, result.stderr) != len(result.stderr):
+    sys.exit(74)
+if result.returncode == 74:
+    sys.exit(74)
+try:
+    result.check_returncode()
+    repos, skipped = decode(result.stdout)
+except (ValueError, subprocess.CalledProcessError):
+    print("unavailable")
+    sys.exit(0)
+
+# These are display names. Decode only after verifying the complete report.
 checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-report = dict(checked_at=checked_at, dev_dir=display(root), drift_count=len(repos),
-              drifted_repos=[display(name) for name in repos])
+report = dict(checked_at=checked_at, dev_dir=os.fsencode(root).decode("utf-8", "replace"),
+              drift_count=len(repos), drifted_repos=repos,
+              skipped_count=len(skipped), skipped_repos=skipped)
 data = (json.dumps(report) + "\n").encode("ascii")
 with open(path, "wb", buffering=0) as dest:
     if dest.write(data) != len(data):
         sys.exit("Incomplete status write")
 print("written")
 PYTHON
-)" || [[ "$written" != written ]]; then
+)"; then
   log "cannot write hygiene status"
   exit 74
 fi
-log "wrote $STATE_FILE (drift_count=$drift_count)"
+case "$written" in
+  written) log "wrote $STATE_FILE" ;;
+  unavailable)
+    log "repository settings check failed; status not updated"
+    drift_status=1 ;;
+  *) log "cannot verify hygiene status"; exit 74 ;;
+esac
 
 # Worktree disposition is separate from GitHub settings drift. Inventory is
 # read-only: the timer never releases or removes another session's worktree.
@@ -117,4 +157,4 @@ if [[ -f "$worktree_helper" ]] && command -v python3 >/dev/null 2>&1; then
 fi
 
 log "═══ hygiene-cron done ═══"
-exit "$inventory_status"
+exit "$((inventory_status || drift_status))"

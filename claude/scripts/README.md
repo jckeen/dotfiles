@@ -653,6 +653,27 @@ Getting started:
 7. **Morning review**: `./review-and-push.sh /path/to/repo` (AI reviews changes, prompts before push)
 8. **Schedule with cron** when you trust the workflow (see Scheduling section above)
 
+## Daily branch and settings reports
+
+The timer runs `gh-bootstrap.sh --check --all DIR --records` with Python 3.
+Install the producer and `hygiene-cron.sh` together. The timer reads the
+machine report directly, checks the producer exit and verifies the record
+counts and end marker before writing `~/.local/state/hygiene/status.json`.
+An old producer, failed check or incomplete report leaves the previous
+snapshot in place. The timer still runs independent local reports and
+returns a failure. Check the timestamp and `cron.log` in the same directory.
+
+`hygiene-status.sh --status` reports skipped repositories separately.
+A skipped result means the settings were unavailable to the account.
+Invalid UTF-8 in display names becomes the Unicode replacement character.
+The cache is written in place, so a write error can leave it incomplete.
+
+Branch inventory covers immediate directories, including hidden ones,
+and skips directory symlinks. The settings scan follows the existing
+`--all` scope of visible directories, including directory symlinks.
+Audit and dry runs report local branch tips only. Live clean and prune
+requests are paused until exclusive access can be established.
+
 ## Worktree lifecycle
 
 `worktree-lifecycle.py inventory --repo /path/to/repo` reports task worktrees
