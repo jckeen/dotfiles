@@ -841,6 +841,21 @@ esac""",
                     else:
                         self.assertEqual(json.loads(path.read_bytes()), expected)
 
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_missing_helper_preserves_and_reports_both_snapshots(self):
+        inventory = self.log / "worktrees.json"
+        expiry = self.log / "retired-worktrees.json"
+        inventory.write_bytes(b"previous inventory")
+        expiry.write_bytes(b"previous expiry")
+        result = self.invoke(cron=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(inventory.read_bytes(), b"previous inventory")
+        self.assertEqual(expiry.read_bytes(), b"previous expiry")
+        log = (self.log / "cron.log").read_bytes()
+        self.assertIn(b"worktree inventory unavailable", log)
+        self.assertIn(b"worktree expire unavailable", log)
+        self.assertIn(self.tip.encode(), log)
+
     def worktree_helper(self):
         helper = self.home / "claude/scripts/worktree-lifecycle.py"
         helper.parent.mkdir(parents=True)
@@ -1024,6 +1039,96 @@ if action == os.environ.get("FAIL_REPORT"):
             target,
             True,
         )
+
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_inventory_checkout_conflicts(self):
+        target, _ = self.report_fixtures()["inventory"]
+        row = dict(
+            path=str(self.scan / "linked"),
+            head=self.tip,
+            owner="team",
+            pr=1,
+            reason="released",
+            disposition="released",
+        )
+        primary = dict(
+            path=str(self.repo), head=self.tip, owner=None, reason="", disposition="primary"
+        )
+        stale = dict(row, disposition="retained", reason="HEAD changed")
+        for rows in (
+            [row, row],
+            [row, dict(row, owner="other", pr=2)],
+            [stale, row],
+            [row, stale],
+            [dict(primary, path=row["path"]), row],
+            [row, dict(primary, path=row["path"])],
+        ):
+            with self.subTest(rows=rows):
+                report = dict(
+                    errors=[],
+                    worktrees=rows,
+                    retained=sum(r["disposition"] == "retained" for r in rows),
+                    released=sum(r["disposition"] == "released" for r in rows),
+                )
+                self.check_report_identity("inventory", report, target, False)
+        # Distinct repositories can both list an old checkout path.
+        old = dict(primary, path=str(self.home / "old"), disposition="retained")
+        self.check_report_identity(
+            "inventory",
+            dict(errors=[], worktrees=[primary, primary, old, old, row], retained=2, released=1),
+            target,
+            True,
+        )
+
+    @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
+    def test_expiry_entry_conflicts(self):
+        target, _ = self.report_fixtures()["expire"]
+        root = self.log / "worktree-archive"
+        row = dict(
+            archive=str(root / "entry"),
+            kind="quarantine",
+            path=str(self.repo),
+            pr=1,
+            age_days=55,
+            disposition="expirable",
+            reason="retired",
+        )
+        orphan = dict(
+            row,
+            kind="orphan-registration",
+            path=None,
+            pr=None,
+            age_days=None,
+            disposition="retained",
+            reason="unmatched",
+        )
+        kept = dict(row, kind="recovery-files", disposition="kept")
+
+        def check(rows, valid):
+            live = [r for r in rows if r["disposition"] != "kept"]
+            report = dict(
+                archive_dir=str(root),
+                applied=False,
+                older_than_days=30,
+                errors=[],
+                entries=rows,
+                kept=len(rows) - len(live),
+                retired=len(live),
+                expired=0,
+                retained=sum(r["disposition"] == "retained" for r in live),
+                expirable=sum(r["disposition"] == "expirable" for r in live),
+                oldest_days=max(
+                    (r["age_days"] for r in live if r["age_days"] is not None), default=None
+                ),
+            )
+            with self.subTest(rows=rows):
+                self.check_report_identity("expire", report, target, valid)
+
+        check([row, row], False)
+        check([kept, row], False)
+        check([dict(orphan, path=row["path"], pr=1, age_days=55)], False)
+        check([dict(orphan, path=row["path"], pr=1)], False)
+        check([orphan, row, orphan, dict(kept, archive=str(root / "old"))], True)
 
     @unittest.skipIf(BASH3, "systemd timer uses Bash 4 or later")
     def test_timer_real_worktree_reports(self):

@@ -1,5 +1,6 @@
 """Behavioral checks with disposable, foreground-only helper process groups."""
 
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -95,6 +96,33 @@ time.sleep(8)
                 self.assertFalse(live(int(self.pid.read_text())))
                 self.assertEqual(result.returncode, code or 1)
                 self.assertEqual(result.stdout, b"")
+
+    def test_foreground_member_missing_from_process_snapshot(self):
+        # The leader exits, leaving a quiet child that did not exist at
+        # snapshot time. The group must be absent before publication.
+        done = self.pid.with_name("finished")
+        program = """import os, sys, time
+os.write(1, b"ready")
+if os.fork():
+    raise SystemExit(0)
+os.close(1)
+os.close(2)
+time.sleep(1)
+with open(sys.argv[1], "w") as dest:
+    dest.write("done")
+"""
+        original = os.listdir
+        try:
+            os.listdir = lambda path: [] if path == "/proc" else original(path)
+            with self.assertRaises(SystemExit) as failed:
+                supervisor.run(helper(program, done), timeout=3)
+            self.assertEqual(failed.exception.code, 74)
+        finally:
+            os.listdir = original
+            deadline = time.monotonic() + 3
+            while not done.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(done.exists())
 
     def test_detached_writer_prevents_continuation(self):
         # A helper outside the foreground group is outside signal authority.

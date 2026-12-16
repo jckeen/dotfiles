@@ -682,6 +682,8 @@ and stops its own group. A failed settings or branch scan makes the run
 fail. An unavailable worktree helper leaves the previous snapshot in place
 and logs the failure. Check the log before relying on retained reports.
 Output errors, cancellation or uncertain cleanup stop further scans.
+After the helper exits, the supervisor checks that its group is gone.
+Slow zombie reaping or a reused group ID can stop the run conservatively.
 A detached process that closes the report pipes can escape detection.
 The systemd service timeout bounds the whole run, including publication.
 Reload the user service manager after installing the updated unit.

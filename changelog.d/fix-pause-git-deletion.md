@@ -26,3 +26,6 @@
   use atomic replacement. Failed worktree checks retain the last report.
 - The timer checks release and archive identities. Settings counts come
   from validated array lengths, including when JSON uses decimal notation.
+- The timer checks for surviving group members before continuing. It logs
+  missing worktree helpers and rejects duplicate releases, repeated archive
+  entries and orphan registrations carrying recovery metadata.

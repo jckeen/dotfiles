@@ -78,6 +78,21 @@ def _collect(child, deadline, cancelled):
     return None
 
 
+def _confirm_absent(group):
+    # A member can fork and exit during /proc enumeration. After reaping
+    # the leader, probe only for existence. Never send a signal by reused
+    # ID. Delayed zombie reaping or ID reuse may conservatively stop a run.
+    until = time.monotonic() + 0.25
+    while True:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return
+        if time.monotonic() >= until:
+            raise SystemExit(74)
+        time.sleep(0.01)
+
+
 def run(argv, timeout=180, *, _stream=False):
     """Return byte output. Timeout discards all payloads. Unsafe cleanup exits 74."""
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
@@ -108,6 +123,9 @@ def run(argv, timeout=180, *, _stream=False):
                 if output is None:
                     _stop(child.pid)
                 code = child.wait(timeout=1)
+                _confirm_absent(child.pid)
+                if time.monotonic() >= deadline:
+                    output = None
                 if output is None and not _stream:
                     # An escaped writer can outlive the group. Do not chase
                     # it by PID, drain unbounded output, or start another scan.

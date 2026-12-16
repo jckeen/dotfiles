@@ -146,10 +146,18 @@ def worktrees(directory, name, helper, *args):
     if args[0] == "inventory":
         items = report["worktrees"]
         require(isinstance(items, list))
+        checkouts = {}
         for item in items:
             require(absolute(item["path"]) and isinstance(item["reason"], str))
             disposition, head, owner = item["disposition"], item["head"], item["owner"]
             require(disposition in ("primary", "released", "retained"))
+            # Repositories can share stale registrations, but a release must
+            # identify one unambiguous checkout in this report.
+            # Compare raw paths before replacing undecodable bytes for display.
+            path = item["path"]
+            if path in checkouts:
+                require("released" not in (checkouts[path], disposition))
+            checkouts[path] = disposition
             # A retained checkout may still have a release marker for an older HEAD.
             require(head is None or object_id(head))
             if owner is None:
@@ -168,6 +176,7 @@ def worktrees(directory, name, helper, *args):
         require(report["archive_dir"] == root)
         require(window.endswith("d") and window[:-1].isascii() and window[:-1].isdigit())
         count("older_than_days", int(window[:-1]))
+        scanned = set()
         ages = []
         live = 0
         for item in items:
@@ -177,8 +186,11 @@ def worktrees(directory, name, helper, *args):
             # archive root or a nested directory. Every scanned entry is a direct child.
             if item["kind"] == "orphan-registration":
                 require(os.path.commonpath([root, folder]) == root)
+                require(item["path"] is None)
             else:
                 require(folder != root and os.path.dirname(folder) == root)
+                require(folder not in scanned)
+                scanned.add(folder)
             require(
                 item["kind"]
                 in (

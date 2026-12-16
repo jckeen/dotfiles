@@ -103,6 +103,8 @@ publish_report() {
 
 if [[ -f "$worktree_helper" ]]; then
   publish_report worktrees.json inventory --root "$DEV_DIR"
+else
+  log "worktree inventory unavailable; helper missing; previous snapshot retained"
 fi
 
 # Layer B — continue independent reporting even if one repository fails.
@@ -122,6 +124,8 @@ if [[ -f "$worktree_helper" ]]; then
   log "── worktree-lifecycle expire --older-than $window (report only) ──"
   publish_report retired-worktrees.json expire --root "$DEV_DIR" --archive-dir "$archive_dir" \
       --older-than "$window" --trust-process-manager
+else
+  log "worktree expire unavailable; helper missing; previous snapshot retained"
 fi
 
 log "═══ hygiene-cron done ═══"
