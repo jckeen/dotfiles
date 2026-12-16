@@ -262,7 +262,7 @@ class Containment(unittest.TestCase):
         # Redirect only after the shell banner. The first observation fits
         # in Python's usual buffer, so waiting for interpreter exit is too late.
         visits = self.home / "visits"
-        self.tool("git", f'pwd >> "${{HOME:?}}/visits"; echo "{self.tip}\trefs/heads/a"')
+        self.tool("git", f'cd "$2" && pwd >> "$HOME/visits"; echo "{self.tip}\trefs/heads/a"')
         for sink in ("pipe", "full"):
             if sink == "full" and not Path("/dev/full").exists():
                 continue
@@ -432,7 +432,7 @@ cat "$HOME/records"
             "git",
             r"""
 case "$*" in
-  "--git-dir=.git "*" for-each-ref "*) exec "$HOME/local-git" "$@" ;;
+  "-C "*' --git-dir=.git '*" for-each-ref "*) exec "$HOME/local-git" "$@" ;;
 esac
 if [ "$1" = -C ]; then
     name=$(basename "$2")
@@ -788,6 +788,32 @@ exec "$HOME/local-git" "$@" """,
                             git.chmod(0o600)
                     result = self.invoke("--scheduled-audit", root, PATH=str(self.home))
                     self.assertEqual(result.returncode, 40 if mode == "available" else 1)
+
+    @timer
+    def test_audit_relative_path(self):
+        for name in ("git", "python3"):
+            (self.home / name).symlink_to(shutil.which(name))
+        for mode, code in (("audit", 0), ("--scheduled-audit", 40)):
+            with self.subTest(mode=mode):
+                result = self.invoke(mode, self.scan, PATH=".")
+                self.assertEqual(result.returncode, code)
+                self.assertIn(self.tip, result.stdout)
+
+    @timer
+    def test_unsearchable_scan_root(self):
+        root = self.home / "restricted"
+        root.mkdir(mode=0o400)
+        self.addCleanup(root.chmod, 0o700)
+        if os.access(root, os.X_OK):
+            self.skipTest("user can search restricted directories")
+        self.worktree_helper()
+        reports = [self.log / name for name in ("worktrees.json", "retired-worktrees.json")]
+        for path in reports:
+            path.write_bytes(b"previous")
+        self.assertEqual(self.invoke(cron=True, HYGIENE_DEV_DIR=str(root)).returncode, 74)
+        for path in reports:
+            self.assertEqual(path.read_bytes(), b"previous")
+        self.assertEqual(self.invoke("--scheduled-audit", root).returncode, 1)
 
     @timer
     def test_incomplete_audit_preserves_expiry(self):

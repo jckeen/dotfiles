@@ -129,9 +129,9 @@ def observe(repo):
         raise ValueError("unexpected Git storage")
     try:
         result = subprocess.run(
-            ["git", "--git-dir=.git", "-c", "core.hooksPath=/dev/null",
+            ["git", "-C", repo, "--git-dir=.git", "-c", "core.hooksPath=/dev/null",
              "for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads/"],
-            cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            env=env, stdin=subprocess.DEVNULL, capture_output=True,
             timeout=15,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -176,6 +176,8 @@ if scheduled and not os.path.isfile(shutil.which("git") or ""):
 
 failed = False
 try:
+    if not os.access(sys.argv[1], os.R_OK | os.X_OK):
+        raise PermissionError
     entries = sorted(Path(sys.argv[1]).iterdir())
 except OSError:
     deliver("Cannot list scan directory", fd=2)

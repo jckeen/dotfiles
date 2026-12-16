@@ -686,7 +686,8 @@ the supervisor discards buffered output and stops its own group.
 A failed settings or branch scan makes the run fail. A completed audit
 with repository errors still permits expiry reporting. Failure to start
 or finish the audit stops the run before expiry. Scheduled audits require
-Git on PATH even for an empty directory. Expirable entries need
+Git on PATH even for an empty directory. The scan root must be readable
+and searchable. Git runs from the caller’s directory. Expirable entries need
 a directory in the private archive with a recovery file and a checkout
 containing a regular Git metadata file. An unavailable worktree helper
 leaves the previous snapshot in place

@@ -68,6 +68,8 @@ exec >&9 2>&1 9>&- || exit 74
 log() { printf '%s\n' "$@" || exit 74; }
 log "" "═══ hygiene-cron $(now_iso) ═══"
 
+[[ -d "$DEV_DIR" && -r "$DEV_DIR" && -x "$DEV_DIR" ]] || { log "scan root unavailable"; exit 74; }
+
 # Layer A — check-only even with an older producer. Machine records stay
 # in a byte pipe. The shell receives only the publication acknowledgement.
 log "── gh-bootstrap --check --all $DEV_DIR --records ──"
