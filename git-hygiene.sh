@@ -99,14 +99,11 @@ import subprocess
 import sys
 
 scheduled = sys.argv[2] == "scheduled"
-env = dict(PATH=os.environ["PATH"], LC_ALL="C", GIT_ALLOW_PROTOCOL="",
+env = dict(PATH=os.environ.get("PATH", ""), LC_ALL="C", GIT_ALLOW_PROTOCOL="",
            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
            GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
            GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
-
-
-# Repository-local includes can use ~/ paths. Keep automatic global and
-# system config disabled, including when HOME is available.
+# Local includes can use ~/ paths while automatic global config stays disabled.
 if "HOME" in os.environ:
     env["HOME"] = os.environ["HOME"]
 
@@ -114,9 +111,8 @@ if "HOME" in os.environ:
 def observe(repo):
     if not stat.S_ISDIR(repo.lstat().st_mode):
         return
-    marker = repo / ".git"
     try:
-        mode = marker.lstat().st_mode
+        mode = (repo / ".git").lstat().st_mode
     except FileNotFoundError:
         return
     if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
@@ -125,8 +121,7 @@ def observe(repo):
         result = subprocess.run(
             ["git", "-C", repo, "--git-dir=.git", "-c", "core.hooksPath=/dev/null",
              "for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads/"],
-            env=env, stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=15,
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
         )
     except (OSError, subprocess.TimeoutExpired):
         if scheduled:
@@ -165,7 +160,10 @@ def deliver(text, fd=1):
     sys.exit(74)
 
 
-# Empty scans cannot rely on observe() to discover a missing dependency.
+if not env["PATH"]:
+    deliver("Branch inventory requires an exported PATH", fd=2)
+    sys.exit(1)
+# Even empty scheduled scans require Git.
 if scheduled and not os.path.isfile(shutil.which("git") or ""):
     deliver("Git executable unavailable for branch inventory", fd=2)
     sys.exit(1)

@@ -233,6 +233,8 @@ class Containment(unittest.TestCase):
     def test_manual(self):
         unique = self.git("rev-parse", "unique").strip()
         self.assertNotEqual(unique, self.tip)
+        self.git("tag", "origin/main", "unique")
+        self.git("tag", "unique", "main")
         self.git("pack-refs", "--all")
         for mode in ("audit", "clean", "prune"):
             for options in ([], ["--yes"], ["--dry-run"], ["--yes", "--dry-run"]):
@@ -823,6 +825,14 @@ exec "$HOME/local-git" "$@" """,
                     result = self.invoke("--scheduled-audit", root, PATH=str(self.home))
                     self.assertEqual(result.returncode, 40 if mode == "available" else 1)
 
+    def test_audit_without_exported_path(self):
+        del self.env["PATH"]
+        for mode in ("audit", "--scheduled-audit"):
+            result = self.invoke(mode, self.scan)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("PATH", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
     @timer
     def test_audit_relative_path(self):
         for name in ("git", "python3"):
@@ -1293,6 +1303,17 @@ if action == os.environ.get("FAIL_REPORT"):
             path=str(self.repo), head=self.tip, owner=None, reason="", disposition="primary"
         )
         stale = dict(row, disposition="retained", reason="HEAD changed")
+
+        def check(rows, valid):
+            report = dict(
+                errors=[],
+                worktrees=rows,
+                retained=sum(r["disposition"] == "retained" for r in rows),
+                released=sum(r["disposition"] == "released" for r in rows),
+            )
+            with self.subTest(rows=rows):
+                self.check_report_identity("inventory", report, target, valid)
+
         for rows in (
             [row, row],
             [row, dict(row, path="/" + row["path"])],
@@ -1308,33 +1329,11 @@ if action == os.environ.get("FAIL_REPORT"):
             [dict(primary, path=row["path"]), row],
             [row, dict(primary, path=row["path"])],
         ):
-            with self.subTest(rows=rows):
-                report = dict(
-                    errors=[],
-                    worktrees=rows,
-                    retained=sum(r["disposition"] == "retained" for r in rows),
-                    released=sum(r["disposition"] == "released" for r in rows),
-                )
-                self.check_report_identity("inventory", report, target, False)
-        self.check_report_identity(
-            "inventory",
-            dict(
-                errors=[],
-                worktrees=[dict(row, path=row["path"] + "\udcfe")],
-                retained=0,
-                released=1,
-            ),
-            target,
-            True,
-        )
+            check(rows, False)
+        check([dict(row, path=row["path"] + "\udcfe")], True)
         # Distinct repositories can both list an old checkout path.
         old = dict(primary, path=str(self.home / "old"), disposition="retained")
-        self.check_report_identity(
-            "inventory",
-            dict(errors=[], worktrees=[primary, primary, old, old, row], retained=2, released=1),
-            target,
-            True,
-        )
+        check([primary, primary, old, old, row], True)
 
     @timer
     def test_expiry_entry_conflicts(self):
@@ -1437,6 +1436,8 @@ if action == os.environ.get("FAIL_REPORT"):
                 ).splitlines()
             )
 
+        self.assertTrue(missing())
+        self.assertEqual(self.invoke("audit", self.scan).returncode, 0)
         self.assertTrue(missing())
         before = snapshot(root)
         result = self.invoke(cron=True, GIT_NO_LAZY_FETCH="0")
