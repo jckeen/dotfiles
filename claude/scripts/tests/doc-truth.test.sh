@@ -216,7 +216,11 @@ probe_fixture_init() {
 # check <name> <expected-exit> [<required output fragment>]
 check() {
   local name="$1" want="$2" frag="${3:-}"
-  git -C "$R" add -A >/dev/null 2>&1
+  if ! git -C "$R" add -A; then
+    printf 'FAIL - cannot stage fixture %s\n' "$name" >&2
+    rm -rf -- "$R"
+    exit 1
+  fi
   local out rc
   if [[ -n "$CHECKER_BASH" ]]; then
     out="$(cd "$R" && "$CHECKER_BASH" "$CHECKER" 2>&1)"
@@ -239,8 +243,7 @@ check() {
   rm -rf "$R"
 }
 
-# An inherited readonly counter cannot safely record violations, even if
-# the document happens to be clean.
+# Shell startup files must not control Python’s violation count.
 for counter_case in clean broken multiple; do
   new_repo
   w .doc-contract 'LIVING *.md'
@@ -253,14 +256,18 @@ for counter_case in clean broken multiple; do
   if [[ "$counter_case" == multiple ]]; then
     w SECOND.md '[broken](other.md)'
   fi
-  BASH_ENV="$R/startup" check "readonly counter fails closed ($counter_case)" 1 "cannot initialize violation counter"
+  case "$counter_case" in
+    clean) BASH_ENV="$R/startup" check "readonly shell counter, clean" 0 "doc-truth: OK" ;;
+    broken) BASH_ENV="$R/startup" check "readonly shell counter, broken" 1 "1 violation(s)" ;;
+    multiple) BASH_ENV="$R/startup" check "readonly shell counter, multiple" 1 "2 violation(s)" ;;
+  esac
 done
 
 if "${CHECKER_BASH:-bash}" -c 'declare -n ref=counter' 2>/dev/null; then
   new_repo
   w .doc-contract 'BORKED none'
   w startup 'declare -n violations=md_count'
-  BASH_ENV="$R/startup" check "counter cannot alias a later checker variable" 1 "cannot initialize violation counter"
+  BASH_ENV="$R/startup" check "counter cannot alias a later checker variable" 1 "unknown keyword"
 fi
 
 new_repo
@@ -268,7 +275,7 @@ w .doc-contract 'LIVING README.md'
 w README.md '[broken](missing.md)'
 w startup 'freeze_counter() { if [[ -n "${violations+x}" ]]; then readonly violations; trap - DEBUG; fi; }' \
   'trap freeze_counter DEBUG'
-BASH_ENV="$R/startup" check "counter becomes readonly after initialization" 1 "cannot update violation counter"
+BASH_ENV="$R/startup" check "counter becomes readonly after initialization" 1 "README.md:1 — dead-ref"
 
 new_repo
 w .doc-contract 'LIVING *.md'
@@ -585,5 +592,6 @@ guard 'no bare ${array[@]} value expansion (iterate by index)' \
   '\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}'
 
 echo ""
+DOC_TRUTH_BASH3="$CHECKER_BASH" python3 -IB "$SCRIPT_DIR/../../../claude/scripts/tests/doc-truth-input.test.py" || exit 1
 echo "doc-truth tests: $pass passed, $failed failed"
 [[ "$failed" -eq 0 ]] || exit 1
