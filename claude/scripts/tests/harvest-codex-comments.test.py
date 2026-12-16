@@ -514,6 +514,8 @@ class HarvestTests(unittest.TestCase):
             ("notes\n/claude/MULTI-AGENT.md", True),
             ("\r\t/AGENTS.md", True),
             ("AGENTS.md\r", False),
+            ("x\U0001f600", False),
+            (r"x\udcff", False),
             ("notes\\nclaude/MULTI-AGENT.md", False),
         ):
             with self.subTest(path=path):
@@ -531,7 +533,17 @@ class HarvestTests(unittest.TestCase):
             page + "\n{",
             *(
                 page + "\n" + json.dumps([comment(2, path=path)])
-                for path in (None, "", 1, False, {}, "AGENTS.md\0extra")
+                for path in (
+                    None,
+                    "",
+                    1,
+                    False,
+                    {},
+                    "AGENTS.md\0extra",
+                    "x\udcff",
+                    "x\ufffd",
+                    "x\ud800",
+                )
             ),
         ]:
             with self.subTest(bad=bad):

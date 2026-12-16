@@ -321,6 +321,20 @@ assert() {
   fi
 }
 
+snapshot_paths() (
+  . "$SCRIPT_DIR/../gate-lib.sh" || exit 1
+  GATE_RUN_DIR="$SHIM_DIR"
+  gate_codex_changed_paths
+)
+for encoded in '\udcff' '\ufffd' '\ud800' '\u0000'; do
+  printf '{"artifact":{"changed_paths":["ok","x%s"]}}\n' "$encoded" > "$SHIM_DIR/snapshot.json"
+  assert "reject ambiguous or invalid path $encoded" '! snapshot_paths 2>/dev/null'
+done
+printf '%s\n' '{"artifact":{"changed_paths":["x\ud83d\ude00","x\\udcff"]}}' > "$SHIM_DIR/snapshot.json"
+# shellcheck disable=SC2034  # Used by assert via eval.
+expected_paths=$'x\360\237\230\200\nx\\\\udcff'
+assert "preserve Unicode pairs and literal escapes" '[[ "$(snapshot_paths)" == "$expected_paths" ]]'
+
 # Check each protected path alone so one match cannot hide a missing guard.
 prompt_paths=(
   claude claude/scripts claude/agents antigravity

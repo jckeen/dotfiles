@@ -13,3 +13,4 @@
 - The gate and harvester preserve filename boundaries and resolve the same
   physical library directory. Escaped pathnames retain ordinary review.
   The harvester reports an incomplete comment feed before filing issues.
+- Reject ambiguous replacement characters in decoded snapshot and comment paths before applying filename policy.

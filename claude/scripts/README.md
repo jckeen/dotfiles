@@ -465,6 +465,8 @@ definitions, runtime briefs, `agents/canon/`, `claude/MULTI-AGENT.md`,
 the AgentPack guide, manifest and metadata, and scripts carrying prompts.
 The harvester uses the same rule to label findings for human review.
 Both callers encode each path as a single TSV field before classification.
+Both refuse paths containing the Unicode replacement character, even
+when literal. jq can produce that same character from invalid input.
 A newline inside a filename cannot create another path. The harvester
 sanitizes displayed locations separately. The Codex gate applies the
 ordinary review rule to paths that require TSV escaping, even when the

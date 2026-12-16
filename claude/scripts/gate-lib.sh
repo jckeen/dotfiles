@@ -292,7 +292,7 @@ gate_codex_changed_paths() {
     if length == 1 and (.[0].artifact.changed_paths | type == "array") then
       .[0].artifact.changed_paths
     else error("invalid path list") end
-    | if length > 0 and all(.[]; type == "string" and length > 0 and index("\u0000") == null)
+    | if length > 0 and all(.[]; type == "string" and length > 0 and index("\u0000") == null and index("\ufffd") == null)
       then map([.] | @tsv) | join("\n") + "\t"
       else error("invalid changed path") end
   ' "$GATE_RUN_DIR/snapshot.json")" || return 1

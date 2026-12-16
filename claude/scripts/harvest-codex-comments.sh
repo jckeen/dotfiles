@@ -140,7 +140,7 @@ if ! rows="$(
     jq -sr --arg bot "$BOT" '
       if length == 0 or any(.[]; type != "array") then error("invalid page") else . end
       | (.[][] | select(.user.login == $bot)
-        | if (.path | type != "string" or length == 0 or index("\u0000") != null)
+        | if (.path | type != "string" or length == 0 or index("\u0000") != null or index("\ufffd") != null)
           then error("invalid path") else . end
         | [ (.id|tostring), .path,
             (.path | gsub("[\t\r\n]"; " ")),
