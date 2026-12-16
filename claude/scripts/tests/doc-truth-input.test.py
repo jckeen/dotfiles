@@ -348,23 +348,27 @@ exec(program)
         self.env["PATH"] = str(self.tools)
         self.check(1, b"python3")
 
+    def native_space(self, char):
+        native = subprocess.run(
+            [self.shell, "-c", '[[ "$1" == [[:space:]] ]]', "space", char],
+            env=self.env,
+            capture_output=True,
+        )
+        self.assertIn(native.returncode, (0, 1))
+        return native.returncode == 0
+
     def test_locale_contract_spacing(self):
         self.doc.write_bytes(b"forbidden")
         space = "\u2003"
         for locale in ("C", "C.UTF-8", "en_US.UTF-8"):
             self.env["LC_ALL"] = locale
-            native = subprocess.run(
-                [self.shell, "-c", '[[ "$1" == [[:space:]] ]]', "space", space],
-                env=self.env,
-                capture_output=True,
-            )
-            self.assertIn(native.returncode, (0, 1))
+            recognized = self.native_space(space)
             for ending in ("", "\n", "\r\n"):
                 with self.subTest(locale=locale, ending=ending):
                     self.contract.write_bytes(
                         f"SOURCE *.md\nBANNED forbidden{space}{ending}".encode()
                     )
-                    if native.returncode:
+                    if not recognized:
                         self.check(0)
                     else:
                         self.check(1, b"matches /forbidden/")
@@ -372,6 +376,37 @@ exec(program)
                             f"{space}# note\nLIVING{space}a.md{space}\nBANNED:LIVING{space}forbidden{space}{ending}".encode()
                         )
                         self.check(1, "a.md:1 — banned".encode(), b"1 violation(s)")
+
+    def test_long_whitespace_does_not_hide_later_rules(self):
+        self.env["LC_ALL"] = "C.UTF-8"
+        self.doc.write_bytes(b"forbidden")
+        spaces = b" " * 100_000
+        self.contract.write_bytes(
+            b"#"
+            + spaces * 10
+            + b"\nSOURCE unused*"
+            + spaces
+            + b"x\nSOURCE unused*\xff"
+            + spaces
+            + b"\nSOURCE"
+            + spaces
+            + b"*.md\nBANNED forbidden"
+        )
+        self.check(1, b"matches /forbidden/", b"1 violation(s)", timeout=10)
+
+    def test_byte_fallback_is_local_to_one_contract_line(self):
+        self.doc.write_bytes(b"blocked\xff\nforbidden")
+        self.contract.write_bytes(
+            b"SOURCE *.md\nBANNED blocked\xff  \nBANNED forbidden" + "\u2003".encode()
+        )
+        self.env.pop("LC_ALL")
+        for key in ("LANG", "LC_CTYPE", "LC_ALL"):
+            with self.subTest(key=key):
+                self.env[key] = "C.UTF-8"
+                count = 2 if self.native_space("\u2003") else 1
+                _, err = self.check(1, b"matches /blocked\xff/", f"{count} violation(s)".encode())
+                self.assertEqual(b"matches /forbidden/" in err, count == 2)
+                del self.env[key]
 
     def test_incomplete_character_never_eats_a_record_boundary(self):
         self.env["LC_ALL"] = "C.UTF-8"
@@ -383,8 +418,7 @@ exec(program)
                 self.contract.write_bytes(b"SOURCE *.md\nBANNED blocked" + suffix)
                 self.check(1, b"matches /blocked" + suffix + b"/")
 
-    def test_successful_grep_prefix_is_not_a_complete_scan(self):
-        self.doc.write_bytes(b"forbidden\nsafe\nforbidden\nsafe\n")
+    def test_grep_passes_must_cover_every_line_together(self):
         for option, line in (("-niE", 3), ("-nviE", 4)):
             with self.subTest(option=option):
                 self.tool(
@@ -396,7 +430,15 @@ fi
 exec "$REAL_GREP" "$@"
 """,
                 )
+                self.doc.write_bytes(b"forbidden\nsafe\nforbidden\nsafe\n")
                 self.check(1, f"a.md — scan-error — incomplete grep output at line {line}".encode())
+                # A shorter pass can omit a suffix selected entirely by its complement.
+                if option == "-niE":
+                    self.doc.write_bytes(b"safe\nsafe\nsafe")
+                    self.check(0)
+                else:
+                    self.doc.write_bytes(b"safe\nsafe\nforbidden")
+                    self.check(1, "a.md:3 — banned".encode(), b"1 violation(s)")
 
     def test_scan_consumption(self):
         self.doc.write_bytes(b"safe\n" * 8192 + b"forbidden\n")

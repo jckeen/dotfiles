@@ -116,25 +116,19 @@ def grep(flags, regex, data):
 
 # Read complete byte records, then let the same Bash that matches globs
 # apply its native character classes. Return all parts for reconstruction.
-# Slice matched whitespace once: removing a long suffix by glob is quadratic.
+# One anchored match avoids rescanning long runs of whitespace.
 CONTRACT_FIELDS = r"""
 [[ "$BASH_VERSION" == "$1" ]] || exit 2
+fields() {
+    # Bash 3.2 needs the locale assignment inside the function.
+    if [[ "$1" == bytes ]]; then local LC_ALL=C || exit 2; fi
+    [[ "$line" =~ ^([^[:space:]]*)([[:space:]]*)(.*[^[:space:]])?([[:space:]]*)$ ]]
+}
 while IFS= LC_ALL=C read -r -d "" line; do
-    keyword="${line%%[[:space:]]*}"
-    rest="${line#"$keyword"}"
-    leading=${rest%%[![:space:]]*}
-    rest=${rest:${#leading}}
-    trailing=
-    if [[ "$rest" == *[[:space:]] ]]; then
-        if [[ "$rest" =~ ^.*[^[:space:]]([[:space:]]+)$ ]]; then
-            trailing=${BASH_REMATCH[1]}
-        else
-            # Malformed multibyte input can force glob matching into byte mode.
-            trailing=${rest##*[![:space:]]}
-        fi
-        rest=${rest:0:${#rest}-${#trailing}}
-    fi
-    printf "%s\0%s\0%s\0%s\n" "$keyword" "$leading" "$rest" "$trailing" || exit 1
+    # Only a nonmatch can indicate malformed bytes. Regex errors are fatal.
+    fields native || { [[ $? == 1 ]] && fields bytes; } || exit 2
+    printf "%s\0%s\0%s\0%s\n" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" \
+        "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" || exit 1
 done
 """
 
@@ -267,8 +261,8 @@ def check_links(path, data):
 
 
 def banned_lines(data, regex):
-    # A no-match exit alone cannot prove the scan reached the suffix. Check
-    # matching and inverse grep records against every numbered original line.
+    # The two outputs together must cover each numbered input line once.
+    # A pass need not produce any records for a suffix selected by the other.
     # Feed both from the same immutable bytes, with a final newline for BSD.
     if data and not data.endswith(b"\n"):
         data += b"\n"
