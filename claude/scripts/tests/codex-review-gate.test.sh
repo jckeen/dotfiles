@@ -840,7 +840,7 @@ if scenario.startswith('bootstrap') or scenario == 'receipt-fault':
                               capture_output=True, text=True, timeout=BOUND)
         assert seed.returncode == 0, seed.stdout + seed.stderr
         checked = subprocess.run(checker, capture_output=True, timeout=BOUND)
-        assert checked.returncode == 0, 'bootstrap seed must be a usable committed approval: ' + checked.stderr
+        assert checked.returncode == 0, 'bootstrap seed must be a usable committed approval: ' + checked.stderr.decode('utf-8', 'backslashreplace')
         (fixture / 'invoked').unlink()
 (fixture / 'hang').write_text('''
 import json, os, sys, time
