@@ -209,6 +209,28 @@ class DocumentRetirementTests(unittest.TestCase):
             self.assertIn("ORPHAN  FABLE.md", result.stdout)
             self.assertEqual(snapshot(home), before)
 
+    def test_missing_python_explains_only_eligible_heal(self):
+        with document_fixture() as (repo, home, run):
+            tools = repo.parent / "bin"
+            tools.mkdir()
+            for name in ("bash", "dirname", "basename", "readlink", "find", "sed", "awk", "sort"):
+                (tools / name).symlink_to(shutil.which(name))
+            with patch.dict(os.environ, {"PATH": str(tools)}):
+                before = snapshot(home)
+                hint = "python3 missing; restore python3 on PATH and retry --heal"
+                audit = run()
+                self.assertEqual(audit.returncode, 1, audit.stdout + audit.stderr)
+                self.assertNotIn(hint, audit.stdout)
+                result = run("--heal")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f".claude/FABLE.md ({hint})", result.stdout)
+                self.assertIn("ORPHAN  FABLE.md", result.stdout)
+                self.assertEqual(snapshot(home), before)
+                (repo / "claude/FABLE.md").write_text("restored document")
+                restored = run("--heal")
+                self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
+                self.assertNotIn(hint, restored.stdout)
+
     def test_normal_heal_removes_only_retired_document_and_is_idempotent(self):
         with document_fixture() as (_, home, run):
             before = snapshot(home)
