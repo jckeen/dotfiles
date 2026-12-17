@@ -780,6 +780,11 @@ cct "$@"
         stub_scripts = {
             "claude": (
                 "#!/bin/sh\n"
+                # Snapshot exactly once, even if settings are missing. A later seed
+                # must not hide the state observed by the first CLI invocation.
+                'if [ ! -e "$HOME/first-claude-settings" ]; then\n'
+                '  cat "$HOME/.claude/settings.json" > "$HOME/first-claude-settings" || exit 1\n'
+                "fi\n"
                 'if [ "$1" = "plugin" ] && [ "$2" = "marketplace" ] && [ "$3" = "list" ]; then\n'
                 '  printf "claude-plugins-official\\nskills\\ncodex-plugin-cc\\nsoundcheck\\n"\n'
                 "fi\n"
@@ -837,6 +842,14 @@ cct "$@"
             timeout=60,
         )
         self.assertEqual(setup_run.returncode, 0, setup_run.stdout + setup_run.stderr)
+
+        # Without a private bootstrap, setup must seed the public template before
+        # Claude can create an enabledPlugins-only settings file (#776).
+        self.assertEqual(
+            (self.root / "first-claude-settings").read_bytes(),
+            (setup_repo / "claude" / "settings.example.json").read_bytes(),
+            "Claude ran before setup seeded the public settings template",
+        )
 
         # Persisted ~/.claude/dev-dir keeps the checkout parent, never the companion dir.
         self.assertEqual(
