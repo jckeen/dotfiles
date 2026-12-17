@@ -915,7 +915,11 @@ class WorkflowTriggerTests(unittest.TestCase):
     MERGED_AT = "2026-10-19T00:00:00Z"
 
     def setUp(self):
+        import yaml
+
         self.text = WORKFLOW.read_text()
+        # BaseLoader keeps the Actions key "on" and checkout inputs as strings.
+        self.workflow = yaml.load(self.text, Loader=yaml.BaseLoader)
         self.cond = workflow_expr(self.text, "if")
 
     def eligible(self, event, pr, review_login=None, head_repo=REPO):
@@ -927,12 +931,8 @@ class WorkflowTriggerTests(unittest.TestCase):
         return evaluate(self.cond, {"github": github})
 
     def test_triggers(self):
-        import yaml
-
-        # BaseLoader keeps the Actions key "on" a string, not YAML 1.1 true.
-        triggers = yaml.load(self.text, Loader=yaml.BaseLoader)["on"]
         self.assertEqual(
-            triggers,
+            self.workflow["on"],
             {
                 "pull_request": {"types": ["closed"]},
                 "pull_request_review": {"types": ["submitted"]},
@@ -977,13 +977,17 @@ class WorkflowTriggerTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: false", self.text)
 
     def test_token_scopes_and_checkout_are_unchanged(self):
-        perms = re.search(r"\npermissions:\n((?:  .*\n)+)", self.text).group(1)
-        self.assertEqual(
-            sorted(ln.split("#")[0].strip() for ln in perms.splitlines()),
-            ["contents: read", "issues: write", "pull-requests: read"],
-        )
-        self.assertIn("ref: ${{ github.event.pull_request.merge_commit_sha }}", self.text)
-        self.assertIn("persist-credentials: false", self.text)
+        scopes = {"contents": "read", "issues": "write", "pull-requests": "read"}
+        self.assertEqual(self.workflow["permissions"], scopes)
+        job = self.workflow["jobs"]["harvest"]
+        self.assertEqual(job.get("permissions", self.workflow["permissions"]), scopes)
+        checkouts = [
+            step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+        ]
+        self.assertEqual(len(checkouts), 1)
+        inputs = checkouts[0]["with"]
+        self.assertEqual(inputs["ref"], "${{ github.event.pull_request.merge_commit_sha }}")
+        self.assertEqual(inputs["persist-credentials"], "false")
 
     def test_no_event_text_is_interpolated_into_shell(self):
         run = self.text.split("run: |", 1)[1]
