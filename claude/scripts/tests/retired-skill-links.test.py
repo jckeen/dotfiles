@@ -623,6 +623,18 @@ class RetirementTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(snapshot(home), after)
 
+    def check_replacement_heal(self, runtime, home, run, retired, errors=()):
+        with ExitStack() as pins:
+            expected = fixture_state(home.parent, pins)
+            repairs = []
+            for dest, _ in retired:
+                del expected[home / dest]
+                repairs.append(f"[OK] RETIRED  {dest} (removed known retired link)")
+            result = run("--heal", "--strict")
+            check_report(self, result, runtime, errors, repairs)
+            check_state(self, fixture_state(home.parent), expected)
+
+    @patch.object(tempfile, "tempdir", "/tmp")
     def test_custom_files_directories_and_unknown_links_survive(self):
         for runtime in LINKS:
             with self.subTest(runtime=runtime), fixture(runtime) as (repo, home, run):
@@ -637,12 +649,15 @@ class RetirementTests(unittest.TestCase):
                 sentinel.write_text("untracked operator content\n")
                 unknown = destination / "custom-link"
                 unknown.symlink_to(repo / "agents/skills/fable-mode/unknown.md")
-                before = snapshot(destination)
-                run("--heal", "--strict")
-                after = snapshot(destination)
-                for name, entry in before.items():
-                    if name not in ["SKILL.md", "agents/openai.yaml"]:
-                        self.assertEqual(after.get(name), entry, name)
+                # Only Claude audits the unknown link inside this custom directory.
+                errors = []
+                if runtime == "claude":
+                    errors.append(
+                        f"[ERR] ORPHAN  skills/fable-mode/custom-link -> {os.readlink(unknown)} "
+                        "(source removed from dotfiles)"
+                    )
+                retired = LINKS[runtime] if runtime != "antigravity" else []
+                self.check_replacement_heal(runtime, home, run, retired, errors)
 
     def test_unexpected_targets_are_preserved(self):
         for runtime in LINKS:
@@ -834,9 +849,8 @@ class RetirementTests(unittest.TestCase):
                 destination = home / LINKS[runtime][0][0]
                 destination.unlink()
                 destination.write_text("operator-owned replacement\n")
-                run("--heal", "--strict")
-                self.assertFalse(destination.is_symlink())
-                self.assertEqual(destination.read_text(), "operator-owned replacement\n")
+                # Only the remaining managed links are eligible for retirement.
+                self.check_replacement_heal(runtime, home, run, LINKS[runtime][1:])
 
     def test_real_file_replacing_checked_symlink_survives(self):
         with fixture("claude") as (repo, home, _):
