@@ -21,6 +21,13 @@
 # Each link targets ~/.codex/<name>, never the dotfiles or memory repo
 # directly, so ~/.codex stays the single wiring check-codex.sh has to heal.
 #
+# Everything else in the profile is the account's own: an entry there that is
+# a symlink (auth.json, sessions/, a sqlite file...) could alias the default
+# account's state, so any symlink outside the shared set is refused.
+#
+# cxw runs this from inside cx, after the launch preflight has healed ~/.codex,
+# so the sources here are the repaired ones.
+#
 # Usage: link-codex-profile.sh [--check] <absolute-profile-dir>
 #   --check   report drift without changing anything
 # Exit: 0 wired, 1 drift it will not repair (a real file or foreign link in
@@ -30,6 +37,9 @@
 set -uo pipefail
 
 SHARED="AGENTS.md AGENTS.local.md MEMORY.md hooks.json rules skills plugins"
+# A session without the global rules is not a working setup, so a missing
+# source here is drift rather than "nothing to share yet".
+REQUIRED=" AGENTS.md "
 
 CHECK=0
 PROFILE=""
@@ -83,6 +93,9 @@ fi
 
 rc=0
 drift() { echo "  $1" >&2; rc=1; }
+tmp=""
+# An interrupted seed leaves no staging file behind.
+trap '[ -n "$tmp" ] && rm -f "$tmp"' EXIT
 
 if [ ! -d "$PROFILE" ]; then
   if [ "$CHECK" -eq 1 ]; then
@@ -96,6 +109,9 @@ for name in $SHARED; do
   src="$BASE/$name"
   dst="$PROFILE/$name"
   if [ ! -e "$src" ] && [ ! -L "$src" ]; then
+    case "$REQUIRED" in
+      *" $name "*) drift "MISSING  $src — repair the default Codex home (check-codex --heal), re-run"; continue ;;
+    esac
     # Nothing to share until the default home has it — but a copy that exists
     # only here would make the two accounts behave differently.
     if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then continue; fi
@@ -129,15 +145,36 @@ for name in $SHARED; do
   fi
 done
 
+# Account-private entries must be the profile's own, never links.
+for dst in "$PROFILE"/* "$PROFILE"/.[!.]* "$PROFILE"/..?*; do
+  [ -L "$dst" ] || continue
+  case " $SHARED " in *" $(basename "$dst") "*) continue ;; esac
+  drift "ALIASED  $dst -> $(readlink "$dst") — account state must not be a link; remove it, re-run"
+done
+
 # Seed config.toml once (MCP servers, features, trust) — see the header.
 cfg="$PROFILE/config.toml"
-if [ -L "$cfg" ]; then
-  drift "LINKED  $cfg is a symlink — Codex rewrites it; replace it with a regular file, re-run"
-elif [ ! -e "$cfg" ] && [ -f "$BASE/config.toml" ]; then
-  if [ "$CHECK" -eq 1 ]; then
+if [ -L "$cfg" ] || { [ -e "$cfg" ] && [ ! -f "$cfg" ]; }; then
+  drift "NOT OWN  $cfg is not a regular file — replace it with this profile's own config, re-run"
+elif [ ! -e "$cfg" ] && { [ -e "$BASE/config.toml" ] || [ -L "$BASE/config.toml" ]; }; then
+  if [ -L "$BASE/config.toml" ] || [ ! -f "$BASE/config.toml" ]; then
+    # check-codex.sh rejects a linked live config; copying it would freeze
+    # whatever it pointed at into the profile.
+    drift "UNSAFE  $BASE/config.toml is not a regular file — not seeding $cfg"
+  elif [ "$CHECK" -eq 1 ]; then
     drift "MISSING  $cfg (would be seeded from $BASE/config.toml)"
   else
-    (umask 077 && cp "$BASE/config.toml" "$cfg") || drift "cannot seed $cfg"
+    # Copy whole into a private temp, then publish with ln: ln refuses an
+    # existing target, so a concurrent launch's seed (or edits to it) is never
+    # replaced and a failed copy is never visible as the config.
+    tmp="$(umask 077 && mktemp "$PROFILE/.config.toml.XXXXXX")" || tmp=""
+    if [ -z "$tmp" ] || ! cp "$BASE/config.toml" "$tmp"; then
+      drift "cannot seed $cfg"
+    elif ! ln "$tmp" "$cfg" 2>/dev/null && { [ -L "$cfg" ] || [ ! -f "$cfg" ]; }; then
+      drift "cannot seed $cfg"
+    fi
+    [ -n "$tmp" ] && rm -f "$tmp"
+    tmp=""
   fi
 fi
 

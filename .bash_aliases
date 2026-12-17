@@ -1010,6 +1010,13 @@ cx() {
   if [ "$preflight_rc" -eq 2 ]; then cx "$@"; return $?; fi
   [ "$preflight_rc" -eq 0 ] || return 1
   [ "$_agent_shifted" -eq 1 ] && shift
+  # cxw: wire the work home only now, after the preflight healed ~/.codex and
+  # before the bootstrap below could create its config.toml from defaults.
+  if [ -n "${_cx_profile:-}" ] \
+    && ! "$(_dev_dir)/dotfiles/codex/link-codex-profile.sh" "$_cx_profile"; then
+    echo "cxw: $_cx_profile is not fully set up — fix the entries above and re-run." >&2
+    return 1
+  fi
 
   # Reapply portable private defaults after the repo sync without replacing the
   # machine-local config that holds project trust and integration settings.
@@ -1048,14 +1055,21 @@ cx() {
 # per account (Codex indexes them in sqlite), so resume a cxw session with cxw.
 # Usage: cxw login          — sign the work account in (once)
 #        cxw [cx args]      — cx on the work account
-# The profile lives in ~/.codex-work; CODEX_WORK_HOME overrides it.
+# The profile lives in ~/.codex-work; CODEX_WORK_HOME overrides it. The
+# default account must be ~/.codex: a shell already pointing CODEX_HOME
+# elsewhere (possibly at the work home itself) is refused, not merged.
 cxw() {
-  local profile="${CODEX_WORK_HOME:-$HOME/.codex-work}"
-  if ! "$(_dev_dir)/dotfiles/codex/link-codex-profile.sh" "$profile"; then
-    echo "cxw: $profile is not fully shared with ~/.codex — fix the entries above and re-run." >&2
-    return 1
+  local _cx_profile="${CODEX_WORK_HOME:-$HOME/.codex-work}" active default
+  if [ -n "${CODEX_HOME:-}" ]; then
+    active="$(cd -P "$CODEX_HOME" 2>/dev/null && pwd -P)" || active="$CODEX_HOME"
+    default="$(cd -P "$HOME/.codex" 2>/dev/null && pwd -P)" || default="$HOME/.codex"
+    if [ "$active" != "$default" ]; then
+      echo "cxw: CODEX_HOME is set to $CODEX_HOME; cxw pairs ~/.codex with $_cx_profile — unset CODEX_HOME and re-run." >&2
+      return 1
+    fi
   fi
-  CODEX_HOME="$profile" cx "$@"
+  # cx reads _cx_profile through dynamic scope and wires it after its preflight.
+  CODEX_HOME="$_cx_profile" cx "$@"
 }
 
 _agy_option_takes_value() {

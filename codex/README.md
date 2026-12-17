@@ -60,8 +60,11 @@ directory; `cxw` points `CODEX_HOME` at `~/.codex-work` (override with
 `CODEX_WORK_HOME`). Before each launch, `link-codex-profile.sh` links
 `AGENTS.md`, `AGENTS.local.md`, `MEMORY.md`, `hooks.json`, `rules/`, `skills/`
 and `plugins/` back to `~/.codex`, and seeds `config.toml` once as the
-profile's own file. It never overwrites a real file, and `cxw` refuses to
-launch while anything is unwired.
+profile's own file. The wiring runs inside `cx`, after its launch health
+check has repaired `~/.codex`. It never overwrites a real file, refuses any
+other symlink in the profile (so `auth.json` or `sessions/` can never alias the
+personal account), and `cxw` refuses to launch while anything is unwired or
+when the shell's `CODEX_HOME` already points somewhere other than `~/.codex`.
 
 Sign in once with `cxw login` (add `--device-auth` if the browser callback
 cannot reach WSL). Sessions, history and `memories/` stay per account because
