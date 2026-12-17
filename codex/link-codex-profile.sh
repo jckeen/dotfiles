@@ -21,9 +21,15 @@
 # Each link targets ~/.codex/<name>, never the dotfiles or memory repo
 # directly, so ~/.codex stays the single wiring check-codex.sh has to heal.
 #
-# Everything else in the profile is the account's own: an entry there that is
-# a symlink (auth.json, sessions/, a sqlite file...) could alias the default
-# account's state, so any symlink outside the shared set is refused.
+# Threat model: the second account is a second usage pool, not a security
+# boundary. Both homes belong to one operator, and anyone who can write to
+# either already has both logins, so this script does not try to prove that
+# arbitrary pre-existing state is unshared. It guards the mistakes that would
+# put work on the wrong pool: wiring the default home itself, or an auth.json
+# that is a link rather than the profile's own login.
+#
+# Initialization holds a lock directory inside the profile, so two launches
+# racing on a fresh profile never see each other's half-made links or seed.
 #
 # cxw runs this from inside cx, after the launch preflight has healed ~/.codex,
 # so the sources here are the repaired ones.
@@ -32,7 +38,7 @@
 #   --check   report drift without changing anything
 # Exit: 0 wired, 1 drift it will not repair (a real file or foreign link in
 # the way — nothing is ever overwritten), 2 usage.
-# Tests: codex/tests/codex-profile.test.sh
+# Tests: codex/tests/codex-profile.test.sh (run in CI from claude-profile.test.sh)
 
 set -uo pipefail
 
@@ -115,15 +121,36 @@ fi
 rc=0
 drift() { echo "  $1" >&2; rc=1; }
 tmp=""
-# An interrupted seed leaves no staging file behind.
-trap '[ -n "$tmp" ] && rm -f "$tmp"' EXIT
+lock=""
+# An interrupted run leaves no staging file or lock behind.
+trap '[ -n "$tmp" ] && rm -f "$tmp"; [ -n "$lock" ] && rmdir "$lock" 2>/dev/null' EXIT
 
 if [ ! -d "$PROFILE" ]; then
   if [ "$CHECK" -eq 1 ]; then
     drift "MISSING  $PROFILE"
     exit "$rc"
   fi
+  # mkdir -p tolerates a concurrent launch creating it first.
   mkdir -p "$PROFILE" && chmod 700 "$PROFILE" || { drift "cannot create $PROFILE"; exit "$rc"; }
+fi
+
+# mkdir is atomic, so it serializes concurrent launches. A lock older than a
+# minute outlived a killed run (wiring takes well under a second).
+if [ "$CHECK" -eq 0 ]; then
+  tries=0
+  until mkdir "$PROFILE/.link-lock" 2>/dev/null; do
+    if [ -n "$(find "$PROFILE/.link-lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      rmdir "$PROFILE/.link-lock" 2>/dev/null
+      continue
+    fi
+    tries=$((tries + 1))
+    if [ "$tries" -ge 100 ]; then
+      drift "LOCKED  $PROFILE/.link-lock is held by another launch — retry in a moment"
+      exit "$rc"
+    fi
+    sleep 0.1
+  done
+  lock="$PROFILE/.link-lock"
 fi
 
 for name in $SHARED; do
@@ -176,20 +203,10 @@ for name in $SHARED; do
   fi
 done
 
-# Account-private state must be the profile's own, at any depth: a symlink, or
-# a regular file with a second hard link, could alias the default account's
-# auth, sessions or databases. The shared entries are skipped (they are links
-# by design), and so are tmp/ and .tmp/, where Codex makes its own helper links.
-prune=( -path "$PROFILE/tmp" -o -path "$PROFILE/.tmp" )
-for name in $SHARED; do prune+=( -o -path "$PROFILE/$name" ); done
-while IFS= read -r -d '' dst; do
-  if [ -L "$dst" ]; then
-    drift "ALIASED  $dst is a link to $(readlink "$dst") — account state must be this profile's own"
-  else
-    drift "ALIASED  $dst has another hard link — account state must be this profile's own"
-  fi
-done < <(find "$PROFILE" -mindepth 1 \( \( "${prune[@]}" \) -prune \) -o \
-  \( -type l -o \( -type f -links +1 \) \) -print0 2>/dev/null)
+# The login is what selects the usage pool, so it must be this profile's own.
+if [ -L "$PROFILE/auth.json" ]; then
+  drift "LINKED  $PROFILE/auth.json is a link to $(readlink "$PROFILE/auth.json") — this profile must hold its own login"
+fi
 
 # Seed config.toml once (MCP servers, features, trust) — see the header.
 cfg="$PROFILE/config.toml"
@@ -203,9 +220,9 @@ elif [ ! -e "$cfg" ] && { [ -e "$BASE/config.toml" ] || [ -L "$BASE/config.toml"
   elif [ "$CHECK" -eq 1 ]; then
     drift "MISSING  $cfg (would be seeded from $BASE/config.toml)"
   else
-    # Copy whole into a private temp, then publish with ln: ln refuses an
-    # existing target, so a concurrent launch's seed (or edits to it) is never
-    # replaced and a failed copy is never visible as the config.
+    # Copy whole into a private temp, then publish with ln, which refuses an
+    # existing target: a failed copy is never visible as the config, and a
+    # config already there is never replaced.
     tmp="$(umask 077 && mktemp "$PROFILE/.config.toml.XXXXXX")" || tmp=""
     if [ -z "$tmp" ] || ! cp "$BASE/config.toml" "$tmp"; then
       drift "cannot seed $cfg"

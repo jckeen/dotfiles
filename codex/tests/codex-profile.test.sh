@@ -82,17 +82,32 @@ done
 [ ! -e "$BASE/AGENTS.md/AGENTS.md" ] && [ -f "$BASE/AGENTS.md" ] \
   && ok "default home untouched" || fail "default home untouched"
 
-# ── account state is never an alias ──────────────────────────────────────
-for entry in auth.json sessions state_5.sqlite .credentials.json; do
-  new_home "alias-$entry"
-  "$LINK" "$PROFILE" >/dev/null 2>&1
-  [ -e "$BASE/$entry" ] || echo x > "$BASE/$entry"
-  ln -s "$BASE/$entry" "$PROFILE/$entry"
-  "$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
-  "$LINK" --check "$PROFILE" >/dev/null 2>&1; crc=$?
-  [ "$rc" -eq 1 ] && [ "$crc" -eq 1 ] && ok "a linked $entry is refused" \
-    || fail "a linked $entry is refused (rc=$rc check=$crc)"
-done
+# ── the login is the profile's own ───────────────────────────────────────
+new_home alias-auth
+"$LINK" "$PROFILE" >/dev/null 2>&1
+ln -s "$BASE/auth.json" "$PROFILE/auth.json"
+"$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
+"$LINK" --check "$PROFILE" >/dev/null 2>&1; crc=$?
+[ "$rc" -eq 1 ] && [ "$crc" -eq 1 ] && ok "a linked auth.json is refused" \
+  || fail "a linked auth.json is refused (rc=$rc check=$crc)"
+
+# ── concurrent first launches serialize ──────────────────────────────────
+new_home concurrent
+pids=()
+for i in 1 2 3 4 5 6; do "$LINK" "$PROFILE" >"$ROOT/concurrent.$i" 2>&1 & pids+=($!); done
+crc=0
+for pid in "${pids[@]}"; do wait "$pid" || crc=1; done
+[ "$crc" -eq 0 ] && "$LINK" --check "$PROFILE" >/dev/null 2>&1 \
+  && [ ! -e "$PROFILE/.link-lock" ] && [ -z "$(find "$PROFILE" -name '.config.toml.*')" ] \
+  && ok "concurrent first launches all succeed and leave a wired profile" \
+  || fail "concurrent first launches all succeed and leave a wired profile ($(cat "$ROOT"/concurrent.*))"
+
+new_home stale-lock
+mkdir -p "$PROFILE/.link-lock"
+touch -t 202001010000 "$PROFILE/.link-lock"
+"$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$PROFILE/.link-lock" ] && ok "a stale lock from a killed run is reclaimed" \
+  || fail "a stale lock from a killed run is reclaimed (rc=$rc)"
 
 # ── config.toml must be a regular file on both sides ─────────────────────
 new_home cfgdir
@@ -111,33 +126,6 @@ rm "$BASE/config.toml"; ln -s "$HOME/other.toml" "$BASE/config.toml"
   && ok "a linked default config is not seeded" || fail "a linked default config is not seeded (rc=$rc)"
 [ -z "$(find "$PROFILE" -name '.config.toml.*')" ] \
   && ok "no staging file is left behind" || fail "no staging file is left behind"
-
-# ── nested and hard-linked account state ─────────────────────────────────
-new_home nested
-"$LINK" "$PROFILE" >/dev/null 2>&1
-mkdir -p "$PROFILE/sessions/2026" "$BASE/sessions/2026"
-echo r > "$BASE/sessions/2026/rollout.jsonl"
-ln -s "$BASE/sessions/2026/rollout.jsonl" "$PROFILE/sessions/2026/rollout.jsonl"
-"$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
-"$LINK" --check "$PROFILE" >/dev/null 2>&1; crc=$?
-[ "$rc" -eq 1 ] && [ "$crc" -eq 1 ] && ok "a nested session link is refused" \
-  || fail "a nested session link is refused (rc=$rc check=$crc)"
-
-for entry in auth.json config.toml; do
-  new_home "hard-$entry"
-  ln "$BASE/$entry" "$PROFILE.tmp" 2>/dev/null; mkdir -p "$PROFILE"; mv "$PROFILE.tmp" "$PROFILE/$entry"
-  "$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
-  "$LINK" --check "$PROFILE" >/dev/null 2>&1; crc=$?
-  [ "$rc" -eq 1 ] && [ "$crc" -eq 1 ] && ok "a hard-linked $entry is refused" \
-    || fail "a hard-linked $entry is refused (rc=$rc check=$crc)"
-done
-
-new_home helperlinks
-"$LINK" "$PROFILE" >/dev/null 2>&1
-mkdir -p "$PROFILE/tmp/arg0/codex-arg0x"
-ln -s /bin/true "$PROFILE/tmp/arg0/codex-arg0x/apply_patch"
-"$LINK" --check "$PROFILE" >/dev/null 2>&1 && ok "Codex helper links under tmp/ are allowed" \
-  || fail "Codex helper links under tmp/ are allowed"
 
 for kind in dangling directory; do
   new_home "agents-$kind"
