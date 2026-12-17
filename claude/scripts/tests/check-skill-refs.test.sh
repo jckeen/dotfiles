@@ -177,6 +177,29 @@ printf '# x\n\n- If available, run `/changelog`.\n1. If available, use `/changel
 if run; then ok "a leading hedge works inside a bullet or numbered item"
 else fail "a leading hedge works inside a bullet or numbered item"; cat "$T/out"; fi
 
+# The guide selects only its Workflow section. Both it and the next file
+# must emit the same diagnostics and line numbers with Windows newlines.
+for ending in LF CRLF; do
+  eol=$'\n'
+  if [ "$ending" = CRLF ]; then eol=$'\r\n'; fi
+  printf '%s%s' '# Guide' "$eol" '## The Workflow' "$eol" '- Run /changelog.' "$eol" \
+    '## Other' "$eol" '- Ignore /outside.' "$eol" >"$R/CLAUDE-GUIDE.md" || exit 1
+  printf '%s%s' '# Next' "$eol" '- Run /nosuch.' "$eol" >"$R/claude/MULTI-AGENT.md" || exit 1
+  rc=0
+  run || rc=$?
+  if [ "$rc" -eq 1 ] && grep -Fq 'CLAUDE-GUIDE.md:3: changelog — off' "$T/out" \
+    && grep -Fq 'claude/MULTI-AGENT.md:2: nosuch — no such skill' "$T/out" \
+    && ! grep -Fq 'outside' "$T/out"; then
+    ok "$ending guide and following file report both findings at original lines"
+  else
+    fail "$ending guide and following file (exit $rc)"
+    cat "$T/out"
+  fi
+  if [ "$ending" = LF ]; then cp "$T/out" "$T/lf" || exit 1; fi
+done
+if cmp -s "$T/lf" "$T/out"; then ok 'LF and CRLF findings match'
+else fail 'LF and CRLF findings differ'; fi
+
 rm "$T/fake-home/.claude/settings.json"
 if run && grep -q 'skipping' "$T/out"; then ok "missing settings.json skips with exit 0"
 else fail "missing settings.json skips with exit 0"; cat "$T/out"; fi
