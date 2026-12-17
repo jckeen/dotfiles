@@ -10,6 +10,10 @@
 # Run directly; exit 1 on any failure. Mirrors antigravity-review-gate.test.sh.
 set -uo pipefail
 
+# A caller's review policy must not route these fixtures (#875).
+# Individual cases still pass their own overrides through run_lane.
+unset GATE_TIER1_MAX_LINES REVIEW_LANE REVIEW_LANE_FALLBACK GATE_FORCE_FULL || exit 1
+
 resolve_script_path() {
   local target="$1" dir
   while [[ -L "$target" ]]; do

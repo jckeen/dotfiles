@@ -27,7 +27,10 @@ heal_retired_skill_link() {
   done
   # A pathname recheck cannot make rm conditional on the checked symlink:
   # a concurrent replacement could still be deleted. Capture the entry first.
-  command -v python3 >/dev/null 2>&1 || return 0
+  if ! command -v python3 >/dev/null 2>&1; then
+    yellow "KEPT    ${link#"$HOME"/} (python3 missing; restore python3 on PATH and retry --heal)"
+    return 0
+  fi
   if python3 "${BASH_SOURCE[0]%/*}/retired-skill-links.py" "$link" "$source" "$bundle"; then
     green "RETIRED  ${link#"$HOME"/} (removed known retired link)"
     FIXED=$((FIXED + 1))
