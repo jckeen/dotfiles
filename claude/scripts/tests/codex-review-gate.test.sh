@@ -626,6 +626,7 @@ for defect in missing unreadable directory fifo empty truncated legacy error exi
     missing)
       GATE="$stale/codex-review-gate.sh" check "help needs no library" 0 "Usage:" --help
       assert "bash finds help through PATH" "bash_gate_help"
+      GATE="$stale/codex-review-gate.sh" check "a missing claim value is rejected before library loading" 64 "requires a value" --claim --help
       assert "help preserves approval" "prior_receipt_valid" ;;
     unreadable)
       cp "$SCRIPT_DIR/../gate-lib.sh" "$lib" && chmod 000 "$lib" || exit 1
@@ -650,7 +651,7 @@ import sys
 
 stale, repo, home, defect = sys.argv[1:]
 result = subprocess.run(
-    [Path(stale) / "codex-review-gate.sh", "--committed", "--no-issues", "--require", "--claim", "--help"],
+    [Path(stale) / "codex-review-gate.sh", "--committed", "--no-issues", "--require", "--claim", "check startup"],
     cwd=repo, env=dict(os.environ, HOME=home, BASH_ENV=stale + "/inherited"),
     capture_output=True, timeout=10,
 )
@@ -678,6 +679,19 @@ assert "review cannot escalate out of the sandbox" "grep -A1 -x -- '-c' '$CODEX_
 # An execpolicy allow rule auto-approves a matching command with its sandbox
 # bypass, so the user's .rules files must not load either.
 assert "review loads no execpolicy rules" "grep -qx -- '--ignore-rules' '$CODEX_FAKE_DIR/argv'"
+rm -rf "$R"
+
+# Explicit review context is not a no-diff exemption.
+new_repo
+approve_clean
+check "empty diff refuses a requested claim" 2 "No reviewable diff" --committed --no-issues --claim "check it"
+for flag in --claim --repro; do
+  check "$flag refuses a missing value" 64 "requires a value" "$flag"
+  check "$flag refuses a blank value" 64 "requires a value" "$flag" " "
+  check "$flag refuses a duplicate" 64 "duplicate $flag" "$flag" first "$flag" second
+  check "$flag refuses a switch as its value" 64 "requires a value" "$flag" --require=x
+done
+assert "empty requested review did not dispatch" "! test -e '$CODEX_FAKE_DIR/invoked'"
 rm -rf "$R"
 
 # ── installed runtime preference and explicit override ─────────────────
@@ -2305,7 +2319,7 @@ assert "#874: a UTF-8 C1 control in the claim is escaped" "! grep -qF \"\$(print
 # A byte that is not valid UTF-8 is quoted too: a lone 0x9b is CSI on an
 # 8-bit terminal.
 check "#874: a claim with a malformed byte still runs the review" 0 "Codex review passed" --uncommitted --no-issues --claim "$LONE_BYTE_CLAIM"
-assert "#874: a malformed byte in the claim is escaped" "! grep -qF \"\$(printf 'w\\x9b')\" <<<\"\$CHECK_OUTPUT\" && grep -qxF \"  Adversarial claim: \$'w\\\\2332K'\" <<<\"\$CHECK_OUTPUT\""
+assert "#874: a malformed byte in the claim is escaped" "! LC_ALL=C grep -qF \"\$(printf 'w\\x9b')\" <<<\"\$CHECK_OUTPUT\" && grep -qxF \"  Adversarial claim: \$'w\\\\2332K'\" <<<\"\$CHECK_OUTPUT\""
 # Printable non-ASCII is quoted as well: the terminal's encoding is unknown
 # (the 0x9b inside "ě" is CSI on an 8-bit terminal), and U+2028 would split
 # the banner in a Unicode-aware viewer.
