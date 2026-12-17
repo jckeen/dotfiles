@@ -43,7 +43,7 @@ class SyncTests(unittest.TestCase):
         self.python = self.tools / "python3"
         self.python.symlink_to(sys.executable)
 
-    def check(self, *warnings, calls=(), success=False, locale="C"):
+    def check(self, *warnings, calls=(), success=False, locale="C", xdg=None):
         self.calls.write_text("")
         result = subprocess.run(
             [self.tools / "bash", *self.shell_options, self.sync],
@@ -51,6 +51,7 @@ class SyncTests(unittest.TestCase):
             env=dict(
                 LC_ALL=locale,
                 HOME=str(self.root),
+                **({"XDG_CONFIG_HOME": str(xdg)} if xdg else {}),
                 DOTFILES_DIR=str(self.root),
                 PATH=str(self.tools),
             ),
@@ -204,6 +205,25 @@ class SyncTests(unittest.TestCase):
                 target.write_bytes(b"services=claude\n# trailing\x00\n")
                 self.check("selection")
 
+    def test_selection_recovery_preserves_choices(self):
+        self.manifest.write_text("new@m\nskip@openai-codex\n")
+        xdg = self.root / "custom"
+        selection = xdg / "dotfiles/services"
+        selection.parent.mkdir(parents=True)
+        for data in (b"services=bogus\n", b"services=claude\n# damaged\x00\n"):
+            with self.subTest(data=data):
+                selection.write_bytes(data)
+                result = self.check(
+                    "/custom/dotfiles/services", "back up", "services=", "only", "retry", xdg=xdg
+                )
+                self.assertNotIn("--select-services", result.stderr)
+                self.assertEqual(selection.read_bytes(), data)
+                backup = self.root / "services.backup"
+                shutil.copyfile(selection, backup)
+                selection.write_text("services=claude\n")
+                self.check(calls=["plugin install new@m"], success=True, xdg=xdg)
+                self.assertEqual(backup.read_bytes(), data)
+
     @unittest.skipIf(os.geteuid() == 0, "root can bypass directory permissions")
     def test_hidden_selection_cannot_authorize_sync(self):
         selection = self.save_selection(b"services=codex\n")
@@ -215,7 +235,9 @@ class SyncTests(unittest.TestCase):
                     mode = path.stat().st_mode
                     path.chmod(0)
                     try:
-                        result = self.check("selection", "old@m", "other@m")
+                        result = self.check(
+                            "selection", "old@m", "other@m", "access", "/.config/dotfiles/services"
+                        )
                         self.assertNotIn("plugin scopes", result.stderr)
                     finally:
                         path.chmod(mode)
