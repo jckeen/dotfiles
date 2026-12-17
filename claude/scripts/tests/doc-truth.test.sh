@@ -592,6 +592,7 @@ guard 'no bare ${array[@]} value expansion (iterate by index)' \
   '\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}'
 
 echo ""
-DOC_TRUTH_BASH3="$CHECKER_BASH" python3 -IB "$SCRIPT_DIR/../../../claude/scripts/tests/doc-truth-input.test.py" || exit 1
+# The shell suite owns these fixtures so the runner uses the same Bash selection once.
+DOC_TRUTH_BASH3="$CHECKER_BASH" python3 -IB "$SCRIPT_DIR/doc-truth-input.py" || exit 1
 echo "doc-truth tests: $pass passed, $failed failed"
 [[ "$failed" -eq 0 ]] || exit 1
