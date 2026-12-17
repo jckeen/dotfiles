@@ -71,6 +71,9 @@ if ! symlink_require_manifest "$CLAUDE_SRC"; then
   exit 1
 fi
 
+# Reject an invalid override before any repair, including retired links (#845).
+dotfiles_dev_dir "$DOTFILES_DIR" >/dev/null || exit 1
+
 # Preserve existing audits of symlinked roots, but never heal through them.
 # The decision is per destination (issue #400): a symlinked root gates only
 # the links beneath it, so a symlinked ~/.claude/skills must not suppress
@@ -101,9 +104,6 @@ for root in "$CLAUDE_DST" "$CLAUDE_DST/skills"; do
     HEAL=0
   fi
 done
-
-# Reject an invalid DOTFILES_DEV_DIR override the way setup.sh does (#701).
-dotfiles_dev_dir "$DOTFILES_DIR" >/dev/null || exit 1
 
 # Walk the whole claude/ tree from the shared enumerator (lib-symlinks.sh):
 # top-level (nolink-filtered) → hooks → skills → agents → scripts → chrome.
