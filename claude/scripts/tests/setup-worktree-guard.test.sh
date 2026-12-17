@@ -4,7 +4,7 @@
 # runs setup.sh, so a temporary worktree leaves ~/.claude pointing at a path
 # that is deleted when the branch lands (two ~/.claude/scripts links dangled
 # at /tmp/trnn-gate-*/ this way). Clones the repo into a scratch dir so the
-# real worktree list is never touched, copies the working-tree setup.sh into
+# real worktree list is never touched, copies setup.sh and its tmux helper into
 # both checkouts so an uncommitted change is what gets tested, and asserts:
 # refusal + zero $HOME writes from the linked worktree, the documented
 # override proceeds, and the main checkout is unaffected.
@@ -29,8 +29,8 @@ unset CODEX_MEMORY_REPO AGY_MEMORY_REPO XDG_CONFIG_HOME DOTFILES_SERVICES
 
 git clone -q "$REPO_ROOT" "$MAIN"
 git -C "$MAIN" worktree add -q --detach "$WT" HEAD
-cp "$REPO_ROOT/setup.sh" "$MAIN/setup.sh"
-cp "$REPO_ROOT/setup.sh" "$WT/setup.sh"
+cp "$REPO_ROOT/setup.sh" "$REPO_ROOT/lib-tmux.sh" "$MAIN/"
+cp "$REPO_ROOT/setup.sh" "$REPO_ROOT/lib-tmux.sh" "$WT/"
 
 snapshot() { (cd "$1" && find . -mindepth 1 | sort); }
 before="$(snapshot "$TESTHOME")"
