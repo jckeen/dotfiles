@@ -424,6 +424,13 @@ trap 'exit 3' INT TERM HUP QUIT TSTP
 red() { printf '%s\n' "$*"; }
 yellow() { printf '%s\n' "$*"; }
 
+# Parsing runs before gate-lib.sh is available. Match ASCII whitespace
+# without asking the caller's locale to decode opaque argument bytes.
+gate_has_argument_value() {
+  local LC_ALL=C
+  [[ "$1" == *[![:space:]]* ]]
+}
+
 # ─── Args ──────────────────────────────────────────────────────
 BASE=""
 FILE_ISSUES=true
@@ -447,8 +454,24 @@ while [[ $# -gt 0 ]]; do
     --no-issues)      FILE_ISSUES=false; shift ;;
     --dry-run)        DRY_RUN=true; shift ;;
     --require)        REQUIRED=1; shift ;;
-    --claim)          CLAIM="$2"; shift 2 ;;
-    --repro)          REPRO="$2"; shift 2 ;;
+    --claim|--repro)
+      value="${2-}"
+      case "${value%%=*}" in
+        --base|--committed|--uncommitted|--clean-worktree|--no-issues|--dry-run|--require|--claim|--repro|-h|--help)
+          red "$1 requires a value"; exit 64 ;;
+      esac
+      if ! gate_has_argument_value "$value"; then
+        red "$1 requires a value"; exit 64
+      fi
+      if [[ "$1" == --claim ]]; then
+        [[ -z "$CLAIM" ]] || { red "duplicate $1"; exit 64; }
+        CLAIM="$value"
+      else
+        [[ -z "$REPRO" ]] || { red "duplicate $1"; exit 64; }
+        REPRO="$value"
+      fi
+      shift 2
+      ;;
     -h|--help)        sed -n '2,71p' "$gate_path" || exit 3; exit 0 ;;
     *)                red "Unknown arg: $1 (try --help)"; exit 64 ;;
   esac
@@ -668,6 +691,10 @@ PYSPACE
   exit 3
 fi
 if [[ "$NONSPACE" == 0 ]]; then
+  if [[ -n "$CLAIM" || -n "$REPRO" ]]; then
+    red "✖ No reviewable diff for the requested claim or repro."
+    exit 2
+  fi
   gate_record_pass no-diff
   green "✓ Diff is empty after lockfile/asset filtering — nothing to review."
   exit 0
