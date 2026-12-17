@@ -52,6 +52,21 @@ The `cx` agent launcher applies `--strict-config` to the real Codex invocation
 after the private defaults bootstrap, so unknown config keys fail before agent
 work starts. Use `codex` directly for CLI management commands.
 
+## A Second Account (`cxw`)
+
+`cxw` runs `cx` signed in to a second ChatGPT account, so a work plan's Codex
+usage stays separate from the personal one. Codex keeps one login per home
+directory; `cxw` points `CODEX_HOME` at `~/.codex-work` (override with
+`CODEX_WORK_HOME`). Before each launch, `link-codex-profile.sh` links
+`AGENTS.md`, `AGENTS.local.md`, `MEMORY.md`, `hooks.json`, `rules/`, `skills/`
+and `plugins/` back to `~/.codex`, and seeds `config.toml` once as the
+profile's own file. It never overwrites a real file, and `cxw` refuses to
+launch while anything is unwired.
+
+Sign in once with `cxw login` (add `--device-auth` if the browser callback
+cannot reach WSL). Sessions, history and `memories/` stay per account because
+Codex indexes them in sqlite, so resume a `cxw` session with `cxw resume`.
+
 ## Remote Terminal Sessions
 
 When Remote Control is already enabled for the active `CODEX_HOME` (default

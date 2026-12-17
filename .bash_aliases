@@ -1041,6 +1041,23 @@ cx() {
   codex --strict-config "${remote_args[@]}" "$@"
 }
 
+# cx on a second ChatGPT account (work), so its Codex usage is separate from
+# the default login's. CODEX_HOME is Codex's own per-account switch;
+# link-codex-profile.sh links the instructions, memory files, hooks, rules,
+# skills and plugins back to ~/.codex and seeds config.toml once. Sessions stay
+# per account (Codex indexes them in sqlite), so resume a cxw session with cxw.
+# Usage: cxw login          — sign the work account in (once)
+#        cxw [cx args]      — cx on the work account
+# The profile lives in ~/.codex-work; CODEX_WORK_HOME overrides it.
+cxw() {
+  local profile="${CODEX_WORK_HOME:-$HOME/.codex-work}"
+  if ! "$(_dev_dir)/dotfiles/codex/link-codex-profile.sh" "$profile"; then
+    echo "cxw: $profile is not fully shared with ~/.codex — fix the entries above and re-run." >&2
+    return 1
+  fi
+  CODEX_HOME="$profile" cx "$@"
+}
+
 _agy_option_takes_value() {
   case "$1" in
     -i|--prompt-interactive|-prompt-interactive|-p|--print|-print|--prompt|-prompt|--add-dir|-add-dir|--agent|-agent|--conversation|-conversation|--effort|-effort|--input-format|-input-format|--json-schema|-json-schema|--log-file|-log-file|--mode|-mode|--model|-model|--output-format|-output-format|--print-timeout|-print-timeout|--project|-project|--settings|-settings)

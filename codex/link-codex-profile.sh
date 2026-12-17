@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# link-codex-profile.sh — wire a second Codex home (a "profile") so a second
+# ChatGPT account runs with this machine's setup.
+#
+# Codex keeps one login per home directory and selects the directory with
+# CODEX_HOME. This script links the account-neutral instruction and extension
+# entries of a profile back to ~/.codex, so the profile differs from the
+# default one in its login (auth.json) and its own runtime state.
+#
+# Sessions are not shared: Codex indexes threads in sqlite databases
+# (state_*.sqlite, thread_history_*.sqlite) beside the rollout files, and two
+# homes writing one set of databases is not a layout Codex supports. A session
+# started under cx therefore resumes under cx, and one started under cxw
+# under cxw. memories/ stays per account for the same reason (memories_*.sqlite).
+#
+# config.toml is seeded, not linked: Codex and the codex-memory bootstrap
+# rewrite it in place (project trust, portable defaults), and a rename would
+# replace a link with a private copy anyway. After the first run the profile's
+# config.toml is its own; cx re-applies the portable defaults on every launch.
+#
+# Each link targets ~/.codex/<name>, never the dotfiles or memory repo
+# directly, so ~/.codex stays the single wiring check-codex.sh has to heal.
+#
+# Usage: link-codex-profile.sh [--check] <absolute-profile-dir>
+#   --check   report drift without changing anything
+# Exit: 0 wired, 1 drift it will not repair (a real file or foreign link in
+# the way — nothing is ever overwritten), 2 usage.
+# Tests: codex/tests/codex-profile.test.sh
+
+set -uo pipefail
+
+SHARED="AGENTS.md AGENTS.local.md MEMORY.md hooks.json rules skills plugins"
+
+CHECK=0
+PROFILE=""
+for arg in "$@"; do
+  case "$arg" in
+    --check) CHECK=1 ;;
+    -*) echo "link-codex-profile: unknown flag $arg" >&2; exit 2 ;;
+    *) PROFILE="$arg" ;;
+  esac
+done
+
+BASE="$HOME/.codex"
+case "$PROFILE" in
+  /*) ;;
+  *) echo "Usage: link-codex-profile.sh [--check] <absolute-profile-dir>" >&2; exit 2 ;;
+esac
+# Compare physical paths: "$HOME/./.codex" or a symlinked parent would pass a
+# lexical test and then have the loop below link ~/.codex onto itself.
+leaf="$(basename "$PROFILE")"
+parent="$(cd -P "$(dirname "$PROFILE")" 2>/dev/null && pwd -P)" || parent=""
+if [ -z "$parent" ] || [ "$leaf" = "." ] || [ "$leaf" = ".." ] || [ "$leaf" = "/" ]; then
+  echo "link-codex-profile: $PROFILE must name a directory under an existing parent" >&2
+  exit 2
+fi
+PROFILE="${parent%/}/$leaf"
+if [ ! -d "$BASE" ]; then
+  echo "link-codex-profile: $BASE does not exist — run codex (or setup.sh) once first" >&2
+  exit 1
+fi
+BASE_REAL="$(cd -P "$BASE" && pwd -P)"
+for base in "$BASE" "$BASE_REAL"; do
+  case "$PROFILE/" in
+    "$base/"*)
+      echo "link-codex-profile: $PROFILE is the default Codex home (or inside it)" >&2
+      exit 2
+      ;;
+  esac
+  # An ancestor such as $HOME would have its ordinary entries (~/skills,
+  # ~/rules) treated as profile state and replaced by links.
+  case "$base/" in
+    "$PROFILE/"*)
+      echo "link-codex-profile: $PROFILE contains the default Codex home" >&2
+      exit 2
+      ;;
+  esac
+done
+if [ -L "$PROFILE" ]; then
+  echo "link-codex-profile: $PROFILE is a symlink — a profile must be a real directory" >&2
+  exit 2
+fi
+
+rc=0
+drift() { echo "  $1" >&2; rc=1; }
+
+if [ ! -d "$PROFILE" ]; then
+  if [ "$CHECK" -eq 1 ]; then
+    drift "MISSING  $PROFILE"
+    exit "$rc"
+  fi
+  mkdir -p "$PROFILE" && chmod 700 "$PROFILE" || { drift "cannot create $PROFILE"; exit "$rc"; }
+fi
+
+for name in $SHARED; do
+  src="$BASE/$name"
+  dst="$PROFILE/$name"
+  if [ ! -e "$src" ] && [ ! -L "$src" ]; then
+    # Nothing to share until the default home has it — but a copy that exists
+    # only here would make the two accounts behave differently.
+    if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then continue; fi
+    if [ -d "$dst" ] && [ ! -L "$dst" ] && [ "$CHECK" -eq 0 ]; then
+      rmdir "$dst" 2>/dev/null || true
+    fi
+    if [ -e "$dst" ] || [ -L "$dst" ]; then
+      drift "PRIVATE  $dst exists only in this profile — move it to $src or remove it, re-run"
+    fi
+    continue
+  fi
+  if [ -L "$dst" ]; then
+    [ "$(readlink "$dst")" = "$src" ] || drift "WRONG  $dst -> $(readlink "$dst") (expected $src)"
+    continue
+  fi
+  # Codex may create an empty skills/ or rules/ on first run; an empty one
+  # holds nothing to lose, so it yields to the link. rmdir refuses anything else.
+  if [ -d "$dst" ] && [ "$CHECK" -eq 0 ]; then
+    rmdir "$dst" 2>/dev/null || true
+  fi
+  if [ -e "$dst" ]; then
+    drift "NOT SHARED  $dst is a real $([ -d "$dst" ] && echo directory || echo file) — merge it into $src, remove it, re-run"
+    continue
+  fi
+  if [ "$CHECK" -eq 1 ]; then
+    drift "MISSING  $dst -> $src"
+  else
+    # A concurrent launcher may have made the same link after the checks above.
+    ln -sn "$src" "$dst" 2>/dev/null || [ "$(readlink "$dst" 2>/dev/null)" = "$src" ] \
+      || drift "cannot link $dst"
+  fi
+done
+
+# Seed config.toml once (MCP servers, features, trust) — see the header.
+cfg="$PROFILE/config.toml"
+if [ -L "$cfg" ]; then
+  drift "LINKED  $cfg is a symlink — Codex rewrites it; replace it with a regular file, re-run"
+elif [ ! -e "$cfg" ] && [ -f "$BASE/config.toml" ]; then
+  if [ "$CHECK" -eq 1 ]; then
+    drift "MISSING  $cfg (would be seeded from $BASE/config.toml)"
+  else
+    (umask 077 && cp "$BASE/config.toml" "$cfg") || drift "cannot seed $cfg"
+  fi
+fi
+
+exit "$rc"
