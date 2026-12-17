@@ -927,9 +927,17 @@ class WorkflowTriggerTests(unittest.TestCase):
         return evaluate(self.cond, {"github": github})
 
     def test_triggers(self):
-        self.assertRegex(self.text, r"\n  pull_request:\n    types: \[closed\]\n")
-        self.assertRegex(self.text, r"\n  pull_request_review:\n    types: \[submitted\]\n")
-        self.assertNotIn("pull_request_target", self.text)
+        import yaml
+
+        # BaseLoader keeps the Actions key "on" a string, not YAML 1.1 true.
+        triggers = yaml.load(self.text, Loader=yaml.BaseLoader)["on"]
+        self.assertEqual(
+            triggers,
+            {
+                "pull_request": {"types": ["closed"]},
+                "pull_request_review": {"types": ["submitted"]},
+            },
+        )
 
     def test_close_event_harvests_merged_same_repo_prs_only(self):
         merged = {"state": "closed", "merged": True, "merged_at": self.MERGED_AT}
