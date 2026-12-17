@@ -10,6 +10,10 @@
 # Run directly; exit 1 on any failure. Mirrors antigravity-review-gate.test.sh.
 set -uo pipefail
 
+# A caller's review policy must not route these fixtures (#875).
+# Individual cases still pass their own overrides through run_lane.
+unset GATE_TIER1_MAX_LINES REVIEW_LANE REVIEW_LANE_FALLBACK GATE_FORCE_FULL || exit 1
+
 resolve_script_path() {
   local target="$1" dir
   while [[ -L "$target" ]]; do
@@ -312,29 +316,38 @@ rm -rf "$R"
 LANE_DIR=""
 ORIGIN=""
 GATE_LOG=""
+RECORDER_ERROR="FIXTURE ERROR: could not write gate recorder"
+RECORDER_RC=97
+
+write_gate_fake() {
+  local gate="$1" status_variable="$2" fake="$LANE_DIR/$1-review-gate.sh"
+  if ! {
+    printf '#!/usr/bin/env bash\ngate=%q\nstatus_variable=%q\nerror=%q\nerror_rc=%q\n' \
+      "$gate" "$status_variable" "$RECORDER_ERROR" "$RECORDER_RC" &&
+    cat <<'EOF'
+if ! printf '%s %s\n' "$gate" "$*" >> "${0%/*}/gates.log"; then
+  printf '%s\n' "$error" >&2
+  exit "$error_rc"
+fi
+exit "${!status_variable:-0}"
+EOF
+  } > "$fake" || ! chmod +x "$fake"; then
+    report_fixture_paths "$LANE_DIR"
+    exit 1
+  fi
+}
 
 make_lane_scripts() {
   LANE_DIR="$(mktemp -d)" || exit 1
   [[ -n "$LANE_DIR" && -d "$LANE_DIR" ]] || exit 1
   GATE_LOG="$LANE_DIR/gates.log"
-  : > "$GATE_LOG"
+  : > "$GATE_LOG" || exit 1
   ln -s "$SCRIPT" "$LANE_DIR/review-and-push.sh"
   ln -s "$SCRIPT_DIR/../common.sh" "$LANE_DIR/common.sh"
   ln -s "$SCRIPT_DIR/../gate-lib.sh" "$LANE_DIR/gate-lib.sh"
   ln -s "$SCRIPT_DIR/../review-receipt.py" "$LANE_DIR/review-receipt.py"
-  # Written without ${var^^} or other bash-4 forms: the suite has to run on the
-  # macOS bash 3.2 floor too.
-  cat > "$LANE_DIR/antigravity-review-gate.sh" <<EOF
-#!/usr/bin/env bash
-printf 'antigravity %s\n' "\$*" >> "$GATE_LOG"
-exit "\${FAKE_AGY_RC:-0}"
-EOF
-  cat > "$LANE_DIR/codex-review-gate.sh" <<EOF
-#!/usr/bin/env bash
-printf 'codex %s\n' "\$*" >> "$GATE_LOG"
-exit "\${FAKE_CODEX_RC:-0}"
-EOF
-  chmod +x "$LANE_DIR/antigravity-review-gate.sh" "$LANE_DIR/codex-review-gate.sh"
+  write_gate_fake antigravity FAKE_AGY_RC
+  write_gate_fake codex FAKE_CODEX_RC
 }
 
 # new_lane_repo <changed path> [extra fixture root] — a repo on `feature` with
@@ -377,17 +390,49 @@ clean_lane_repo() {
   rm -rf "$R" "$ORIGIN" "$LANE_DIR"
 }
 
+require_gate_recording() {
+  if [[ "$RC" -eq "$RECORDER_RC" || "$OUT" == *"$RECORDER_ERROR"* ]]; then
+    printf 'FAIL - gate recorder failed (wrapper exit %s)\n%s\n' "$RC" "$OUT" >&2
+    exit 1
+  fi
+}
+
+capture_lane_output() {
+  local capture frame=$'\036'
+  # A failed pipe allocation can leave an empty capture with status zero.
+  # The trailer proves the wrapper was invoked and preserves its exit status.
+  if ! capture="$("$@" </dev/null 2>&1; builtin printf '%s%d%s' "$frame" "$?" "$frame")" ||
+    [[ "$capture" != *"$frame" ]]; then
+    printf 'FAIL - fixture could not capture the lane wrapper output\n' >&2
+    exit 1
+  fi
+  capture=${capture%"$frame"}
+  RC=${capture##*"$frame"}
+  if [[ "$capture" != *"$frame"* || ! "$RC" =~ ^[0-9]+$ ]]; then
+    printf 'FAIL - fixture could not capture the lane wrapper status\n' >&2
+    exit 1
+  fi
+  OUT=${capture%"$frame"*}
+  # Match the line ending behavior of a plain command substitution.
+  while [[ "$OUT" == *$'\n' ]]; do OUT=${OUT%$'\n'}; done
+  require_gate_recording
+}
+
 # run_lane [env assignments...] — invoke the symlinked script on $R.
 run_lane() {
-  OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD "$@" \
-    "$LANE_DIR/review-and-push.sh" "$R" --auto-push </dev/null 2>&1)"
-  RC=$?
+  capture_lane_output env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD "$@" \
+    "$LANE_DIR/review-and-push.sh" "$R" --auto-push
 }
 
 # want_gates <name> <expected gate log> — the dispatched gates, in order.
 want_gates() {
   local name="$1" want="$2" got
-  got="$(cat "$GATE_LOG")"
+  if ! got="$(cat "$GATE_LOG" && builtin printf .)" || [[ "$got" != *. ]]; then
+    printf 'FAIL - fixture could not read the gate recorder at %s\n' "$GATE_LOG" >&2
+    exit 1
+  fi
+  got=${got%.}
+  if [[ -n "$want" ]]; then want+=$'\n'; fi
   if [[ "$got" == "$want" ]]; then
     pass=$((pass + 1))
     echo "ok   - $name"
@@ -402,6 +447,61 @@ want_gates() {
 
 AGY_GATE="antigravity --require --committed"
 CODEX_GATE="codex --require --committed"
+
+probe_gate_recorder() {
+  local gate="$1" status_variable="$2" configured
+  make_lane_scripts
+  write_gate_fake "$gate" "$status_variable"
+  for configured in 0 7; do
+    : > "$GATE_LOG" || exit 1
+    OUT="$(env "$status_variable=$configured" "$LANE_DIR/$gate-review-gate.sh" --probe 2>&1)"
+    RC=$?
+    assert "$gate recorder preserves $status_variable=$configured" '[[ "$RC" -eq "$configured" ]]'
+    want_gates "$gate recorder writes the complete invocation" "$gate --probe"
+  done
+  rm -f "$GATE_LOG" && mkdir "$GATE_LOG" || exit 1
+  for configured in 0 7; do
+    OUT="$(env "$status_variable=$configured" "$LANE_DIR/$gate-review-gate.sh" --probe 2>&1)"
+    RC=$?
+    assert "$gate recorder rejects a failed write with $status_variable=$configured" \
+      '[[ "$RC" -eq "$RECORDER_RC" && "$OUT" == *"$RECORDER_ERROR"* ]]'
+  done
+  rm -rf "$LANE_DIR"
+}
+
+probe_gate_recorder antigravity FAKE_AGY_RC
+probe_gate_recorder codex FAKE_CODEX_RC
+probe_gate_recorder antigravity GATE_RC
+
+new_lane_repo widget.ts
+rm -f "$GATE_LOG" && mkdir "$GATE_LOG" || exit 1
+OUT="$(run_lane FAKE_AGY_RC=3 2>&1)"
+RC=$?
+assert "recorder failure aborts lane assertions before fallback" \
+  '[[ "$RC" -eq 1 && "$OUT" == *"FAIL - gate recorder failed (wrapper exit $RECORDER_RC)"* &&
+      "$OUT" == *"$RECORDER_ERROR"* && "$OUT" != *"falling back"* ]]'
+OUT="$(want_gates "no gate was dispatched" "" 2>&1)"
+RC=$?
+assert "unreadable recorder cannot satisfy a no-dispatch assertion" \
+  '[[ "$RC" -eq 1 && "$OUT" == *"FAIL - fixture could not read the gate recorder"* ]]'
+
+rmdir "$GATE_LOG" || exit 1
+printf '%s\n' "$AGY_GATE" > "$GATE_LOG" || exit 1
+RC=0
+(
+  ulimit -n 4 || exit 2
+  want_gates "no gate was dispatched" ""
+) </dev/null > "$LANE_DIR/recorder-pipe.log" 2>&1 || RC=$?
+assert "failed recorder capture pipe cannot satisfy a no-dispatch assertion" \
+  '[[ "$RC" -eq 1 ]] && grep -Fq "FAIL - fixture could not read the gate recorder" "$LANE_DIR/recorder-pipe.log"'
+RC=0
+(
+  ulimit -n 4 || exit 2
+  run_lane
+) </dev/null > "$LANE_DIR/wrapper-pipe.log" 2>&1 || RC=$?
+assert "failed wrapper capture pipe is not a successful wrapper result" \
+  '[[ "$RC" -eq 1 ]] && grep -Fq "FAIL - fixture could not capture the lane wrapper output" "$LANE_DIR/wrapper-pipe.log"'
+clean_lane_repo
 
 # A baseline check that the fixture really reaches step 3, so every "only gate X
 # ran" assertion below is evidence about routing rather than about an early exit.
@@ -621,12 +721,7 @@ clean_lane_repo
 # a gate that was told to fail exited 0 and the guard passed for the wrong
 # reason. This fake reads GATE_RC the way the shipping fixtures' gate does.
 new_lane_repo widget.ts
-cat > "$LANE_DIR/antigravity-review-gate.sh" <<EOF
-#!/usr/bin/env bash
-printf 'antigravity %s\n' "\$*" >> "$GATE_LOG"
-exit "\${GATE_RC:-0}"
-EOF
-chmod +x "$LANE_DIR/antigravity-review-gate.sh"
+write_gate_fake antigravity GATE_RC
 run_lane GATE_RC=2
 want_gates "a caller-exported GATE_RC still reaches the gate" "$AGY_GATE"
 assert "the gate's GATE_RC exit status is propagated" "[ \"\$RC\" -eq 2 ]"
@@ -806,10 +901,7 @@ SENTINEL_WT="$(mktemp -d)" || exit 1
 [[ -n "$SENTINEL_WT" && -d "$SENTINEL_WT" ]] || exit 1
 printf 'keep me\n' > "$SENTINEL_WT/keep.txt"
 new_lane_repo notes.md "$SENTINEL_WT"
-OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
-  GATE_CLEAN_WT_ROOT="$SENTINEL_WT" \
-  "$LANE_DIR/review-and-push.sh" "$R" --auto-push </dev/null 2>&1)"
-RC=$?
+run_lane GATE_CLEAN_WT_ROOT="$SENTINEL_WT"
 assert "tier-1 review-and-push ignores inherited GATE_CLEAN_WT_ROOT" "[ \"\$RC\" -eq 0 ] && [ -f '$SENTINEL_WT/keep.txt' ]"
 rm -rf "$SENTINEL_WT"
 clean_lane_repo
@@ -820,9 +912,8 @@ clean_lane_repo
 # The tier-1 diff gets an approved receipt with no reviewer, so this reaches the
 # confirmation step.
 new_lane_repo notes.md
-OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
-  "$LANE_DIR/review-and-push.sh" "$R" </dev/null 2>&1)"
-RC=$?
+capture_lane_output env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u REVIEW_TEST_CMD \
+  "$LANE_DIR/review-and-push.sh" "$R"
 assert "an approved run with no terminal exits 4" "[ \"\$RC\" -eq 4 ]"
 assert "it says why it did not push and how to" \
   "grep -qF -- \"approved but not pushed: no terminal to confirm on; re-run with --auto-push, or push \$(git -C \"\$R\" rev-parse HEAD) yourself\" <<<\"\$OUT\""
@@ -833,4 +924,5 @@ clean_lane_repo
 
 rm -rf "$FAKE_HOME"
 echo "$pass passed, $failed failed"
-[ "$failed" -eq 0 ]
+[ "$failed" -eq 0 ] || exit 1
+python3 -IB "$SCRIPT_DIR/review-fixture-failures.py" "$BASH"

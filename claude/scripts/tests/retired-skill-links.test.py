@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Run real health checkers against isolated pre-retirement installations."""
 
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import importlib.util
 import io
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -46,14 +47,87 @@ def snapshot(root):
     return result
 
 
+def fixture_state(root, pins=None):
+    """Include the common root, never descend through links or read special files."""
+    state = {}
+
+    def visit(path):
+        info = path.lstat()
+        mode = info.st_mode
+        identity = (mode, info.st_dev, info.st_ino)
+        if stat.S_ISDIR(mode):
+            # Keep the inode allocated even if the checker removes and recreates it.
+            if pins is not None:
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                pins.callback(os.close, fd)
+            state[path] = identity
+            for child in path.iterdir():
+                visit(child)
+        elif stat.S_ISLNK(mode):
+            state[path] = (
+                *identity,
+                info.st_nlink,
+                info.st_ctime_ns,
+                os.readlink(os.fsencode(path)),
+            )
+        elif stat.S_ISREG(mode):
+            if pins is not None:
+                data = pins.enter_context(path.open("rb")).read()
+            else:
+                data = path.read_bytes()
+            state[path] = (*identity, info.st_nlink, data)
+        else:
+            raise AssertionError(f"Unexpected special file {path}")
+
+    visit(root)
+    return state
+
+
+def check_state(test, actual, expected):
+    test.assertEqual(set(actual), set(expected))
+    for path, entry in expected.items():
+        test.assertEqual(actual[path], entry, path)
+
+
+def check_report(test, result, runtime, errors, repairs=()):
+    test.assertEqual(result.returncode, int(bool(errors)), result.stdout)
+    test.assertEqual(result.stderr, "")
+    lines = result.stdout.split("\n")
+    expected = [*errors, "[ERR] 1 error(s) found."] if errors else []
+    test.assertEqual(
+        [line for line in lines if line.startswith(("[ERR]", "PRESERVED  "))], expected
+    )
+    successes = list(repairs)
+    if not errors:
+        config = {
+            "claude": "Claude",
+            "codex": "Codex public",
+            "antigravity": "Antigravity public",
+        }[runtime]
+        successes.append(f"[OK] All good. {config} config is in sync.")
+        if repairs and runtime == "claude":
+            successes.append("[OK] Self-healed 1 missing link(s).")
+        elif repairs:
+            successes.append(f"[OK] Cleaned up {len(repairs)} item(s).")
+    test.assertCountEqual([line for line in lines if line.startswith("[OK]")], successes)
+    for line in lines:
+        if line.startswith("[WARN]"):
+            test.assertEqual(runtime, "claude", line)
+            test.assertRegex(line, r"^\[WARN\] (TOOL  |[0-9]+ CLI tool\(s\) missing \(advisory;)")
+
+
 def _checker_env(base, home):
     """Build an isolated subprocess environment for health-checker fixtures."""
     return {
         **os.environ,
         "HOME": str(home),
+        "TMPDIR": str(base),
         "DOTFILES_DEV_DIR": str(base / "no-dev"),
         "CODEX_MEMORY_REPO": str(base / "no-memory"),
         "AGY_MEMORY_REPO": str(base / "no-memory"),
+        "AGY_BIN_DIR": str(base / "no-bin"),
+        "AGY_PROC_DIR": str(base / "no-proc"),
+        "AGY_MOUNTINFO_FILE": str(base / "no-mountinfo"),
     }
 
 
@@ -134,6 +208,28 @@ class DocumentRetirementTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn("ORPHAN  FABLE.md", result.stdout)
             self.assertEqual(snapshot(home), before)
+
+    def test_missing_python_explains_only_eligible_heal(self):
+        with document_fixture() as (repo, home, run):
+            tools = repo.parent / "bin"
+            tools.mkdir()
+            for name in ("bash", "dirname", "basename", "readlink", "find", "sed", "awk", "sort"):
+                (tools / name).symlink_to(shutil.which(name))
+            with patch.dict(os.environ, {"PATH": str(tools)}):
+                before = snapshot(home)
+                hint = "python3 missing; restore python3 on PATH and retry --heal"
+                audit = run()
+                self.assertEqual(audit.returncode, 1, audit.stdout + audit.stderr)
+                self.assertNotIn(hint, audit.stdout)
+                result = run("--heal")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f".claude/FABLE.md ({hint})", result.stdout)
+                self.assertIn("ORPHAN  FABLE.md", result.stdout)
+                self.assertEqual(snapshot(home), before)
+                (repo / "claude/FABLE.md").write_text("restored document")
+                restored = run("--heal")
+                self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
+                self.assertNotIn(hint, restored.stdout)
 
     def test_normal_heal_removes_only_retired_document_and_is_idempotent(self):
         with document_fixture() as (_, home, run):
@@ -268,6 +364,124 @@ class DocumentRetirementTests(unittest.TestCase):
             self.assertEqual(os.readlink(destination), str(source))
             self.assertEqual(destination.read_text(), "restored document\n")
             self.assertEqual(list(destination.parent.glob(".retired-skill-*")), [])
+
+
+class AntigravityCleanupTests(unittest.TestCase):
+    # The existing orphan scan is line-oriented, so keep HOME independent of TMPDIR.
+    @patch.object(tempfile, "tempdir", "/tmp")
+    def test_fix_reports_command_and_filesystem_outcomes(self):
+        cases = {
+            "writable": None,
+            "missing python": None,
+            "empty python": None,
+            "shell function": None,
+            "hashed rm": None,
+            "removed then swapped": '/bin/rm "$1" && dir=${1%/*} && mv "$dir" "$dir.saved" && mkdir "$dir"',
+            "missing parent": 'dir=${1%/*}; mv "$dir" "$dir.saved"',
+            "late swap": 'touch "$HOME/attempted"',
+            "denied": "exit 1",
+            "no-op": "exit 0",
+            "inaccessible": 'chmod 000 "${1%/*}"',
+            "redirected": 'dir=${1%/*}; mv "$dir" "$dir.saved" && mkdir "$dir"',
+            "replaced": '/bin/rm "$@" && : > "$1"',
+            "removed but failed": '/bin/rm "$@"; exit 1',
+            "mixed": 'case "$1" in */fable-mode) exit 1 ;; *) exec /bin/rm "$@" ;; esac',
+        }
+        for case, command in cases.items():
+            with self.subTest(case=case), fixture("antigravity") as (repo, home, run):
+                dest, source = LINKS["antigravity"][0]
+                if case == "mixed":
+                    link_to(home / ".gemini/config/other", repo / "other")
+                expected = snapshot(home)
+                parent = (home / dest).parent
+                mode = parent.stat().st_mode
+                with tempfile.TemporaryDirectory() as tools:
+                    if command:
+                        fake = Path(tools) / "rm"
+                        fake.write_text(f"#!/bin/sh\n{command}\n")
+                        fake.chmod(0o755)
+                    env = {"PATH": f"{tools}:{os.environ['PATH']}"}
+                    if case == "missing python":
+                        for name in (
+                            "bash",
+                            "awk",
+                            "dirname",
+                            "find",
+                            "readlink",
+                            "jq",
+                            "stat",
+                            "rm",
+                        ):
+                            (Path(tools) / name).symlink_to(shutil.which(name))
+                        env["PATH"] = tools
+                    elif case == "empty python":
+                        (Path(tools) / "python3").symlink_to(shutil.which("true"))
+                    elif case in ("shell function", "hashed rm"):
+                        startup = Path(tools) / "startup"
+                        startup.write_text(
+                            "hash -p /bin/false rm\n"
+                            if case == "hashed rm"
+                            else "rm() { return 1; }\n"
+                        )
+                        env["BASH_ENV"] = str(startup)
+                    elif case == "late swap":
+                        # The previous verifier sampled the old parent and then
+                        # looked for the leaf through an empty replacement.
+                        fake_stat = Path(tools) / "stat"
+                        fake_stat.write_text("""#!/bin/sh
+/usr/bin/stat "$@" || exit 1
+dir="$HOME/.gemini/config/skills"
+if test -e "$HOME/attempted" && test ! -d "$dir.saved"; then
+    mv "$dir" "$dir.saved" && mkdir "$dir"
+fi
+""")
+                        fake_stat.chmod(0o755)
+                    try:
+                        with patch.dict(os.environ, env, clear=True):
+                            result = run("--fix", "--strict")
+                    finally:
+                        if case == "inaccessible":
+                            parent.chmod(mode)
+                    if case == "late swap":
+                        (home / "attempted").unlink()
+                    saved = parent.with_suffix(".saved")
+                    if case in ("missing parent", "redirected", "removed then swapped"):
+                        self.assertTrue(saved.is_dir())
+                    if saved.is_dir():
+                        if case != "missing parent":
+                            parent.rmdir()
+                        saved.rename(parent)
+
+                records = []
+                if case in ("writable", "removed but failed", "removed then swapped"):
+                    del expected[dest]
+                if case == "replaced":
+                    expected[dest] = ("file", b"")
+                if case == "mixed":
+                    del expected[".gemini/config/other"]
+                    records.append(f"[OK] CLEANED  other (removed orphaned link -> {repo}/other)")
+                if case == "writable":
+                    records.extend(
+                        [
+                            f"[OK] CLEANED  skills/fable-mode (removed orphaned link -> {repo / source})",
+                            "[OK] Cleaned up 1 item(s).",
+                        ]
+                    )
+                else:
+                    records.extend(
+                        [
+                            "[ERR] FAILED  could not confirm removal of skills/fable-mode",
+                            "[ERR] 1 error(s) found.",
+                        ]
+                    )
+                self.assertEqual(result.returncode, 0 if case == "writable" else 1, result.stdout)
+                self.assertEqual(snapshot(home), expected)
+                actual = [
+                    line
+                    for line in result.stdout.split("\n")
+                    if line.startswith(("[ERR]", "[OK] CLEANED", "[OK] Cleaned up"))
+                ]
+                self.assertCountEqual(actual, records)
 
 
 class RetirementTests(unittest.TestCase):
@@ -554,26 +768,65 @@ class RetirementTests(unittest.TestCase):
                     )
                     self.assertEqual(snapshot(home), before)
 
+    def test_antigravity_environment_is_isolated(self):
+        # Process inspection is normally dormant with no old binaries. Exercise
+        # each override at the environment boundary, even for dormant checks.
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            expected = {
+                "AGY_BIN_DIR": str(base / "no-bin"),
+                "AGY_PROC_DIR": str(base / "no-proc"),
+                "AGY_MOUNTINFO_FILE": str(base / "no-mountinfo"),
+            }
+            with patch.dict(os.environ, {key: str(base / key) for key in expected}):
+                env = _checker_env(base, base / "home")
+            self.assertEqual({key: env[key] for key in expected}, expected)
+
+    # Keep the line-oriented diagnostic fixtures independent of the host TMPDIR.
+    @patch.object(tempfile, "tempdir", "/tmp")
     def test_reintroduced_sources_are_not_retired(self):
         for runtime in LINKS:
-            with self.subTest(runtime=runtime), fixture(runtime) as (repo, home, run):
+            with (
+                self.subTest(runtime=runtime),
+                fixture(runtime) as (repo, home, run),
+                ExitStack() as pins,
+            ):
                 source = repo / LINKS[runtime][0][1]
-                if source.suffix:
-                    source.parent.mkdir(parents=True)
-                    source.write_text("Restored source\n")
-                else:
-                    source.mkdir(parents=True)
-                run("--heal", "--strict")
-                # Claude skills are directory links since #592: --heal converts
-                # the per-file fable-mode dir, so the file resolves through the
-                # bundle link instead of being a link itself. Either way the
-                # restored source stays reachable.
-                for dest, src in LINKS[runtime]:
-                    path = home / dest
-                    self.assertTrue(
-                        path.is_symlink() or path.resolve() == (repo / src).resolve(),
-                        dest,
+                bundle = source.parent if source.suffix else source
+                (bundle / "notes").mkdir(parents=True)
+                (bundle / "SKILL.md").write_text("Restored source\n")
+                nested = bundle / "notes/extra"
+                nested.write_bytes(b"Preserve me\n")
+                nested.chmod(0o640)
+                if runtime == "codex":
+                    # Codex installs individual files. Keep this one healthy.
+                    link_to(home / ".codex/skills/fable-mode/notes/extra", nested)
+                expected = fixture_state(home.parent, pins)
+                result = run("--heal", "--strict")
+                actual = fixture_state(home.parent)
+                errors, repairs = [], []
+                if runtime == "codex":
+                    # The bundle and SKILL.md exist again, but the YAML is still missing.
+                    yaml = repo / LINKS[runtime][1][1]
+                    errors.append(
+                        f"[ERR] ORPHAN  skills/fable-mode/agents/openai.yaml -> {yaml} (managed source removed)"
                     )
+                elif runtime == "claude":
+                    # #592 moves the intact legacy directory into the archive,
+                    # replacing only its old location with a new bundle link.
+                    repairs.append("[OK] HEALED  skills/fable-mode (created missing symlink)")
+                    installed = home / ".claude/skills/fable-mode"
+                    archive = home / ".claude/.migrated-skill-dirs"
+                    self.assertTrue(stat.S_ISDIR(actual.pop(archive)[0]))
+                    (saved,) = [path for path in actual if path.parent == archive]
+                    self.assertRegex(saved.name, r"^fable-mode\.[0-9]{8}T[0-9]{6}Z\.[0-9]+\Z")
+                    expected[saved] = expected.pop(installed)
+                    expected[saved / "SKILL.md"] = expected.pop(installed / "SKILL.md")
+                    mode, _, _, count, _, target = actual.pop(installed)
+                    self.assertTrue(stat.S_ISLNK(mode))
+                    self.assertEqual((count, target), (1, os.fsencode(bundle)))
+                check_report(self, result, runtime, errors, repairs)
+                check_state(self, actual, expected)
 
     def test_real_files_at_historical_destinations_survive(self):
         for runtime in LINKS:
@@ -783,6 +1036,7 @@ class RetirementTests(unittest.TestCase):
                             (bundle / "SKILL.md").read_text(), "restored operator source\n"
                         )
 
+    @patch.object(tempfile, "tempdir", "/tmp")
     def test_symlinked_ancestors_are_never_traversed_for_healing(self):
         roots = {
             "claude": [".claude", ".claude/skills", ".claude/skills/fable-mode"],
@@ -797,15 +1051,49 @@ class RetirementTests(unittest.TestCase):
         }
         for runtime, paths in roots.items():
             for path in paths:
-                with self.subTest(runtime=runtime, path=path), fixture(runtime) as (_, home, run):
+                with (
+                    self.subTest(runtime=runtime, path=path),
+                    fixture(runtime) as (repo, home, run),
+                ):
                     destination = home / path
                     external = home.parent / "external"
                     destination.rename(external)
                     destination.symlink_to(external)
-                    before = snapshot(external)
-                    run("--heal", "--strict")
-                    self.assertEqual(snapshot(external), before)
-                    self.assertTrue(destination.is_symlink())
+                    refusals = {
+                        ".codex": ("~/.codex", "runtime root"),
+                        ".agents": ("canonical user-skill parent", "~/.agents root"),
+                        ".agents/skills": ("canonical user-skill root", "skills root"),
+                        ".gemini": ("~/.gemini", "runtime parent"),
+                        ".gemini/config": ("~/.gemini/config", "runtime root"),
+                    }
+                    errors, repairs = [], []
+                    if path in refusals:
+                        label, reason = refusals[path]
+                        errors = [
+                            f"[ERR] UNSAFE  {label} is a directory symlink -> {external}",
+                            f"[ERR]         Refusing to audit or clean through a symlinked {reason}.",
+                        ]
+                    elif path == ".gemini/config/skills":
+                        errors = [
+                            f"[ERR] UNSAFE  skills is a managed directory symlink -> {external}",
+                            "[ERR]         Managed skill ancestors must be real directories.",
+                        ]
+                    with ExitStack() as pins:
+                        expected = fixture_state(home.parent, pins)
+                        # A redirected Codex root stops all healing. Below it,
+                        # only links in the unaffected sibling tree are retired.
+                        if runtime == "codex" and path != ".codex":
+                            for dest, src in LINKS[runtime]:
+                                if dest.split("/")[0] != path.split("/")[0]:
+                                    link = expected.pop(home / dest)
+                                    self.assertTrue(stat.S_ISLNK(link[0]))
+                                    self.assertEqual(link[-1], os.fsencode(repo / src))
+                                    repairs.append(
+                                        f"[OK] RETIRED  {dest} (removed known retired link)"
+                                    )
+                        result = run("--heal", "--strict")
+                        check_report(self, result, runtime, errors, repairs)
+                        check_state(self, fixture_state(home.parent), expected)
 
 
 if __name__ == "__main__":

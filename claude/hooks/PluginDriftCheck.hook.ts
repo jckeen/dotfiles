@@ -9,7 +9,7 @@
  * <system-reminder> warning at SessionStart pointing at sync-plugins.sh.
  * Both drift directions are measured against USER-scope installs only:
  * `--scope project` and `--scope local` plugins belong to a checkout, not to
- * the manifest, and are intentionally absent from it (see readInstalled).
+ * the manifest, and are intentionally absent from it (see userInstalled).
  *
  * The manifest is split into `# [global]` and `# [per-project]` sections
  * (issue #214). Both sections must be INSTALLED; only [global] plugins should
@@ -114,10 +114,18 @@ import {
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { homedir } from 'os';
-import { basename, dirname, join } from 'path';
+import { basename, dirname, join, relative } from 'path';
 import { fileURLToPath } from 'url';
 
 const HOME = homedir();
+
+// Claude may remove CLAUDE_CONFIG_DIR before starting the hook. Bun can
+// also import the scrub flag from a project .env. It signals uncertainty,
+// never authority to redirect a read or suppress a discovered mod.
+const SCRUB_FLAG = 'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB';
+const profileUnknown = !['', '0', 'false', 'no', 'off'].includes(
+  (process.env[SCRUB_FLAG] ?? '').trim().toLowerCase(),
+);
 
 // Resolve the dotfiles repo via the real (symlink-resolved) path of this
 // hook file: $DOTFILES_DIR/claude/hooks/PluginDriftCheck.hook.ts
@@ -148,15 +156,18 @@ type JsonRead =
 // directory or an oversized file is `bad` without being read, and a swap
 // between check and read cannot slip one past. `absent` means nothing is
 // there at all; a dangling symlink is `bad`.
-function readJsonFile(path: string): JsonRead {
-  watch(path);
+function readJsonFile(path: string, scope: 'mod' | 'session' = 'mod'): JsonRead {
+  // Session-only inputs do not participate in prompt-time mod rescans.
+  if (scope === 'mod') watch(path);
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-  } catch {
-    return present(path) ? { state: 'bad' } : { state: 'absent' };
+  } catch (err) {
+    const absent = scope === 'mod' ? !present(path) : missingSessionFile(path, err);
+    return absent ? { state: 'absent' } : { state: 'bad' };
   }
   try {
+    if (scope === 'session') return readSessionJson(fd, path);
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_JSON_BYTES) return { state: 'bad' };
     const buf = Buffer.alloc(stat.size + 1);
@@ -168,6 +179,54 @@ function readJsonFile(path: string): JsonRead {
   } finally {
     closeSync(fd);
   }
+}
+
+// ENOENT may mean a dangling link anywhere in the path. Only a missing
+// entry below a real directory is the ordinary fresh-install case.
+function missingSessionFile(path: string, err: unknown): boolean {
+  if (!isRecord(err) || err.code !== 'ENOENT') return false;
+  try {
+    let entry = path;
+    while (!lstatSync(entry, { bigint: true, throwIfNoEntry: false })) {
+      const parent = dirname(entry);
+      if (parent === entry) return false;
+      entry = parent;
+    }
+    return entry !== path && statSync(entry, { bigint: true }).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Even one full read can span a rewrite. Compare two bounded snapshots
+// and their file metadata as a best-effort check, without assuming atomicity.
+function readSessionJson(fd: number, path: string): JsonRead {
+  const before = fstatSync(fd, { bigint: true });
+  if (!before.isFile() || before.size < 0n || before.size > BigInt(MAX_JSON_BYTES))
+    return { state: 'bad' };
+  const expected = Number(before.size);
+  function snapshot() {
+    const buf = Buffer.alloc(expected + 1); // Probe one byte past the expected end.
+    let size = 0;
+    while (size < buf.length) {
+      const n = readSync(fd, buf, size, buf.length - size, size);
+      if (!n) break;
+      size += n;
+    }
+    return buf.subarray(0, size);
+  }
+  const first = snapshot();
+  if (first.length !== expected || !first.equals(snapshot())) return { state: 'bad' };
+  // Keep exact inode and timestamp values. Reading can move atime.
+  const fields = [
+    'dev', 'ino', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'size', 'blksize',
+    'blocks', 'mtimeMs', 'ctimeMs', 'birthtimeMs', 'mtimeNs', 'ctimeNs', 'birthtimeNs',
+  ] as const;
+  for (const after of [fstatSync(fd, { bigint: true }), statSync(path, { bigint: true })]) {
+    if (fields.some((k) => after[k] !== before[k])) return { state: 'bad' };
+  }
+  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  return { state: 'ok', value: JSON.parse(utf8.decode(first)) };
 }
 
 // Every path a full scan reads or lists, with its signature taken BEFORE the
@@ -321,7 +380,7 @@ interface Manifest {
 
 function readManifest(): Manifest {
   const manifest: Manifest = { global: [], perProject: [], modsOk: [] };
-  if (!existsSync(MANIFEST)) return manifest;
+  if (profileUnknown || !existsSync(MANIFEST)) return manifest;
   // Lines before any section marker count as global, so a manifest without
   // markers (the pre-#214 format) parses identically to the old hook.
   let section: 'global' | 'perProject' = 'global';
@@ -337,7 +396,8 @@ function readManifest(): Manifest {
       section = marker[1].toLowerCase() === 'global' ? 'global' : 'perProject';
       continue;
     }
-    const line = raw.replace(/#.*$/, '').trim();
+    // Take the text before the comment, even when the line ends in CRLF.
+    const line = raw.split('#', 1)[0].trim();
     if (line.length > 0) manifest[section].push(line);
   }
   return manifest;
@@ -358,41 +418,30 @@ function readManifest(): Manifest {
 // than silently satisfying the manifest. Records whose shape we don't
 // recognise (non-array value, or no string `scope`) are still kept, so an
 // older installed_plugins.json parses as before.
-function readInstalled(): Set<string> {
-  if (!existsSync(INSTALLED)) return new Set();
-  try {
-    const data = JSON.parse(readFileSync(INSTALLED, 'utf-8'));
-    const plugins: Record<string, unknown> = data.plugins ?? {};
-    const userScoped = new Set<string>();
-    for (const [name, records] of Object.entries(plugins)) {
-      if (!Array.isArray(records)) {
-        userScoped.add(name);
-        continue;
-      }
-      // `some` on an empty array is false, so a plugin with no install
-      // records is treated as not installed — which it isn't.
-      const hasUserInstall = records.some((r) => {
-        const scope = (r as { scope?: unknown } | null)?.scope;
-        return scope === 'user' || typeof scope !== 'string';
-      });
-      if (hasUserInstall) userScoped.add(name);
-    }
-    return userScoped;
-  } catch {
-    return new Set();
-  }
+function userInstalled(records: unknown): boolean {
+  return !Array.isArray(records) || records.some((r: unknown) => {
+    const scope = isRecord(r) ? r.scope : undefined;
+    return scope === 'user' || typeof scope !== 'string';
+  });
 }
 
-// Globally-enabled plugin map, or null when settings can't be read — in that
-// case the scoping checks are skipped (warn-only philosophy: never guess).
-function readGloballyEnabled(): Record<string, unknown> | null {
-  if (!existsSync(SETTINGS)) return null;
+type PluginMap =
+  | { state: 'absent' }
+  | { state: 'bad' }
+  | { state: 'ok'; entries: Record<string, unknown> };
+
+function readPluginMap(field: 'plugins' | 'enabledPlugins'): PluginMap {
   try {
-    const data = JSON.parse(readFileSync(SETTINGS, 'utf-8'));
-    const enabled = data.enabledPlugins;
-    return typeof enabled === 'object' && enabled !== null ? enabled : {};
+    const input = readJsonFile(field === 'plugins' ? INSTALLED : SETTINGS, 'session');
+    if (input.state !== 'ok') return input;
+    if (!isRecord(input.value)) return { state: 'bad' };
+    const entries = input.value[field];
+    if (field === 'enabledPlugins' && entries === undefined)
+      return { state: 'ok', entries: {} };
+    return isRecord(entries) ? { state: 'ok', entries } : { state: 'bad' };
   } catch {
-    return null;
+    // A close error also invalidates only this file.
+    return { state: 'bad' };
   }
 }
 
@@ -454,6 +503,11 @@ interface Scanned {
   // The checkout a project plugin was found in (#705): the same name in a
   // second checkout is a different plugin.
   project?: string;
+}
+
+interface UnnamedCacheVersion {
+  dir: string;
+  blankName: string;
 }
 
 function unverifiable(id: string, origin: Origin, project?: string): Scanned {
@@ -584,13 +638,21 @@ const STATE_ENV = ['DOTFILES_DIR'];
 // (<plugin>@<marketplace>, <name>@synced, <name>@skills-dir). Every cached
 // version is scanned, not only the recorded installPath: a session started
 // before an update still runs the old one.
-function pluginDirs(): Scanned[] {
-  const found: Scanned[] = [];
+function pluginDirs(): (Scanned | UnnamedCacheVersion)[] {
+  const found: (Scanned | UnnamedCacheVersion)[] = [];
   const origin = 'installed';
-  for (const market of subdirs(join(PLUGINS_ROOT, 'cache')))
-    for (const plugin of subdirs(market))
+  for (const market of subdirs(join(PLUGINS_ROOT, 'cache'))) {
+    const marketName = basename(market);
+    for (const plugin of subdirs(market)) {
+      const pluginName = basename(plugin);
+      const blankName = [
+        !pluginName.trim() && 'plugin',
+        !marketName.trim() && 'marketplace',
+      ].filter(Boolean).join(' and ');
       for (const dir of subdirs(plugin))
-        found.push({ id: `${basename(plugin)}@${basename(market)}`, dir, origin });
+        found.push(blankName ? { dir, blankName } : { id: `${pluginName}@${marketName}`, dir, origin });
+    }
+  }
   for (const bucket of subdirs(join(PLUGINS_ROOT, 'synced')))
     for (const dir of subdirs(bucket)) {
       const scanned = scanPlugin(origin, dir, undefined, '@synced');
@@ -650,10 +712,35 @@ function reportKey(tag: 'M' | 'U', label: string, project?: string): string {
   return project === undefined ? `${tag} ${label}` : `${tag.toLowerCase()} ${enc(project)} ${label}`;
 }
 
+function hookEvidence(dir: string): 'modules' | 'unverifiable' | 'none' {
+  try {
+    const hooks = readJsonFile(join(dir, 'hooks', 'hooks.json'));
+    if (hooks.state === 'bad') return 'unverifiable';
+    if (hooks.state === 'ok' && isRecord(hooks.value) && 'modules' in hooks.value)
+      return 'modules';
+    return 'none';
+  } catch {
+    return 'unverifiable';
+  }
+}
+
 function findMods(allowed: string[]): ModFindings {
   const mods = new Map<string, string>();
   const unknown = new Map<string, string>();
-  for (const { id, dir, origin, unverifiable: noManifest, project } of pluginDirs()) {
+  for (const entry of pluginDirs()) {
+    if ('blankName' in entry) {
+      const path = relative(PLUGINS_ROOT, entry.dir);
+      const evidence = hookEvidence(entry.dir);
+      const name = entry.blankName.includes(' and ') ? 'names' : 'name';
+      let label = `blank cached ${entry.blankName} ${name}`;
+      if (evidence === 'modules') label += ', hooks.json declares modules';
+      if (evidence === 'unverifiable') label += ', hooks.json could not be verified';
+      // Match rescans by the actual path and hook evidence rather than the
+      // lossy display text. There is no plugin ID to allowlist here.
+      unknown.set(reportKey('U', `cache-identity ${enc(path)} ${evidence}`), `${shown(path)} (${label})`);
+      continue;
+    }
+    const { id, dir, origin, unverifiable: noManifest, project } = entry;
     const key = allowKey(id);
     if (origin !== 'project' && allowed.includes(key)) continue;
     const label =
@@ -669,19 +756,10 @@ function findMods(allowed: string[]): ModFindings {
       unknown.set(reportKey('U', label, project), label);
       continue;
     }
-    try {
-      const hooks = readJsonFile(join(dir, 'hooks', 'hooks.json'));
-      if (hooks.state === 'ok') {
-        const value = hooks.value;
-        if (typeof value === 'object' && value !== null && 'modules' in value)
-          mods.set(reportKey('M', label, project), label);
-      } else if (hooks.state === 'bad') {
-        // No hooks.json is no mod; one that cannot be read is reported.
-        unknown.set(reportKey('U', label, project), label);
-      }
-    } catch {
+    const evidence = hookEvidence(dir);
+    if (evidence === 'modules') mods.set(reportKey('M', label, project), label);
+    if (evidence === 'unverifiable')
       unknown.set(reportKey('U', label, project), label);
-    }
   }
   return { mods, unknown };
 }
@@ -689,7 +767,7 @@ function findMods(allowed: string[]): ModFindings {
 // `rescan` marks a mid-session report, which names only what is new.
 function modsWarning({ mods, unknown }: ModFindings, rescan = false): string {
   let warning =
-    rescan && (mods.size > 0 || unknown.size > 0)
+    rescan && !profileUnknown && (mods.size > 0 || unknown.size > 0)
       ? `⚠️  Plugin mods: plugin files changed mid-session (an install, ` +
         `update, enable or /reload-plugins); the rescan found these not ` +
         `reported earlier in this session (#618).\n`
@@ -697,14 +775,15 @@ function modsWarning({ mods, unknown }: ModFindings, rescan = false): string {
   if (unknown.size > 0) {
     const list = [...unknown.values()].map((p) => `  • ${p}`).join('\n');
     warning +=
-      `⚠️  Plugin mods (unverifiable): ${unknown.size} plugin(s) have a ` +
-      `hooks.json, plugin.json, marketplace.json or catalog entry this hook ` +
-      `cannot read or parse (malformed, not a regular file, or over 1 MiB), so ` +
-      `whether they ship a mod is unknown — review each manually:\n${list}\n\n`;
+      `⚠️  Plugin mods (unverifiable): ${unknown.size} plugin(s) have a cache identity, ` +
+      `hooks.json, plugin.json, marketplace.json or catalog entry this hook cannot verify. ` +
+      `These entries need manual review.\n${list}\n\n`;
   }
   if (mods.size === 0) return warning;
   // Labels were already passed through shown().
   const list = [...mods.values()].map((p) => `  • ${p}`).join('\n');
+  if (profileUnknown)
+    return warning + `⚠️  Plugin mods: these files declare modules that can run in-session.\n${list}\n`;
   return (
     warning +
     `⚠️  Plugin mods: ${mods.size} installed plugin(s) ship a mod (a "modules" key ` +
@@ -815,27 +894,52 @@ function driftWarning(manifest: Manifest): string {
   const wantedGlobal = manifest.global.filter(managed);
   const wantedPerProject = manifest.perProject.filter(managed);
 
-  const installed = readInstalled();
-  const missing = wanted.filter((p) => !installed.has(p));
-  const undeclared = [...installed].filter((p) => !desired.includes(p));
+  const registry = readPluginMap('plugins');
+  const settings = readPluginMap('enabledPlugins');
+  if (registry.state === 'bad')
+    warning += '⚠️  Plugin drift: cannot verify ~/.claude/plugins/installed_plugins.json. Skipping install checks.\n';
+  if (settings.state === 'bad')
+    warning += '⚠️  Plugin drift: cannot verify ~/.claude/settings.json. Skipping scoping checks.\n';
+
+  // A missing registry is an empty installation. A damaged one supports
+  // neither missing nor undeclared plugin claims.
+  const installed = registry.state === 'bad' ? null : new Set(
+    Object.entries(registry.state === 'ok' ? registry.entries : {})
+      .filter(([, records]) => userInstalled(records))
+      .map(([name]) => name),
+  );
+  const missing = installed ? wanted.filter((p) => !installed.has(p)) : [];
+  const undeclared = installed ? [...installed].filter((p) => !desired.includes(p)) : [];
   if (missing.length > 0) {
     const list = bullets(missing);
     warning +=
       `⚠️  Plugin drift: ${missing.length} of ${wanted.length} plugins from ` +
-      `${shown(MANIFEST)} are not installed:\n${list}\n\n` +
-      `Run \`~/.claude/scripts/sync-plugins.sh\` to install them, then restart Claude Code.\n`;
+      `${shown(MANIFEST)} are not installed:\n${list}\n\n`;
+    if (settings.state !== 'bad')
+      warning += `Run \`~/.claude/scripts/sync-plugins.sh\` to install them, then restart Claude Code.\n`;
   }
   if (undeclared.length > 0) {
     const list = bullets(undeclared);
     warning +=
       `⚠️  Plugin drift (reverse): ${undeclared.length} installed plugin(s) missing from ` +
-      `the manifest — a fresh-clone setup would drop them:\n${list}\n\n` +
-      `Add them to ${shown(MANIFEST)} (or uninstall them) to resolve.\n`;
+      `the manifest — a fresh-clone setup would drop them:\n${list}\n\n`;
+    warning += verbatim(MANIFEST)
+      ? `Add them to ${MANIFEST} (or uninstall them) to resolve.\n`
+      : `Confirm the original manifest path before making changes. The displayed path is ${shown(MANIFEST)} (sanitized).\n`;
   }
 
-  const enabled = readGloballyEnabled();
-  if (enabled !== null) {
-    const notEnabled = wantedGlobal.filter((p) => enabled[p] !== true);
+  if (settings.state === 'ok') {
+    const enabled = settings.entries;
+    // An array-valued setting doesn't establish boolean enablement. Keep
+    // checking unrelated keys instead of declaring the entire map disabled.
+    const uncertain = wanted.filter((p) =>
+      Object.hasOwn(enabled, p) && typeof enabled[p] !== 'boolean',
+    );
+    if (uncertain.length)
+      warning += '⚠️  Plugin scoping: cannot verify non-boolean entries in ~/.claude/settings.json.\n';
+    const notEnabled = wantedGlobal.filter((p) =>
+      !Object.hasOwn(enabled, p) || enabled[p] === false,
+    );
     const overScoped = wantedPerProject.filter((p) => enabled[p] === true);
     if (notEnabled.length > 0) {
       const list = bullets(notEnabled);
@@ -981,14 +1085,19 @@ function reportedKeys({ mods, unknown }: ModFindings): Set<string> {
   return new Set([...mods.keys(), ...unknown.keys()]);
 }
 
-// The cheap path: true when nothing the last scan read has changed.
+function profileLine(): string {
+  // Persist only the decision, never an arbitrary project-supplied value.
+  return `E ${enc(SCRUB_FLAG)} ${profileUnknown ? enc('1') : '-'}`;
+}
+
 function envLines(): string[] {
   return STATE_ENV.map((name) => {
     const value = process.env[name];
     return `E ${enc(name)} ${value === undefined ? '-' : enc(value)}`;
-  });
+  }).concat(profileLine());
 }
 
+// The cheap path: true when nothing the last scan read has changed.
 function unchanged(state: ScanState | null): boolean {
   if (state === null) return false;
   if (state.env.join('\n') !== envLines().join('\n')) return false;
@@ -999,12 +1108,14 @@ function unchanged(state: ScanState | null): boolean {
 function rescan(): void {
   const state = readState();
   if (unchanged(state)) return;
+  profileNotice();
   watch(MANIFEST); // Signed before it is read, so a swap in between is a change.
   const manifest = readManifest();
-  // A new project is a new context: what was reported for another checkout
-  // must not hide a same-named plugin here.
+  // A warning from a different project or uncertain profile cannot
+  // establish that the current session already saw the same mod.
+  const profileChanged = state !== null && !state.env.includes(profileLine());
   const before =
-    state && state.projects.join('\n') === PROJECT_DIRS.join('\n')
+    state && !profileChanged && state.projects.join('\n') === PROJECT_DIRS.join('\n')
       ? state.reported
       : new Set<string>();
   let found: ModFindings | null = null;
@@ -1014,10 +1125,17 @@ function rescan(): void {
       mods: new Map([...found.mods].filter(([k]) => !before.has(k))),
       unknown: new Map([...found.unknown].filter(([k]) => !before.has(k))),
     };
-    return modsWarning(fresh, true);
+    return modsWarning(fresh, !profileChanged);
   });
   // A scan that threw keeps the old state, so the next prompt tries again.
   if (found !== null) writeState(new Set([...before, ...reportedKeys(found)]));
+}
+
+function profileNotice(): void {
+  if (profileUnknown)
+    collected +=
+      '⚠️  Plugin drift: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set. The hook cannot determine the active profile. ' +
+      'Install and settings comparisons are skipped. Mod findings come from the default profile and project scans without allowlist filtering.\n';
 }
 
 function main(): void {
@@ -1030,6 +1148,7 @@ function main(): void {
     rescan();
     return;
   }
+  profileNotice();
   watch(MANIFEST); // Signed before it is read, so a swap in between is a change.
   const manifest = readManifest();
   let found: ModFindings | null = null;

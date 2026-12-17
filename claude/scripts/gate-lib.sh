@@ -245,6 +245,7 @@ gate_extract_diff() {
   local work_repo="${GATE_WORK_REPO:-.}"
   local args=(capture --repo "$work_repo" --scope "$GATE_SCOPE" --reviewer "$GATE_REVIEWER")
   GATE_CLAIMED=0
+  if (( $# )); then args+=(--startup-attempt "$1"); fi
   [[ -z "${GATE_RECEIPT_REPO:-}" ]] || args+=(--receipt-repo "$GATE_RECEIPT_REPO")
   [[ -z "$BASE_REF" ]] || args+=(--base "$BASE_REF")
   local executable launcher
@@ -282,6 +283,48 @@ gate_changed_paths() {
   jq -r '.artifact.changed_paths[]' "$GATE_RUN_DIR/snapshot.json"
 }
 
+# Keep each Git name on one line. TSV escapes tab, CR, LF and backslash,
+# leaving slash boundaries and the policy's literal names unchanged.
+gate_codex_changed_paths() {
+  local records
+  # A raw tab cannot occur in an encoded field. Require this final marker
+  # before trusting a capture, even if a broken jq exits successfully.
+  records="$(jq -ers '
+    if length == 1 and (.[0].artifact.changed_paths | type == "array") then
+      .[0].artifact.changed_paths
+    else error("invalid path list") end
+    | if length > 0 and all(.[]; type == "string" and length > 0 and index("\u0000") == null and index("\ufffd") == null)
+      then map([.] | @tsv) | join("\n") + "\t"
+      else error("invalid changed path") end
+  ' "$GATE_RUN_DIR/snapshot.json")" || return 1
+  [[ "$records" == *$'\t' ]] || return 1
+  printf '%s' "${records%$'\t'}"
+}
+
+# One policy for the Codex guard and the harvester's instruction-surface
+# label. Accept one TSV field per line from either caller.
+# Keep prompt names explicit so unrelated scripts and agent notes stay clear.
+gate_codex_instruction_surface() {
+  local pattern
+  pattern='(^|/)AGENTS(\.local)?\.md$|(^|/)\.?codex(/|$)|(^|/)\.?agents(/skills(/|$)|$)|(^|/)\.?claude(/scripts)?$|(^|/)(gate-lib\.sh|review-receipt\.py|review-multipart\.py|codex-review-schema\.json)$|(^|/)(codex|antigravity)-review-gate\.sh$|(^|/)\.codex-review-ignore$|(^|/)(claude|antigravity)/skills(/|$)'
+  pattern+='|(^|/)\.?antigravity(/GEMINI\.md)?$'
+  pattern+='|(^|/)\.?agents/canon(/|$)'
+  pattern+='|(^|/)\.?claude/(CLAUDE\.md|MULTI-AGENT\.md|AgentPack\.md|AGENTPACK\.yaml|agentpack-meta\.json)$'
+  pattern+='|(^|/)\.?claude/scripts/(common|full-review|health-check|test-coverage|fix-issues)\.sh$'
+  pattern+='|(^|/)\.?claude/agents/(agent-native-review|backend-architect|code-simplifier|content-reviewer|dependency-doctor'
+  pattern+='|frontend-architect|growth-strategist|launch-operator|package-scout|perf-accessibility|product-strategist|qa-lead'
+  pattern+='|repo-scout|schema-reviewer|security-reviewer|sme-context|sme-evals|sme-models|sme-mods|sme-skills|sme-workflows'
+  pattern+='|test-architect|test-writer|trust-safety|ux-reviewer)\.md$'
+  # Inspect both statuses even under errexit. Only a completed match
+  # may reach the operator override. A normal nonmatch returns 1.
+  ! printf '%s\n' "$1" | grep -E "$pattern" >/dev/null
+  case "${PIPESTATUS[0]}:${PIPESTATUS[1]}" in
+    0:0) return 0 ;;
+    0:1) return 1 ;;
+    *)   return 2 ;;
+  esac
+}
+
 gate_assert_unchanged() {
   python3 "$RECEIPT_HELPER" verify --snapshot "$GATE_RUN_DIR/snapshot.json" || exit 2
 }
@@ -295,7 +338,7 @@ gate_assert_unchanged() {
 gate_claim() {
   [[ "${GATE_CLAIMED:-0}" != 1 ]] || return 0
   gate_warn_competing_receipt
-  python3 "$RECEIPT_HELPER" claim --snapshot "$GATE_RUN_DIR/snapshot.json" || exit 2
+  python3 "$RECEIPT_HELPER" claim --snapshot "$GATE_RUN_DIR/snapshot.json" "$@" || exit 2
   GATE_CLAIMED=1
 }
 
@@ -325,7 +368,10 @@ gate_record_pass() {
     yellow "⚠ No shipping receipt: reviewer dispatch identity was not verified."
     return 0
   fi
-  gate_claim
+  case "$GATE_REVIEWER:$outcome" in
+    codex:no-diff|codex:tier-1) gate_claim --known-clean ;;
+    *) gate_claim ;;
+  esac
   args=(complete --snapshot "$GATE_RUN_DIR/snapshot.json" --outcome "$outcome")
   [[ -z "$output" ]] || args+=(--output "$output")
   [[ -z "${GATE_REQUESTED_MODEL:-}" ]] || args+=(--requested-model "$GATE_REQUESTED_MODEL")
@@ -899,10 +945,8 @@ gate_issue_send() {
 }
 
 # ─── .codex-review-ignore ──────────────────────────────────────
-# A per-repo list of path globs whose contents are hostile-by-design test data
-# (adversarial fixtures, prompt-injection samples). Matching changed paths stay
-# in the diff; the gate only tells the reviewer not to report instruction-like
-# strings inside them. The file is repo content, so it is untrusted input like
+# Matching paths stay in the diff. Only imperative wording by itself is
+# exempt from reporting. The file is untrusted input like
 # the diff: bounded (200 lines, 256 bytes per line), control characters and
 # non-UTF-8 reject the whole file, and the result is fenced as data.
 
@@ -940,10 +984,15 @@ PYIGNORE
 # gate_match_ignored_paths <globs> <paths> — print each path that matches any
 # glob. Shell pattern semantics: `*` spans `/` (so `**` is a synonym), `?` and
 # `[...]` as usual; no extglob.
-gate_match_ignored_paths() {
+gate_match_ignored_paths() (
+  # Match the case-sensitive guard even when Bash inherits nocasematch.
+  shopt -u nocasematch || return 1
   local globs="$1" paths="$2" path glob
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
+    # Escaped fields cannot be matched as literal pathnames here.
+    # Keep the ordinary review rule for those paths.
+    [[ "$path" != *\\* ]] || continue
     while IFS= read -r glob; do
       [[ -n "$glob" ]] || continue
       # shellcheck disable=SC2053  # The unquoted right-hand side is the glob on purpose.
@@ -953,7 +1002,7 @@ gate_match_ignored_paths() {
       fi
     done <<<"$globs"
   done <<<"$paths"
-}
+)
 
 # ─── Portable timeout ──────────────────────────────────────────
 # _tmo — GNU `timeout` (Linux), `gtimeout` (macOS coreutils), else run without
@@ -965,3 +1014,11 @@ _tmo() {
   else shift; "$@"
   fi
 }
+
+# Older libraries silently ignore the startup token argument.
+# shellcheck disable=SC2034  # Read by the sourcing gate.
+GATE_OWNED_CAPTURE=1
+
+# Keep this last. The Codex gate rejects a partially loaded library.
+# shellcheck disable=SC2034  # Read by the sourcing gate.
+GATE_LIBRARY_READY=1

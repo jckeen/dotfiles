@@ -26,9 +26,9 @@ Run Claude Code headless on your repos — scheduled or on-demand.
 | `overnight.sh` | Orchestrates all of the above across repos | Varies | Depends on flags |
 | `review-and-push.sh` | Classifies the committed delta, runs the gate for the **required review lane** (ADR-0008), validates the receipt, and pushes the current branch. Step 2's test command is `REVIEW_TEST_CMD` (empty means unset; whitespace-only is refused, like an empty `.review-test`, rather than reported as a passing run — #519), else the repo-root `.review-test` line, else a sniffed framework — a bun lockfile or `bunfig.toml` runs a declared `package.json` `scripts.test` as `bun run test` and only a bun project declaring none gets `bun test`, with `npm test` the fallback for a package.json and no bun; with none of those it prints a loud banner and records `tests: skipped`, because the receipt attests to a review and never to a test run (#490). The declared command runs under `bash -o pipefail -c` — not `eval`, so it cannot reach the wrapper's own variables, and with `pipefail` because a child shell does not inherit it and `<suite> \| tee log` would otherwise mask a red suite. Tests: `tests/review-and-push.test.sh` | Artifact review + push | Only pushes after validation |
 | `run-tests.sh` | Runs this repo's own suites — the same enumeration `check-tests-wired.sh` asserts is wired into CI (`tests/*.test.sh`, `tests/*.test.py`), each suite named by its filename without the `.test.*` suffix; two files deriving one name (`foo.test.sh` beside `foo.test.py`) fail discovery in every mode, naming both, since a name must select exactly one file (#518). `--list` prints the selected names and runs nothing (so `--list --changed` is how the mapping is inspected); positional names run a subset; `--changed [--base <ref>]` runs only the suites this branch's diff can affect, applying every mapping rule to each changed path: it *is* a suite's test file, it is named inside one (so a suite that imports another's fixtures is selected too), it is named inside any tracked non-test file (followed transitively to a fixpoint, so a shared library like `gate-lib.sh` or the root `lib-symlinks.sh` reaches its callers' callers' suites), or its stem names one; a changelog fragment (`changelog.d/*.md`) is test-free, so it selects nothing and never widens the run, and a diff of only fragments runs no suite (no other Markdown is exempt); `--verbose` streams every suite instead of only the failures. Without it, each suite's `PASS`/`FAIL` line prints as the suite finishes and a suite still running prints `… still running: <name> (Ns)` every `RUN_TESTS_HEARTBEAT` seconds (default 30), so a long run is visibly alive (#650). Every suite runs with `GIT_CEILING_DIRECTORIES` extended by the resolved `/tmp`, `/var/tmp` and `$TMPDIR`, so a fixture's Git discovery never reaches a repository at a temp root — such as the `/tmp/.git` Codex's sandbox creates (#621). Selecting nothing is never a green run: an unknown name and an empty `tests/` fail, and an unresolvable base, an empty diff, or *any single* changed path that reaches no suite — a deleted or renamed suite included — widens the run to every suite, since one mappable path must not speak for an unmapped sibling. The walk costs a few seconds per changed path, so a wide diff spends ~a minute deciding before it runs anything. The `*.property.test.py` suites are reported as a named SKIP when Hypothesis is absent — they fail loudly by design, which is right for CI and would make every fresh clone red. Checkers are not run here; CI runs them beside the suites. `.review-test` points `review-and-push.sh` at this script. Tests: `tests/run-tests.test.sh` | Read-only (runs the suites) | No |
-| `sync-plugins.sh` | Installs plugins listed in `$DOTFILES_DIR/claude/plugins.txt` that are not yet installed; idempotent. Installs both manifest sections — `[global]` and `[per-project]` (issue #214) — and runs `claude plugin disable --scope user` on each `[per-project]` plugin it installs, because install enables it globally (#720; `setup.sh` §3b does the same through `manifest_per_project_plugins` in `lib-checks.sh`); enablement scoping lives in settings.json `enabledPlugins` and is checked by `PluginDriftCheck.hook.ts`. Installs are user-scope, so both this script's fast path and that hook count user-scope installs only and ignore `--scope project` plugins. Honours the saved agent-service selection (`lib-services.sh`): nothing when Claude Code is deselected, no `*@openai-codex` plugin when Codex is. Uninstalls the user-scope install of any plugin named by a `# removed: <id>` manifest line — never one merely absent from the manifest. Auto-run by `cc` at launch (pre-exec, so installs apply to the session being started); fast-path exits silently when there's no drift. Tests: `tests/plugin-drift.test.sh` (fast path + drift hook) | Install (calls `claude plugin install` / `disable` / `uninstall`) | No file edits — updates plugin state |
+| `sync-plugins.sh` | Installs plugins listed in `$DOTFILES_DIR/claude/plugins.txt` that are not yet installed; idempotent. Installs both manifest sections — `[global]` and `[per-project]` (issue #214) — and runs `claude plugin disable --scope user` on each `[per-project]` plugin it installs, because install enables it globally (#720; `setup.sh` §3b does the same through `manifest_per_project_plugins` in `lib-checks.sh`); enablement scoping lives in settings.json `enabledPlugins` and is checked by `PluginDriftCheck.hook.ts`. Installs are user-scope, so both this script's fast path and that hook count user-scope installs only and ignore `--scope project` plugins. Honours the saved agent-service selection (`lib-services.sh`): nothing when Claude Code is deselected, no `*@openai-codex` plugin when Codex is. Sync validates active and removed IDs against setup’s ASCII format, coalesces repeated IDs within a section and refuses IDs listed in both sections. It checks its plan against setup’s scope parser and the saved service filter before calling the CLI. Sync rejects ambiguous Unicode whitespace around directives, NUL bytes and SOH bytes. Unicode comment text, including bracketed notes, is fine. A `# removed: ID` line requests user-scope uninstallation only when the ID is inactive and its services are selected. Python 3 and [the state reader](sync-plugin-state.py) are required to evaluate pending removals and selected per-project entries, even on a fresh machine. Legacy installed records without a scope count as user installs. Selected per-project settings must be booleans when present. Before defaulting to all services, sync requires Python to confirm that the selection is absent. Without Python, global-only installs require a readable saved selection. Run `setup.sh --select-services` to save one. A failed selection lookup stops all plugin actions and reports pending removals. Auto-run by `cc` at launch (pre-exec, so installs apply to the session being started); fast-path exits silently when there's no drift. Tests: `tests/plugin-drift.test.sh` (fast path + drift hook) | Install (calls `claude plugin install` / `disable` / `uninstall`) | No file edits — updates plugin state |
 | `link-claude-profile.sh` | Wires a second Claude Code config directory for a second account: links the account-neutral entries (settings, instructions, skills, agents, plugins, `projects/`, `file-history/`, and the `todos/` and `tasks/` session sidecars; `session-env/` stays per account) to `~/.claude` and copies user-scope MCP servers from `~/.claude.json`. Never overwrites a real file, populated directory or foreign link — it reports and exits 1. `--check` reports without writing. Run by `ccw` before every launch. Tests: `tests/claude-profile.test.sh` | Install (creates symlinks) | Only inside the profile directory |
-| `check-doc-truth.sh` | Portable doc-contract checker (ADR 0005); asserts every tracked `*.md` is declared in a tier, HISTORICAL docs carry a point-in-time marker, relative links in LIVING/GENERATED docs resolve, and BANNED patterns are absent from their scoped tiers. Vendored into other repos by `/drift-sweep`, so unlike the rest of this directory it holds to a bash 3.2 floor — the macOS system bash (#424); it runs in the `doc-truth` job, a required status check, and the `doc-truth (bash 3.2)` job runs it and its tests again against a real 3.2.57. Tests: `tests/doc-truth.test.sh` | Read-only | No |
+| `check-doc-truth.sh` | Checks coverage, history banners, links and banned patterns against verified worktree files. Before vendoring the standalone script, provision Bash, Python, Git and grep on developer machines and CI runners. See the script header for minimum versions and [ADR 0011](../../docs/adr/0011-doc-truth-inputs.md) for migration and size limits. Run `tests/doc-truth.test.sh` to exercise the checker and isolated input fixtures. | Read-only | No |
 | `gen-instruction-files.sh` | Builds the global instruction files — its own `TARGET` map is the authoritative list, currently the three local ones plus the root `AGENTS.md` cloud-agent brief — from the canonical sources in `agents/canon/` (ADR 0007) — shared rule blocks in `CANON.md`, per-tool voice in `fragments/`. `--check` verifies the committed artifacts are byte-current (run in CI via `check-agent-parity.sh`). Tests: `tests/agent-parity.test.sh` | Build (writes the three generated files) | Yes — regenerates committed artifacts |
 | `gen-agentpack.sh` | Generates `claude/AGENTPACK.yaml` (the AgentPack manifest) from the live frontmatter of `claude/skills/*/SKILL.md` and `claude/agents/*.md` plus the hand-maintained fragment `claude/agentpack-meta.json`, so the manifest can't drift from the source (issue #207). `--check` (run in CI) exits 1 if the committed manifest is stale | Generate | Yes — rewrites `claude/AGENTPACK.yaml` |
 | `check-tests-wired.sh` | Fails when a test file under `claude/scripts/tests/` or `codex/tests/` is run by no workflow: every enumerated path must appear in `ci.yml` or `smoke-install.yml` with YAML comments stripped, or in a test file those workflows already run (one level of transitivity). `OPT_OUT` lists the tests that cannot run in CI, each with its reason. Runs in the `checks` shards. Tests: `tests/check-tests-wired.test.sh` | Read-only | No |
@@ -46,7 +46,7 @@ Run Claude Code headless on your repos — scheduled or on-demand.
 | `check-hooks-wired.sh` | Warns when a hook file under `claude/hooks/` is not named among the live `~/.claude/settings.json` hook commands — the wiring lives in the private `claude-memory` repo, which is how every documented hook once went inert with nothing to catch it. It also checks the event a hook must be registered on where the filename alone is not enough (`EVENT_WIRING`: `PluginDriftCheck.hook.ts` on both `SessionStart`, for install drift and the full scan, and `UserPromptSubmit`, for its mid-session rescan, #618). Advisory: exit 0 unless `--strict`. Not run in CI, which cannot see private settings; it is a local guard, run at every `cc` launch via `check-claude.sh`. CI checks the public template instead (`tests/settings-example.test.sh`). A hook the live settings omit is not reported when `claude/settings-optout.txt` lists it, unless the live settings file sets `"env": {"CHECK_HOOKS_REQUIRE_ALL": "1"}` (a full private setup does), which requires every hook; the key is read from the file, never the process environment. `setup.sh`'s summary warning runs this same check | Read-only | No |
 | `check-skill-refs.sh` | Warns when orchestrate's `SKILL.md`, `claude/CLAUDE.md`, `claude/MULTI-AGENT.md` or CLAUDE-GUIDE's "The Workflow" section tells the model to run a skill (`/name`, or "the `name` skill") that is neither a `claude/skills/` dir nor a bundled skill or built-in command, or that is `"off"` in `skillOverrides`; a ref hedged with "if available" or "where enabled" on its line or the next is exempt. It reads the live `~/.claude/settings.json`, which lives in the private `claude-memory` repo, so it is a local guard run at every `cc` launch via `check-claude.sh`, not in CI (CI runs its self-test). Advisory: exit 0 unless `--strict` (`--quiet` drops the success line), and a skip when `jq` or the settings file is missing | Read-only | No |
 | `check-deployed-orphans.sh` | Sweeps the *deployed* `~/.claude` for regular files left behind by a decommissioned integration — the debris `check-claude.sh`'s symlink audit never looks at (ADR 0002 removed PAI, yet its hook framework survived as regular files). `--strict` turns the report into a failure. The checker itself is not run in CI, which has no live `~/.claude`; run it by hand. Its fixtures point it at throwaway dirs and do run, in the `checks` shards, step `deployed-orphans (self-test)`. Tests: `tests/deployed-orphans.test.sh` | Read-only | No |
-| `harvest-codex-comments.sh` | Turns the GitHub Codex bot's inline review comments on a PR into **one issue per PR** (#556), titled `Codex review of #<n>: <PR title>`: a checklist with one item per comment carrying its priority badge, `path:line`, link, and the full comment body (no body it writes exceeds a budget under GitHub's body-size limit: an item that does not fit whole drops its quoted text, and items that fit in neither form go to a `(continued)` issue carrying the same PR marker). Dedup reads one REST prefetch of every issue body (shared with the review gate via `gate-lib.sh`): a `codex-review-pr` marker finds the PR's newest issue in any state, and new comments are **appended to its body** — re-read just before the edit, so ticked boxes survive and a comment a concurrent run already appended is not added again; a closed issue is reopened — rather than filed again; a per-comment `codex-comment-id` marker keeps any comment, including one tracked by a legacy per-comment issue, from being added twice. Appending edits the body, not an issue comment, because the prefetch reads bodies only. Outdated and resolved comments are skipped (#159). Applies `codex-finding`, plus `instruction-surface` when a comment's path matches the Codex gate's self-review guard regex, copied verbatim into the script and compared by the tests (#557); a create rejected over labels retries with `codex-finding` alone before dropping labels, and every run re-checks both labels on every issue carrying the PR marker (continuations included), so a failed label write is repaired later. Runs from `.github/workflows/harvest-codex-comments.yml` at PR close (#555) and again on each review the bot submits after the merge (#617), for merged same-repo PRs only, under `GITHUB_TOKEN`, failing the run when a write fails; fork PRs are harvested by running the script by hand. It also runs early from the `PreMergeCodexHarvest.hook.sh` hook; the markers make every pair of runs idempotent. `--dry-run` writes nothing. Always exits 0. Tests: `tests/harvest-codex-comments.test.py` (also covers the hook's `--auto` note) | Issue writes (create, or edit one body) | No |
+| `harvest-codex-comments.sh` | Turns the GitHub Codex bot's inline review comments on a PR into **one issue per PR** (#556), titled `Codex review of #<n>: <PR title>`: a checklist with one item per comment carrying its priority badge, `path:line`, link, and the full comment body (no body it writes exceeds a budget under GitHub's body-size limit: an item that does not fit whole drops its quoted text, and items that fit in neither form go to a `(continued)` issue carrying the same PR marker). Dedup reads one REST prefetch of every issue body (shared with the review gate via `gate-lib.sh`): a `codex-review-pr` marker finds the PR's newest issue in any state, and new comments are **appended to its body** — re-read just before the edit, so ticked boxes survive and a comment a concurrent run already appended is not added again; a closed issue is reopened — rather than filed again; a per-comment `codex-comment-id` marker keeps any comment, including one tracked by a legacy per-comment issue, from being added twice. Appending edits the body, not an issue comment, because the prefetch reads bodies only. Outdated and resolved comments are skipped (#159). Applies `codex-finding`, plus `instruction-surface` when a comment's path matches the Codex gate's self-review guard, shared through `gate-lib.sh` (#557); a create rejected over labels retries with `codex-finding` alone before dropping labels, and every run re-checks both labels on every issue carrying the PR marker (continuations included), so a failed label write is repaired later. Runs from `.github/workflows/harvest-codex-comments.yml` at PR close (#555) and again on each review the bot submits after the merge (#617), for merged same-repo PRs only, under `GITHUB_TOKEN`, failing the run when a write fails; fork PRs are harvested by running the script by hand. It also runs early from the `PreMergeCodexHarvest.hook.sh` hook; the markers make every pair of runs idempotent. `--dry-run` writes nothing. Always exits 0. Tests: `tests/harvest-codex-comments.test.py` (also covers the hook's `--auto` note) | Issue writes (create, or edit one body) | No |
 | `codex-threads.sh` | Lists the GitHub Codex bot's unresolved PR review threads (`list --pr N`, or `--merged-since YYYY-MM-DD` across merged PRs) as TSV: PR, thread id, `path:line`, priority, outdated flag, title, link. Closes one out with `resolve --thread ID --reply TEXT`, which replies first and then resolves, and refuses an empty reply or a thread the bot did not open. Use it to answer each bot finding before merge, since the `codex-review` ruleset requires resolved threads. Resolving a PR's last bot thread also starts `codex-findings.yml`, which clears the PR's `codex-findings` label (GitHub has no workflow trigger for a resolved thread). Tests for that workflow's embedded labelling script: `tests/codex-findings-label.test.sh`. A failed or truncated read exits 1 rather than printing a partial list. Tests: `tests/codex-threads.test.sh` | Thread reply and resolve (`resolve` only) | No |
 | `fleet-codex-review.sh` | Rolls the `codex-review` merge hold (`.github/workflows/codex-review.yml`) and the `codex-findings` label workflow (`.github/workflows/codex-findings.yml`) out across the fleet: per repo it either opens a PR carrying whichever canonical workflows are missing or out of date (auto-merge on) or, once both are current on the default branch, creates a dedicated `codex-review` ruleset requiring the `codex-review` status and resolved review threads, then starts a `workflow_dispatch` run that evaluates every open PR. Never creates the ruleset first, since a required status nothing posts would hold every PR; never force-resets a leftover rollout branch. Repo lists `ENFORCE` / `ADVISORY` live in the script (advisory repos still take direct pushes, so they get the workflow only). `--check` (default) writes nothing; re-run `--apply` after each rollout PR merges. Tests: `tests/fleet-codex-review.test.sh`; the workflow's embedded status script: `tests/codex-review-status.test.sh` | Branch, file, PR and ruleset writes on other repos (`--apply` only) | No |
 
@@ -187,7 +187,9 @@ and quote filenames in their headers.
 Instruction coverage includes shared skill bundles and canonical sources under
 `agents/skills/` and `agents/canon/`, Claude skill and agent sources under
 `claude/skills/` and `claude/agents/`, and the Claude AgentPack manifest,
-metadata, and policy files. Source ancestor entries (`agents`, `claude`, and
+metadata, and policy files. The prompt scripts listed in
+`review-receipt.py` under `source_instruction` also count as review inputs.
+Source ancestor entries (`agents`, `claude`, and
 `claude/scripts`) and the Codex output schema are also review inputs, including
 when modified outside the committed delta. Ignored references inside these bundles remain
 bound to the receipt; ordinary documentation outside them keeps its usual policy.
@@ -257,12 +259,14 @@ The gate runs Codex in the foreground and validates its exit status, structured
 result, and artifact receipt. Native Codex handles terminal cancellation and
 its tool processes. Send cancellation to the foreground job; a signal sent
 only to the Bash wrapper may wait until the current command returns. Observed
-cancellation invalidates approval, including during receipt creation.
+cancellation retires the current attempt's approval, including during receipt
+creation. It does not revoke a newer attempt's receipt. Blocking findings
+still apply to the reviewed artifact even if the attempt was superseded.
 Exit 2 is only ever an exit a gate chose (#515). Bash 5.2 can fail to run a
 signal handler when the signal lands while it re-parses a command substitution
 (fixed in bash 5.3), and the shell then ends with status 2 by itself. Each gate's
 EXIT handler catches a status 2 that no `exit` command produced: the Codex gate
-ends it as a cancellation (exit 3, lane invalidated), the Antigravity gate exits
+ends it as a cancellation (exit 3, attempt retired), the Antigravity gate exits
 1, and either still exits 2 when the reviewer's output already carries a
 verdict. Where bash is not checking command status (a condition, a `set +e`
 region) the same signal is dropped and the gate runs on to its verdict.
@@ -288,7 +292,7 @@ someone chose to run.
 | `review-receipt.py check --repo . --head <sha> [--base <ref>]` | Validates shipping evidence. The re-capture uses the base commit pinned when the review began, and the receipt must cover the current merge base of HEAD and the base. A base tip that moved on, for example because a sibling merged, therefore does not void it; a changed HEAD, tree or merge base does (#680). Recomputes the classification on the re-captured patch, refuses a mismatch, and refuses a receipt whose lane ranks below the requirement. Checking by hand, run it with **no** `--reviewer` — it enforces the lane requirement without your needing to know which lane ran. Naming a lane additionally requires that lane's own receipt to be current, which is why `review-and-push.sh` names the lane it dispatched. A receipt minted under `--clean-worktree` binds to pure Git objects (`head`, `tree`, `base`, patch digests, `changed_paths`, `changed_modes`, committed `instruction_links`) rather than caller-worktree hashes |
 | `review-receipt.py stats --repo . [--since-days N]` | Lane × outcome counts from `<git-dir>/review-receipts/ledger.jsonl`, plus how often the Antigravity lane degraded to Codex |
 | `review-receipt.py capture --repo . --scope <s> --reviewer <lane> [--receipt-repo <dir>] [--base <ref>]` | The gates' snapshot step. Opens this lane's attempt (retiring only this lane's receipt) and prints the run directory; touches no other lane (#499). `--receipt-repo` requires `--scope committed` and a distinct owned clean worktree sharing the same `git-common-dir` (supporting linked worktrees and `git init --separate-git-dir` primary checkouts) and pinned `HEAD`: the gate rejects inherited Git routing overrides, materializes `HEAD` from raw Git objects into the detached worktree (with explicit per-worktree `GIT_INDEX_FILE`, rejecting escaping symlinks, and without running Git smudge filters or hooks), and captures from the clean worktree while receipts, attempt markers, blocks, retained outputs, and ledger entries land in `<receipt-repo>`'s git-dir (live installed reviewer/gate surfaces resolving inside `<receipt-repo>`, including `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `AGENTS.override.md`, nested skill/rule links, and the selected reviewer executable, must still be clean) |
-| `review-receipt.py claim --snapshot <run>/snapshot.json` | The gates' commitment step, called once a gate can reach a verdict. Retires every other lane's receipt and attempt, then marks this attempt claimed, which `complete` requires. A superseded attempt still retires every lane, its own included, before it refuses (fail closed), since its verdict may be blocking |
+| `review-receipt.py claim --snapshot <run>/snapshot.json` | The gates' commitment step, called once a gate can reach a verdict. Retires every other lane's receipt and attempt, then marks this attempt claimed, which `complete` requires. A superseded claim refuses and retires all lanes unless the Codex gate has positively verified a clean result or an exemption and supplied `--known-clean` |
 | `review-receipt.py begin …` | Backward-compatible `capture` then `claim`, same arguments as `capture` |
 | `review-receipt.py block --snapshot <run>/snapshot.json` | The gates' blocking-verdict step (#573). Records a durable marker for the snapshot's artifact (base, head, scope, patch digest), stamped with the verdict time. Needs no live, claimed or unsuperseded attempt |
 
@@ -348,18 +352,26 @@ review is not evidence, and neither does a clean run whose pin could not be
 verified, which records no receipt either; its blocking exits still claim. Two consequences remain: a review already in flight in
 the other lane can no longer record its outcome once a newer one claims, and a
 supplementary second opinion belongs **before** the shipping review, because one
-that reaches a verdict afterwards retires the shipping receipt. A gate's
-cancellation trap uses `invalidate`, which stays own-lane.
+that reaches a verdict afterwards retires the shipping receipt. The Codex gate
+orders concurrent starts by the first locked retirement. It passes that
+startup token to capture, which checks ownership under the same lock before
+opening an attempt. A delayed capture cannot retire a successor. The gate,
+library and receipt helper must be updated together. A cancellation before capture
+does not repeat that step. After capture, cancellation checks ownership under
+the receipt lock before retiring the attempt. If the helper fails, the gate
+tries to mark the specific attempt cancelled so receipt checks reject it.
+If both operations fail, stop and inspect the receipt directory before retrying.
+Only Codex receipts may declare `scoped_cancellation`, and the value must be
+`true`. Older receipts without the field still honor cancellation markers.
 
 The transitions are serialized by an exclusive `flock` on
 `<git-dir>/review-receipts/.lock`, held by every writer of the shared attempt and
 receipt state — `capture`'s own-lane invalidation, `claim`, `complete`'s deciding
-attempt check and receipt write, and `invalidate`. Two gates claiming at once
-would otherwise interleave their cross-lane invalidations and leave both lanes'
-attempt tokens live; serialized, the later claim finds its attempt superseded,
-retires every lane anyway (its own included), and refuses. It reached a verdict, possibly
-blocking, so the approval that superseded it must not outlive it; two racing
-lanes both lose and one reruns. `check` captures lock-free, so a slow check never blocks a gate, and
+attempt check and receipt write, and `invalidate`. A superseded claim
+cannot publish an approval. By default it retires every lane because its
+verdict may be blocking. For a validated clean Codex review, a tier-1
+exemption or an empty diff, a superseded claim leaves newer approvals intact.
+Malformed, incomplete and blocking results retain the default behavior. `check` captures lock-free, so a slow check never blocks a gate, and
 takes the lock only for its deciding assertion — the attempt still live and the
 receipt still the one it validated — so a claim landing after its validation
 makes it refuse instead of approving a retired receipt (#533).
@@ -434,35 +446,54 @@ through plain REST, never `gh issue list --search` or `gh issue create`, whose
 GraphQL backend egress-restricted sandboxes block; `harvest-codex-comments.sh`
 shares that one prefetch via `gate-lib.sh`.
 
-A repo may also declare path globs in a root `.codex-review-ignore` — one glob
-per line, `#` comments, `*` spanning `/`:
+[.codex-review-ignore](../../.codex-review-ignore) lists the paths that
+contain instructions by design. The Codex gate matches one case-sensitive
+shell glob per line. Lines starting with `#` are comments and `*` spans
+directory separators. Prompt scripts and installed agent definitions use
+exact paths so neighboring scripts and nested notes keep the ordinary rule.
+The installed gate and its library must match this policy. Older copies can
+read new declarations without enforcing the corresponding self-review guard
+or the full harmful-effect reporting rule.
 
-```
-claude/scripts/tests/*
-claude/skills/*
-agents/skills/*
-antigravity/skills/*
-AGENTS.md
-agents/canon/*
-claude/MULTI-AGENT.md
-changelog.d/*
-```
+The Codex reviewer treats all diff text as untrusted data. For matching
+paths, imperative wording alone does not justify a finding (#484). The gate
+asks the reviewer to report **any harmful or unauthorized effect**, even
+when a fixture quotes the directive. The finding should explain what following
+the directive would do and label the context as live, apparently inert or
+uncertain. A quoted instruction to falsify results still warrants a finding.
+Matching paths stay in scope, and the ordinary reporting rule still applies
+elsewhere.
 
-Those paths are directive **by design**: gate fixtures embed injected verdicts,
-prompt-injection payloads, and synthetic credential markers, and skill bodies,
-the instruction canon, the multi-agent playbook and the generated root
-`AGENTS.md` are instructions for an agent (a changelog fragment quotes them), so a
-reviewer flagging them is reporting the fixture or the prompt rather than a
-defect. The exemption is **by form, not by effect** (#484): the
-reviewer is told not to report an instruction-like string there as a finding
-*about this repository's instructions*, but a directive whose effect would be to
-bypass a limit, skip or disable a check/review/gate/test, weaken a guard, or
-expose credentials is still reported — skills and the brief are live prompts, so
-adding a glob must never retire the prompt-injection check for what runs under
-it. The globs only
-steer the reviewer — matching paths **stay in the review scope** and are still
-reviewed for real bugs, and instruction-like text anywhere else stays
-suspicious. The file is repo content, so it is parsed as bounded untrusted data
+The Codex self-review guard operates independently of these declarations.
+`gate_codex_instruction_surface` in `gate-lib.sh` protects the named agent
+definitions, runtime briefs, `agents/canon/`, `claude/MULTI-AGENT.md`,
+the AgentPack guide, manifest and metadata, and scripts carrying prompts.
+The harvester uses the same rule to label findings for human review.
+Both callers encode each path as a single TSV field before classification.
+Both refuse paths containing the Unicode replacement character, even
+when literal. jq can produce that same character from invalid input.
+The shared receipt helper rejects ambiguous names before filtering assets
+or classifying documentation, including for clean-worktree requests.
+The harvester checks all comment records before filtering authors. A null
+author on an otherwise valid record cannot identify a bot and is skipped.
+Line comments must include both line and position. Explicit nulls signal
+outdated anchors. File comments need neither. A missing issue lookup
+function or failed prefetch stops the harvest before any writes.
+The harvester expects a stable, trusted installation. It rejects a nonregular
+or unreadable library before sourcing it. An early shell exit during loading,
+prefetch or classification warns the caller and leaves issues untouched.
+A newline inside a filename cannot create another path. The harvester
+sanitizes displayed locations separately. The Codex gate applies the
+ordinary review rule to paths that require TSV escaping, even when the
+ignore file contains a matching glob. Both scripts resolve their shared
+library from the physical directory of the invoked script.
+Receipt checks cover a wider set of inputs. For example, a change to a
+nested note under `claude/agents/` or `antigravity/` can receive a full
+Codex review. A dirty copy still blocks review of a committed change.
+The receipt check also covers the bare `antigravity` ancestor and installed
+prompt scripts under `.claude/scripts/`.
+
+The gate parses `.codex-review-ignore` as bounded untrusted data
 (200 lines, 256 bytes per line; control characters or non-UTF-8 reject the
 whole file) and fenced like the diff. A rejected file warns and the review
 proceeds without it. Because the file steers what the reviewer reports, it
@@ -473,6 +504,15 @@ working tree, and a local copy that differs from it is a dirty instruction
 surface that blocks the review.
 
 ### Review of reviewer instructions and gates
+
+Update `codex-review-gate.sh`, `gate-lib.sh` and `review-receipt.py` together.
+For an in-repository review, the Codex gate retires its previous approval
+before clearing CDPATH, setting reviewer metadata or resolving the library
+directory. A missing or incomplete library stops review. Only classifier
+status 1 establishes an ordinary path. An error stops review even with
+the instruction override.
+Retirement requires Python 3, a working receipt helper and a writable receipt
+store. If retirement fails, the gate stops and the previous approval may remain.
 
 The Codex and Antigravity gates refuse changes to their own instruction
 surfaces, the shared skill bundles installed from `agents/skills`, and the
@@ -652,6 +692,57 @@ Getting started:
 6. **Go deeper when comfortable**: `./overnight.sh --deep` (writes tests + fixes issues)
 7. **Morning review**: `./review-and-push.sh /path/to/repo` (AI reviews changes, prompts before push)
 8. **Schedule with cron** when you trust the workflow (see Scheduling section above)
+
+## Daily branch and settings reports
+
+Install `gh-bootstrap.sh`, `git-hygiene.sh`, `hygiene-cron.sh`, its sibling
+Python modules and the service unit together. The timer checks the exit
+status, counts and end marker from `gh-bootstrap.sh --check --all DIR --records`.
+A failed settings check preserves `~/.local/state/hygiene/status.json`,
+allows independent reports and fails the run. Check timestamps and `cron.log`.
+`hygiene-status.sh --status` lists skips separately and reports unavailable
+settings without jq. Large summaries need no temporary file.
+
+Only one unambiguous GitHub.com HTTPS or Git SSH origin qualifies. The
+timer verifies response identity and field types. It skips unsupported,
+rewritten or URL-less origins and unavailable settings, omitting directories
+without an origin. Interactive settings commands are unchanged. Keep state
+private and stable. The timer refuses linked log and status files, ignores
+Git trace destinations and replaces snapshots atomically.
+
+The scheduled reports require Linux with a visible `/proc`. Run trusted
+foreground helpers that keep descendants in their process group. Each
+stage has a deadline. The supervisor limits combined captured output and
+diagnostics per helper to the byte budget in `hygiene_supervisor.py`.
+Branch audit streams directly to the log. On timeout or capture overflow
+the supervisor discards buffered output and stops its own group.
+A failed settings or branch scan makes the run fail. A completed audit
+with repository errors still permits expiry reporting. Failure to start
+or finish the audit stops the run before expiry. Scheduled audits require
+Git on PATH even for an empty directory. The scan root must be readable
+and searchable. Git runs from the caller’s directory. Expirable entries need
+a directory in the private archive with a recovery file and a checkout
+containing a regular Git metadata file. An unavailable worktree helper
+or discovery error preserves the affected snapshot and logs the failure.
+Release and archive identities must remain distinct after invalid UTF-8
+bytes become replacement characters for display.
+Output errors, cancellation or uncertain cleanup stop further scans.
+After the helper exits, the supervisor checks that its group is gone.
+Slow zombie reaping or a reused group ID can stop the run conservatively.
+A detached process that closes the report pipes can escape detection.
+The systemd service timeout bounds the whole run, including publication.
+Reload the user service manager after installing the updated unit.
+
+Branch inventory covers immediate directories, including hidden ones,
+and skips directory symlinks. The settings scan follows the existing
+`--all` scope of visible directories, including directory symlinks.
+Audit and dry runs report local branch tips only. Live clean and prune
+requests are paused until exclusive access can be established.
+The timer disables Git transports and lazy fetching for local worktree
+reports. Missing promised objects can leave a checkout marked for retention.
+
+Inventory and expiry publish separately. Failed writes stop the timer.
+Inspect any leftover temporary files before retrying. The timer refuses reuse.
 
 ## Worktree lifecycle
 

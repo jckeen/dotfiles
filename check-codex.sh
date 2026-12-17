@@ -27,14 +27,14 @@ for arg in "$@"; do
   esac
 done
 
-# Keep target newlines by trimming only readlink's terminator and our sentinel.
+# Suppress readlink's platform-dependent terminator; strip only our sentinel.
 read_orphan_target() {
-  if ! target="$(readlink "$1" && printf .)"; then
+  if ! target="$(readlink -n "$1" && printf .)"; then
     red "FAILED  unable to read symlink $1"
     ERRORS=$((ERRORS + 1))
     return 1
   fi
-  target=${target%$'\n.'}
+  target=${target%.}
 }
 
 report_orphan() {

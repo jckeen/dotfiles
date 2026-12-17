@@ -98,7 +98,7 @@
       "id": "skill:branch-hygiene",
       "type": "skill",
       "name": "branch-hygiene",
-      "description": "Inspect and clean stale branches across multiple repositories using the dotfiles git-hygiene + gh-bootstrap toolchain. Use when the user asks about branch state, stale local branches, or \"no ref was fetched\" errors.",
+      "description": "Inspect local branch tips across multiple repositories using the dotfiles git-hygiene + gh-bootstrap toolchain. Use when the user asks about branch state, stale local branches, or \"no ref was fetched\" errors.",
       "path": "skills/branch-hygiene",
       "risk_level": "low",
       "permissions": [],

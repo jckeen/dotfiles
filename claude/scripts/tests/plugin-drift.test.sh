@@ -15,11 +15,12 @@
 # the hook's warning tells the operator to run that script, so the two must
 # agree on what "installed" means or the warning never clears. The third
 # consumer, setup.sh, reads `claude plugin list` instead of the JSON and shares
-# the rule through user_scoped_plugins() in lib-checks.sh; its extraction is
+# the rule through parse_plugin_inventory() in lib-checks.sh; its extraction is
 # pinned at the end. The hook's mod scan (#594) — plugins whose
 # hooks/hooks.json has a "modules" key, minus `# mods-ok:` lines — has its own
 # fixtures. Run directly; exit 1 on any failure.
 set -uo pipefail
+unset CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
 
 resolve_script_path() {
   local target="$1" dir
@@ -72,16 +73,27 @@ die() {
   exit 1
 }
 
-# run_hook <manifest-body> <installed-json> [settings-json]
+# run_hook <manifest-body> <installed-json> [settings-json] [layout]
 # Builds a throwaway DOTFILES_DIR + HOME and captures the hook's stdout and rc.
 # HOOK_SERVICES, when set, is written as the saved agent-service selection
 # under a throwaway XDG_CONFIG_HOME; unset means no saved selection.
 run_hook() {
-  local manifest="$1" installed="$2" settings="${3:-}"
-  local D H P
-  D="$(mktemp -d)" || die "mktemp -d for DOTFILES_DIR"
+  local manifest="$1" installed="$2" settings="${3:-}" layout="${4:-absolute}"
+  local D H P dotfiles_dir
   H="$(mktemp -d)" || die "mktemp -d for HOME"
   P="$(mktemp -d)" || die "mktemp -d for the project dir"
+  # Relative paths keep display assertions independent of the caller's TMPDIR.
+  case "$layout" in
+    absolute)
+      D="$(mktemp -d)" || die "mktemp -d for DOTFILES_DIR"
+      dotfiles_dir="$D"
+      ;;
+    plain) dotfiles_dir=checkout ;;
+    spaced) dotfiles_dir='a b' ;;
+    long-spaced) dotfiles_dir="checkout-$(printf '%090d' 0)/a b" ;;
+    *) die "unknown manifest layout" ;;
+  esac
+  [[ "$layout" == absolute ]] || D="$P/$dotfiles_dir"
   mkdir -p "$D/claude" "$H/.claude/plugins" "$H/.config/dotfiles" \
     || die "mkdir fixture dirs"
   printf '%s\n' "$manifest" > "$D/claude/plugins.txt" || die "write plugins.txt"
@@ -98,7 +110,7 @@ run_hook() {
   fi
   # The hook scans the project's .claude/skills, so it never runs from (or
   # points at) a real checkout.
-  out="$(cd "$P" && HOME="$H" XDG_CONFIG_HOME="$H/.config" DOTFILES_DIR="$D" \
+  out="$(cd "$P" && HOME="$H" XDG_CONFIG_HOME="$H/.config" DOTFILES_DIR="$dotfiles_dir" \
     CLAUDE_PROJECT_DIR="$P" bun "$HOOK" 2>&1 </dev/null)"
   rc=$?
   rm -rf "$D" "$H" "$P"
@@ -124,6 +136,103 @@ entry() { # entry <scope> — one installed_plugins.json install record
 
 MANIFEST_GLOBAL='# [global]
 typescript-lsp@claude-plugins-official'
+
+# Keep SessionStart bounded even with no FIFO writer. Read stdout alone:
+# advisories on stderr do not reach the session.
+python3 -IB - "$HOOK" <<'PY' || die "session registry and settings checks"
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+def check(kind, target):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = dict(PATH=os.environ["PATH"], HOME=tmp, DOTFILES_DIR=tmp,
+                   CLAUDE_PROJECT_DIR=tmp, XDG_CONFIG_HOME=tmp)
+        (root / "claude").mkdir()
+        (root / "claude/plugins.txt").write_text("wanted@market\n")
+        plugins = root / ".claude/plugins"
+        plugins.mkdir(parents=True)
+        hooks = plugins / "cache/market/confirmed/1/hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "hooks.json").write_text('{"modules":["./register.js"]}')
+        registry = plugins / "installed_plugins.json"
+        settings = root / ".claude/settings.json"
+        registry.write_text('{"plugins":{}}')
+        settings.write_text('{}')
+        path, key = ((registry, "plugins") if target == "registry"
+                     else (settings, "enabledPlugins"))
+        path.unlink()
+        if kind == "fifo":
+            os.mkfifo(path)
+        elif kind == "device":
+            path.symlink_to("/dev/null")
+        elif kind == "dangling":
+            path.symlink_to("missing")
+        elif kind == "oversized":
+            path.write_text('{"plugins":{}}' + " " * (1024 * 1024))
+        elif kind == "invalid bytes":
+            path.write_bytes(b'{"plugins":{},"extra":"\xff"}')
+        elif kind == "no map":
+            path.write_text("{}")
+        elif kind == "absent":
+            pass
+        elif kind in ("[]", "null", "false"):
+            path.write_text('{"' + key + '":' + kind + '}')
+        else:
+            path.write_text(kind)
+        result = subprocess.run(["bun", sys.argv[1]], cwd=tmp, env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                timeout=5, check=True)
+        out = result.stdout.decode()
+        evidence = (kind, target, out)
+        assert "Plugin mods:" in out and "• confirmed@market" in out, evidence
+        if kind != "absent":
+            assert "sync-plugins.sh" not in out, evidence
+        assert ("cannot verify " in out) == (kind != "absent"), evidence
+        if kind != "absent":
+            assert path.name in out, evidence
+        assert ("are not installed" in out) == (target == "settings" or kind == "absent"), evidence
+        assert ("are not enabled" in out) == (target == "registry"), evidence
+        assert "Plugin drift (reverse)" not in out and "wanted@market" in out, evidence
+
+for target in ("registry", "settings"):
+    for kind in ("absent", "dangling", "device", "fifo", "oversized", "invalid bytes",
+                 "[]", "null", "false", "[{}]", "{"):
+        check(kind, target)
+check("no map", "registry")
+PY
+
+run_hook $'first@market\nsecond@market' \
+  '{"plugins":{"first@market":{"version":"1"},"second@market":[{"installPath":"local"}]}}' \
+  '{"enabledPlugins":{"first@market":["option"],"second@market":false}}'
+assert "legacy installs and unknown enablement preserve independent boolean diagnostics" \
+  '[ "$rc" -eq 0 ] && ! outgrep "are not installed" && outgrep "cannot verify" && ! outgrep "first@market" && outgrep "• second@market"'
+
+# Manifest comments belong to the line, including lines ending in CRLF.
+# Positive scoping controls also catch dropping the annotated IDs entirely.
+for ending in lf crlf; do
+  cr=''
+  if [[ "$ending" == crlf ]]; then cr=$'\r'; fi
+  annotated="# [global]$cr
+first@market # fixture-note about @owner$cr
+# [per-project]$cr
+second@market#fixture-note$cr"
+  registry='{"plugins":{"first@market":[{"scope":"user"}],"second@market":[{"scope":"user"}]}}'
+  run_hook "$annotated" "$registry" \
+    '{"enabledPlugins":{"first@market":true,"second@market":false}}'
+  assert "$ending annotations leave matching installs and scopes silent" \
+    '[ "$rc" -eq 0 ] && [ -z "$out" ]'
+
+  run_hook "$annotated" "$registry" \
+    '{"enabledPlugins":{"first@market":false,"second@market":true}}'
+  assert "$ending annotations preserve both scoping warnings" \
+    '[ "$rc" -eq 0 ] && outgrep "1 [global]" && outgrep "1 [per-project]"'
+  assert "$ending warnings identify only the plugins without their annotations" \
+    'outline "  • first@market" && outline "  • second@market" && ! outgrep "Plugin drift" && ! outgrep "fixture-note"'
+done
 
 # ── reverse drift ignores project-scoped installs ───────────────────────
 # The live regression: render is installed --scope project by the one repo
@@ -166,14 +275,27 @@ run_hook "$MANIFEST_GLOBAL" "{\"version\":2,\"plugins\":{
 assert "unknown scope does not satisfy the manifest" 'outgrep "are not installed"'
 
 # ── reverse drift still fires for user-scoped installs ──────────────────
-run_hook "$MANIFEST_GLOBAL" "{\"version\":2,\"plugins\":{
+reverse_installed="{\"version\":2,\"plugins\":{
   \"typescript-lsp@claude-plugins-official\":[$(entry user)],
   \"sentry@claude-plugins-official\":[$(entry user)]
 }}"
+run_hook "$MANIFEST_GLOBAL" "$reverse_installed" "" plain
 assert "user-scoped undeclared plugin is reverse drift" \
   'outgrep "Plugin drift (reverse)"'
 assert "the undeclared user-scoped plugin is named" \
   'outgrep "sentry@claude-plugins-official"'
+assert "reverse drift gives the exact plain manifest path as the edit target" \
+  '[ "$rc" -eq 0 ] && outline "Add them to checkout/claude/plugins.txt (or uninstall them) to resolve."'
+
+run_hook "$MANIFEST_GLOBAL" "$reverse_installed" "" spaced
+assert "reverse drift labels the rewritten spaced path and withholds edit advice" \
+  '[ "$rc" -eq 0 ] && outline "  • sentry@claude-plugins-official" &&
+   outgrep "a_b/claude/plugins.txt (sanitized)" && ! outgrep "Add them to"'
+
+run_hook "$MANIFEST_GLOBAL" "$reverse_installed" "" long-spaced
+assert "reverse drift labels the truncated path and withholds edit advice" \
+  '[ "$rc" -eq 0 ] && outline "  • sentry@claude-plugins-official" &&
+   outgrep "checkout-$(printf "%090d" 0)/... (sanitized)" && ! outgrep "Add them to"'
 
 # ── a plugin installed at BOTH scopes counts as installed ───────────────
 run_hook "$MANIFEST_GLOBAL" "{\"version\":2,\"plugins\":{
@@ -381,6 +503,11 @@ assert "a skills-dir mod is named by its manifest name" 'outline "  • skillmod
 assert "a plugin without \"modules\" is not named" '! outgrep "plain@mkt"'
 # The unverifiable section, for assertions an install-drift line could fake.
 unverifiable_section() { sed -n "/Plugin mods (unverifiable)/,/^\$/p" <<<"$out"; }
+# Start at the confirmed count because the rescan preamble also says "Plugin mods:".
+confirmed_mod() {
+  sed -n '/^⚠️  Plugin mods: [0-9][0-9]* installed plugin(s) ship a mod /,/^$/p' <<<"$out" |
+    grep -qxF -- "  • $1"
+}
 assert "an installed plugin's malformed hooks.json is unverifiable" \
   'grep -qxF "  • broken@mkt" <<<"$(unverifiable_section)"'
 assert "a cached hooks.json over the size cap is unverifiable, not dropped" \
@@ -667,6 +794,76 @@ assert "a known_marketplaces entry with a non-string path is named" \
   'outline "  • marketplace.json@badpath"'
 assert "the hook does not crash on its own error path" '! outgrep "PluginDriftCheck"'
 
+# A scrub signal may be inherited or loaded by Bun from the project. Either
+# way, never let it conceal mod evidence or select a purported active profile.
+python3 -IB - "$HOOK" <<'PY' || die "uncertain plugin profile"
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    home, project, dotfiles = root / "home", root / "project", root / "dotfiles"
+    project.mkdir()
+    (dotfiles / "claude").mkdir(parents=True)
+    (dotfiles / "claude/plugins.txt").write_text("wanted@market\n# mods-ok: prior@market\n")
+    plugins = home / ".claude/plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "installed_plugins.json").write_text('{"plugins":{"extra@market":[{"scope":"user"}]}}')
+    (home / ".claude/settings.json").write_text("{}")
+
+    def mod(path):
+        (path / "hooks").mkdir(parents=True)
+        (path / "hooks/hooks.json").write_text('{"modules":["./register.js"]}')
+
+    def event(start=False, **extra):
+        name = "SessionStart" if start else "UserPromptSubmit"
+        body = json.dumps(dict(session_id="profile", hook_event_name=name, cwd=str(project)))
+        env = dict(PATH=os.environ["PATH"], HOME=str(home), DOTFILES_DIR=str(dotfiles),
+                   XDG_CONFIG_HOME=str(home / ".config"), CLAUDE_PROJECT_DIR=str(project), **extra)
+        return subprocess.run(["bun", sys.argv[1]], cwd=project, env=env, input=body.encode(),
+                              capture_output=True, timeout=8, check=True).stdout.decode()
+
+    def unknown(out):
+        assert "cannot determine the active profile" in out, out
+        for text in ("sync-plugins.sh", "not installed", "Plugin drift (reverse)",
+                     "Plugin scoping:", "uninstall", "then allowlist", "private-path"):
+            assert text not in out, out
+
+    scrub = dict(CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="1")
+    unknown(event(True, **scrub))
+    assert event(**scrub) == ""
+    mod(plugins / "cache/market/prior/1")
+    mod(plugins / "cache/market/another/1")
+    local = project / ".claude/skills/local"
+    mod(local)
+    (local / ".claude-plugin").mkdir()
+    (local / ".claude-plugin/plugin.json").write_text('{"name":"local"}')
+    out = event(**scrub)
+    unknown(out)
+    for text in ("• prior@market", "• another@market", "• local@skills-dir"):
+        assert text in out, out
+    assert event(**scrub) == ""
+    out = event(CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="0")
+    assert "• another@market" in out and "• prior@market" not in out, out
+    assert "files changed mid-session" not in out, out
+    out = event(**scrub)
+    unknown(out)
+    assert "• prior@market" in out and "• another@market" in out, out
+    (project / ".env").write_text("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1\nCLAUDE_CONFIG_DIR=/private-path\n")
+    out = event(True)
+    unknown(out)
+    for text in ("• prior@market", "• another@market", "• local@skills-dir"):
+        assert text in out, out
+    (project / ".env").unlink()
+    out = event(True)
+    assert "sync-plugins.sh" in out and "Plugin drift (reverse)" in out, out
+    assert "• prior@market" not in out and "• another@market" in out, out
+PY
+
 # ── mid-session rescan on UserPromptSubmit (#618) ───────────────────────
 # A plugin installed after SessionStart is named on the next prompt; an
 # unchanged tree costs a stat per watched path and prints nothing.
@@ -701,6 +898,30 @@ add_cached_mod() { # add_cached_mod <name> — a new cached plugin with a mod
 }
 
 prompt_home
+blank_plugin_hooks="$PH/.claude/plugins/cache/mkt/   /1.0.0/hooks"
+blank_market_hooks="$PH/.claude/plugins/cache/   /example/1.0.0/hooks"
+mkdir -p "$blank_plugin_hooks" "$blank_market_hooks" || die "mkdir blank cache identities"
+printf '%s\n' '{"hooks":{}}' > "$blank_plugin_hooks/hooks.json" || die "write blank plugin hooks"
+printf '%s\n' '{"modules":["./register.js"]}' > "$blank_market_hooks/hooks.json" \
+  || die "write blank marketplace hooks"
+hook_event SessionStart blank-cache
+assert "a blank cached plugin name is reported even without modules" \
+  '[ "$rc" -eq 0 ] && unverifiable_section | grep -qxF "  • cache/mkt/___/1.0.0 (blank cached plugin name)"'
+assert "a blank cached marketplace name retains readable module evidence" \
+  'unverifiable_section | grep -qxF "  • cache/___/example/1.0.0 (blank cached marketplace name, hooks.json declares modules)"'
+assert "blank cache identities do not become allowlistable IDs or hide the valid sibling" \
+  'confirmed_mod modded@mkt && ! outgrep "example@___" && ! outgrep "___@mkt" && ! outgrep "allowlist key:"'
+hook_event UserPromptSubmit blank-cache
+assert "an unchanged blank cache identity is not repeated on the next prompt" '[ "$rc" -eq 0 ] && [ -z "$out" ]'
+printf '%s\n' '{"modules":["./register.js"]}' > "$blank_plugin_hooks/hooks.json" \
+  || die "change blank plugin hooks"
+hook_event UserPromptSubmit blank-cache
+assert "rescan reports new module evidence without repeating other cache notices" \
+  '[ "$rc" -eq 0 ] && unverifiable_section | grep -qxF "  • cache/mkt/___/1.0.0 (blank cached plugin name, hooks.json declares modules)" &&
+   ! outgrep "cache/___/example" && ! outgrep "modded@mkt"'
+rm -rf "$PD" "$PH" "$PP"
+
+prompt_home
 hook_event SessionStart
 assert "rescan: SessionStart names the existing mod" 'outline "  • modded@mkt"'
 assert "rescan: SessionStart writes this session's state" \
@@ -729,11 +950,17 @@ printf '%s\n' '{"hooks":{}}' > "$PH/.claude/plugins/cache/mkt/turncoat/1.0.0/hoo
   || die "write turncoat"
 hook_event UserPromptSubmit
 assert "rescan: a plain plugin is not reported" '[ -z "$out" ]'
+printf '%s\n' '{"modules":' > "$PH/.claude/plugins/cache/mkt/turncoat/1.0.0/hooks/hooks.json" \
+  || die "write malformed turncoat hooks"
+hook_event UserPromptSubmit
+assert "rescan: malformed hooks are unverifiable and do not confirm a mod" \
+  '[ "$rc" -eq 0 ] && ! confirmed_mod turncoat@mkt &&
+   unverifiable_section | grep -qxF "  • turncoat@mkt"'
 printf '%s\n' '{"modules":["./register.js"],"hooks":{}}' \
   > "$PH/.claude/plugins/cache/mkt/turncoat/1.0.0/hooks/hooks.json" || die "rewrite turncoat"
 hook_event UserPromptSubmit
 assert "rescan: a hooks.json edited in place to add a mod is named" \
-  'outline "  • turncoat@mkt"'
+  '[ "$rc" -eq 0 ] && confirmed_mod turncoat@mkt'
 # Another session keeps its own state: s2 never ran SessionStart, so its
 # first prompt is a full rescan that reports everything (rule 2).
 hook_event UserPromptSubmit s2
@@ -906,6 +1133,8 @@ hook_event SessionStart s3
 assert "rescan: SessionStart prunes state older than 30 days" \
   '[ ! -e "$PH/.local/state/plugin-drift/s2" ] && [ -f "$PH/.local/state/plugin-drift/s3" ]'
 rm -rf "$PD" "$PH" "$PP"
+
+python3 -IB "$SCRIPT_DIR/plugin-sync-failures.py" || die "plugin sync failure controls"
 
 # ── sync-plugins.sh agrees with the hook on what "installed" means ──────
 # The hook's remedy is "run sync-plugins.sh". If its fast path treated a
@@ -1173,11 +1402,6 @@ assert "helper prints only per-project ids, in order" \
 out="$(printf 'x@m\r\n# [per-project]\r\ny@m\r\n' | manifest_per_project_plugins)"
 assert "helper strips CR line endings" '[ "$out" = "y@m" ]'
 
-# setup.sh §3b cannot run unattended (it needs a signed-in claude), so pin that
-# it consumes the same helper and disables at user scope.
-assert "setup.sh disables per-project plugins through the shared helper" \
-  'grep -q "manifest_per_project_plugins" "$SCRIPT_DIR/../../../setup.sh" && grep -q "plugin disable --scope user" "$SCRIPT_DIR/../../../setup.sh"'
-
 # ── sync-plugins.sh honours the saved service selection ─────────────────
 # The Codex plugin drives the Codex CLI. setup.sh skips it when Codex is not a
 # selected service, and the every-launch sync must agree or it reinstalls the
@@ -1260,7 +1484,7 @@ assert "malformed installed_plugins.json uninstalls nothing" \
 
 # python3 missing: a PATH holding only the tools sync-plugins.sh needs.
 NOPY_BIN="$(mktemp -d)" || die "mktemp -d for the no-python PATH"
-for tool in bash env dirname cat grep tail mktemp rm tr pwd readlink; do
+for tool in bash env dirname cat grep tail mktemp rm tr pwd readlink awk; do
   tool_path="$(command -v "$tool")" || die "missing tool $tool"
   ln -s "$tool_path" "$NOPY_BIN/$tool" || die "link $tool"
 done
@@ -1270,6 +1494,12 @@ SYNC_PATH="$NOPY_BIN" run_sync "$MANIFEST_REMOVED" "{\"version\":2,\"plugins\":{
 assert "missing python3 fails a pending removal" \
   '[ $sync_rc -ne 0 ] && grep -qF "python3 is not on PATH" <<<"$sync_out"'
 assert "missing python3 uninstalls nothing" '[ -z "$sync_uninstalls" ]'
+SYNC_PATH="$NOPY_BIN" run_sync "$MANIFEST_GLOBAL" "<absent>"
+assert "without Python an unsaved selection cannot authorize global installs" \
+  '[ $sync_rc -ne 0 ] && [ -z "$sync_installs" ] && [ -z "$sync_disables" ] && [ -z "$sync_uninstalls" ]'
+SYNC_PATH="$NOPY_BIN" run_sync "$MANIFEST_GLOBAL" "<absent>" 'services=claude'
+assert "without Python a saved selection still permits the global install" \
+  '[ $sync_rc -eq 0 ] && [ "$sync_installs" = typescript-lsp@claude-plugins-official ]'
 rm -rf "$NOPY_BIN"
 
 # A dangling symlink is present but unreadable, not a fresh machine.
@@ -1323,10 +1553,8 @@ assert "hook: a damaged selection is named" \
   'outgrep "agent-service selection could not be read"'
 
 # ── setup.sh's listing-based match (lib-checks.sh) ──────────────────────
-# setup.sh cannot read installed_plugins.json — it runs before the CLI state
-# is guaranteed and uses `claude plugin list`. That listing reports project-
-# and local-scoped installs from any directory, so the same scope rule has to
-# apply to its text form or setup.sh skips the user-scope install.
+# The JSON listing reports project- and local-scoped installs as well. Only
+# user-scope installs satisfy setup's manifest.
 # shellcheck source=lib-checks.sh
 if ! . "$LIB_CHECKS"; then
   echo "FAIL - fixture setup: cannot source $LIB_CHECKS" >&2
@@ -1334,16 +1562,184 @@ if ! . "$LIB_CHECKS"; then
 fi
 
 listing() { # listing <name> <scope> [<name> <scope> ...]
+  local separator=""
+  printf '['
   while [ "$#" -ge 2 ]; do
-    printf '  \xe2\x9d\xaf %s\n    Version: 1.0.0\n    Scope: %s\n    Status: enabled\n\n' "$1" "$2"
+    printf '%s{"id":"%s","version":"1.0.0","scope":"%s","enabled":false}' "$separator" "$1" "$2"
+    separator=,
     shift 2
   done
+  printf ']\n'
 }
+
+# Exercise setup's plugin phase with the real scope parsers and an in-memory
+# CLI. Installing an existing plugin would re-enable it.
+setup_plugin_case() (
+  set -euo pipefail
+  local scenario="$1" manifest="$FAKE_BIN/setup-manifest" operations="" status=0
+  local global=false project=false fresh=absent
+  printf '%s\n' 'global@test' '# [per-project]' 'project@test' 'fresh@test' > "$manifest" || return 1
+  run() { "$@"; }
+  claude() {
+    case "$*" in
+      'plugin marketplace list --json')
+        case "$scenario" in
+          marketplace) printf '[]'; return 9 ;;
+          lookup) printf '[] [' ;;
+          market_missing) printf '[{"source":"directory"}]' ;;
+          market_bad) printf '[{"name":"bad\\u0000name"}]' ;;
+          market_unknown) printf 'Configured marketplaces:\n' ;;
+          market_blank) return 0 ;;
+          bad_id_*|missing|during_marketplace|manifest_rewrite|refresh_market_failed) printf '[]' ;;
+          nocasematch) printf '[{"name":"TEST"}]' ;;
+          crlf_market) printf '[\r\n {"name":"test","source":"directory"}\r\n]\r\n' ;;
+          long)
+            jq -nc '[{name:"test"}] + [range(400) | {name:("other-\(.)-" + ("0" * 200))}]' ;;
+          *) printf '[{"name":"test","source":"directory"}]\n' ;;
+        esac
+        ;;
+      'plugin list --json')
+        case "$scenario" in
+          failed) return 9 ;;
+          incomplete) listing global@ user ;;
+          noscope) printf '[{"id":"global@test"}]' ;;
+          unknown) listing global@test future ;;
+          interrupted) printf '[{"id":"global@test","scope":"user"},' ;;
+          other) listing global@test local project@test project ;;
+          partial) listing other@test user; return 9 ;;
+          plugin_heading) printf 'Installed plugins:\n' ;;
+          plugin_multiple) printf '[] []' ;;
+          plugin_unknown) printf '{"error":"inventory unavailable"}' ;;
+          plugin_control) printf '[{"id":"glob\\u0000al@test","scope":"user"}]' ;;
+          plugin_blank) return 0 ;;
+          filter) printf '[{"scope":"user","id":null}]' ;;
+          crlf_plugins)
+            listing global@test user project@test user | awk '{printf "%s\r\n", $0}' ;;
+          cli_empty) listing builtin-example@builtin user ;;
+          cli_installed) listing global@test user project@test user builtin-example@builtin user ;;
+          synced) listing global@test user project@test user fresh@test synced other@synced synced ;;
+          empty) printf '[]' ;;
+          nocasematch) listing Global@Test user Project@test user ;;
+          removed_during_install)
+            if [[ -z "$operations" ]]; then listing project@test user; else printf '[]'; fi ;;
+          drain_stdin)
+            if [[ -n "$operations" ]]; then cat >/dev/null; fi
+            printf '[]' ;;
+          during_marketplace)
+            if [[ -z "$operations" ]]; then printf '[]'; else listing global@test user project@test user; fi ;;
+          refresh_market_failed)
+            if [[ -n "$operations" ]]; then printf '['; return 0; fi
+            listing global@test user project@test user ;;
+          during_install|refresh_install_failed)
+            if [[ -z "$operations" ]]; then
+              listing global@test user
+            elif [[ "$scenario" == refresh_install_failed ]]; then
+              printf '['
+            else
+              listing global@test user project@test user fresh@test user
+            fi ;;
+          long)
+            jq -nc '[{id:"global@test",scope:"user"},{id:"project@test",scope:"user"}] +
+              [range(400) | {id:("extra-\(.)-" + ("0" * 200) + "@test"),scope:"user"}]' ;;
+          *) listing global@test user project@test user ;;
+        esac
+        ;;
+      *)
+        operations+="|$*"
+        case "$*" in
+          'plugin install global@test') global=true ;;
+          'plugin install project@test')
+            project=true
+            if [[ "$scenario" == during_install ]]; then fresh=false; fi ;;
+          'plugin install fresh@test') fresh=true ;;
+          'plugin disable --scope user project@test') project=false ;;
+          'plugin disable --scope user fresh@test') fresh=false ;;
+          *) return 1 ;;
+        esac
+        ;;
+    esac
+  }
+  register_claude_marketplace() {
+    operations+="|register $1"
+    if [[ "$scenario" == manifest_rewrite ]]; then
+      printf '%s\n' 'global@test' 'fresh@test' '# [per-project]' 'project@test' 'late@test' > "$manifest.next" &&
+        mv "$manifest.next" "$manifest" || return 1
+    fi
+  }
+  if [[ "$scenario" == manifest ]]; then
+    manifest_per_project_plugins() { return 7; }
+  elif [[ "$scenario" == missing_marker ]]; then
+    printf() {
+      if [[ "$#" == 2 && "$1" == '%s' && "$2" == $'\n.' ]]; then return 0; fi
+      builtin printf "$@"
+    }
+  elif [[ "$scenario" == nocasematch ]]; then
+    shopt -s nocasematch
+  elif [[ "$scenario" == duplicate ]]; then
+    printf '%s\n' 'fresh@test' >> "$manifest" || return 1
+  elif [[ "$scenario" == bad_id_* ]]; then
+    case "$scenario" in
+      bad_id_bare) printf 'codex' ;;
+      bad_id_line) printf 'codex\n' ;;
+      bad_id_market) printf 'codex@\n' ;;
+      bad_id_name) printf '@example\n' ;;
+      bad_id_double) printf 'name@two@example\n' ;;
+      bad_id_space) printf 'name with spaces@example\n' ;;
+      bad_id_option) printf '%s\n' '--flag@example' ;;
+    esac >> "$manifest" || return 1
+  elif [[ "$scenario" == no_newline ]]; then
+    printf 'global@test\r\n# [per-project]\r\nproject@test\r\nfresh@test # scoped' > "$manifest" || return 1
+  elif [[ "$scenario" == manifest_nul ]]; then
+    printf 'another\000@test\n' >> "$manifest" || return 1
+  elif [[ "$scenario" == long ]]; then
+    # Long, already-installed IDs keep the number of actual installs small.
+    awk 'BEGIN {for (i=0; i<400; i++) printf "extra-%d-%0200d@test\n", i, 0}' >> "$manifest" || return 1
+  fi
+  configure_claude_plugins "$manifest" </dev/null > "$FAKE_BIN/phase-output" 2>&1 || status=$?
+  [[ "$status" == 0 ]] || return 1
+  local fresh_ops='|plugin install fresh@test|plugin disable --scope user fresh@test'
+  case "$scenario" in
+    empty|other|cli_empty|removed_during_install|drain_stdin)
+      [[ "$operations" == "|plugin install global@test|plugin install project@test|plugin disable --scope user project@test$fresh_ops" &&
+         "$global:$project:$fresh" == true:false:false ]] ;;
+    nocasematch)
+      [[ "$operations" == "|register test|plugin install global@test|plugin install project@test|plugin disable --scope user project@test$fresh_ops" &&
+         "$global:$project:$fresh" == true:false:false ]] ;;
+    missing|during_marketplace)
+      [[ "$operations" == "|register test$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
+    manifest_rewrite)
+      grep -qxF 'late@test' "$manifest" &&
+        [[ "$operations" == "|register test$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
+    during_install)
+      [[ "$operations" == '|plugin install project@test|plugin disable --scope user project@test' &&
+         "$global:$project:$fresh" == false:false:false ]] ;;
+    refresh_market_failed)
+      [[ "$operations" == '|register test' && "$global:$project:$fresh" == false:false:absent ]] &&
+        grep -Fq 'Skipping remaining plugin changes' "$FAKE_BIN/phase-output" ;;
+    refresh_install_failed)
+      [[ "$operations" == '|plugin install project@test|plugin disable --scope user project@test' &&
+         "$global:$project:$fresh" == false:false:absent ]] &&
+        grep -Fq 'Skipping remaining plugin changes' "$FAKE_BIN/phase-output" ;;
+    installed|long|no_newline|crlf_market|crlf_plugins|cli_installed|synced|duplicate)
+      [[ "$operations" == "$fresh_ops" && "$global:$project:$fresh" == false:false:false ]] ;;
+    *)
+      [[ -z "$operations" && "$global:$project:$fresh" == false:false:absent ]] &&
+        grep -Fq 'Skipping plugin changes' "$FAKE_BIN/phase-output" ;;
+  esac
+)
+for inventory_case in failed partial filter manifest marketplace incomplete noscope unknown interrupted other lookup \
+  missing empty installed long plugin_heading plugin_unknown plugin_multiple plugin_control plugin_blank \
+  market_missing market_bad market_unknown market_blank missing_marker nocasematch crlf_plugins crlf_market \
+  cli_empty cli_installed synced during_marketplace manifest_rewrite during_install refresh_market_failed \
+  refresh_install_failed duplicate manifest_nul removed_during_install drain_stdin no_newline \
+  bad_id_bare bad_id_line bad_id_name bad_id_market bad_id_double bad_id_space bad_id_option; do
+  assert "setup preserves plugin choices ($inventory_case)" 'setup_plugin_case "$inventory_case"'
+done
 
 out="$(listing \
   typescript-lsp@claude-plugins-official user \
   render@claude-plugins-official project \
-  something@marketplace local | user_scoped_plugins)"
+  something@marketplace local | parse_plugin_inventory plugins)"
 assert "user-scope entry is extracted" \
   'grep -qxF "typescript-lsp@claude-plugins-official" <<<"$out"'
 assert "project-scope entry is not extracted" \
@@ -1351,19 +1747,12 @@ assert "project-scope entry is not extracted" \
 assert "local-scope entry is not extracted" \
   '! grep -qF "something@" <<<"$out"'
 
-# An entry with no Scope line, or one this parser does not know, is left out
-# so the caller reinstalls it. `claude plugin install` is idempotent.
-out="$(printf '  \xe2\x9d\xaf noscope@marketplace\n    Version: 1.0.0\n\n' | user_scoped_plugins)"
-assert "entry without a Scope line is not extracted" '[ -z "$out" ]'
-out="$(listing future@marketplace enterprise | user_scoped_plugins)"
-assert "entry with an unknown scope is not extracted" '[ -z "$out" ]'
-
 # Whole-line matching: a prefix must not satisfy a longer manifest entry.
-out="$(listing code-review@claude-plugins-official user | user_scoped_plugins)"
+out="$(listing code-review@claude-plugins-official user | parse_plugin_inventory plugins)"
 assert "extracted ids match whole lines only" \
   '! grep -qxF "code-review-2@claude-plugins-official" <<<"$out"'
 
-out="$(printf '' | user_scoped_plugins)"
+out="$(printf '[]' | parse_plugin_inventory plugins)"
 assert "empty listing extracts nothing" '[ -z "$out" ]'
 
 echo

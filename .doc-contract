@@ -52,6 +52,7 @@ SOURCE        claude/agentpack-meta.json
 
 # Historical — point-in-time records (banner or ADR Status/Date header)
 # (Plans/ is gitignored — untracked files are invisible to the checker.)
+# ADR 0011 amends the runtime and distribution terms of ADR 0005.
 HISTORICAL    docs/adr/*.md
 HISTORICAL    docs/superpowers/specs/*.md
 # CHANGELOG.md keeps the current quarter; older quarters move here verbatim.

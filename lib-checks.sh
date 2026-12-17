@@ -198,29 +198,38 @@ check_cli_stack() {
   done
 }
 
-# user_scoped_plugins — read `claude plugin list` output on stdin, print the
-# `<plugin>@<marketplace>` id of every USER-scope install, one per line.
-#
-# `claude plugin install` takes --scope user|project|local, and `plugin list`
-# reports all three from any directory. The dotfiles plugin manifest is a
-# user-scope install list, so matching a manifest entry against the raw listing
-# would treat someone's project- or local-scoped install as satisfying it and
-# skip the user-scope install the manifest promises. Same rule as
-# PluginDriftCheck.hook.ts and sync-plugins.sh (#437).
-#
-# `user` is an allowlist: an entry whose Scope line is missing or unrecognised
-# is NOT emitted, so the caller reinstalls it. `claude plugin install` is
-# idempotent, making that the safe direction to be wrong in.
-user_scoped_plugins() {
-  awk '
-    /^[[:space:]]*❯[[:space:]]+/ { name = $2; next }
-    /^[[:space:]]*Scope:[[:space:]]*user[[:space:]]*$/ {
-      if (name != "") { print name; name = "" }
-      next
-    }
-    # Any other Scope line ends this entry without emitting it.
-    /^[[:space:]]*Scope:[[:space:]]*/ { name = "" }
+# The CLI returns one JSON array. Only fields used for inventory matching
+# are required, and malformed records invalidate the entire listing.
+parse_plugin_inventory() {
+  jq -ser --arg kind "$1" '
+    def name: type == "string" and length > 0 and (test("[^!-~]") | not) and (contains("@") | not);
+    def plugin_id: type == "string" and (split("@") | length == 2 and all(.[]; name));
+    if length != 1 or (.[0] | type) != "array" then
+      error("expected one inventory array")
+    else .[0] end
+    | if $kind == "plugins" then
+        if all(.[]; type == "object" and (.id | plugin_id) and
+          (.scope == "user" or .scope == "project" or .scope == "local" or .scope == "synced"))
+        then [.[] | select(.scope == "user") | .id]
+        else error("invalid plugin inventory record") end
+      else
+        if all(.[]; type == "object" and (.name | name))
+        then map(.name)
+        else error("invalid marketplace inventory record") end
+      end
+    | join("\n")
   '
+}
+
+# Delimit both inputs for exact line matching. An inherited nocasematch
+# setting is disabled only in the comparison subshell.
+plugin_list_contains() {
+  local listing=$'\n'"$1"$'\n' entry=$'\n'"$2"$'\n'
+  if shopt -q nocasematch; then
+    (shopt -u nocasematch && [[ "$listing" == *"$entry"* ]])
+  else
+    [[ "$listing" == *"$entry"* ]]
+  fi
 }
 
 # manifest_per_project_plugins — read a plugins.txt manifest on stdin, print the
@@ -248,6 +257,135 @@ manifest_per_project_plugins() {
       if (per && $0 != "") print
     }
   '
+}
+
+# read_setup_inventory <kind> <result variable> <plugin subcommand...>
+read_setup_inventory() {
+  local kind="$1" result="$2" inventory complete=$'\n.'
+  shift 2
+  # The completion marker distinguishes successful empty output from a
+  # command substitution that failed to start or capture its output.
+  if ! inventory="$(set -o pipefail; claude plugin "$@" --json 2>/dev/null |
+       parse_plugin_inventory "$kind" && printf '%s' "$complete")" ||
+     [[ "$inventory" != *"$complete" ]]; then
+    return 1
+  fi
+  printf -v "$result" '%s' "${inventory%"$complete"}"
+}
+
+# setup.sh supplies run, service_selected and register_claude_marketplace.
+configure_claude_plugins() {
+  local manifest_text MARKETPLACES MARKETPLACE_LIST mp
+  local PLUGIN_IDS INSTALLED_PLUGINS PER_PROJECT_PLUGINS plugin per_project
+  local complete=$'\n.'
+  local inventory_stale=false
+  # Snapshot the manifest once. Registration may take long enough for the
+  # checkout to change, so scopes and install IDs must come from the same read.
+  if ! manifest_text="$(jq -jRs 'if explode | any(. == 0) then error("manifest contains a NUL byte") else . end' < "$1" &&
+       printf '%s' "$complete")" ||
+     [[ "$manifest_text" != *"$complete" ]]; then
+    echo "  -> Skipping plugin changes because the manifest could not be read." >&2
+    return 0
+  fi
+  manifest_text="${manifest_text%"$complete"}"
+  # A bare name can resolve to a plugin outside the selected services.
+  # Validate the entire snapshot before registering any marketplace.
+  if ! PLUGIN_IDS="$(LC_ALL=C awk '
+       {
+         sub(/#.*/, "")
+         sub(/^[[:space:]]+/, "")
+         sub(/[[:space:]]+$/, "")
+         if ($0 == "") next
+         if ($0 !~ /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/) exit 1
+         if (!seen[$0]++) print
+       }' \
+       <<< "$manifest_text" && printf '%s' "$complete")" ||
+     [[ "$PLUGIN_IDS" != *"$complete" ]] ||
+     ! PER_PROJECT_PLUGINS="$(manifest_per_project_plugins <<< "$manifest_text" && printf '%s' "$complete")" ||
+     [[ "$PER_PROJECT_PLUGINS" != *"$complete" ]]; then
+    echo "  -> Skipping plugin changes because the plugin list or scopes could not be read." >&2
+    return 0
+  fi
+  PLUGIN_IDS="${PLUGIN_IDS%"$complete"}"
+  PER_PROJECT_PLUGINS="${PER_PROJECT_PLUGINS%"$complete"}"
+
+  # Finish validating both inventories before attempting any mutations.
+  if ! MARKETPLACES="$(set -o pipefail; awk -F'@' 'NF==2 {print $2}' <<< "$PLUGIN_IDS" |
+       sort -u && printf '%s' "$complete")" ||
+     [[ "$MARKETPLACES" != *"$complete" ]] ||
+     ! read_setup_inventory marketplaces MARKETPLACE_LIST marketplace list; then
+    echo "  -> Skipping plugin changes because the marketplace list could not be read." >&2
+    return 0
+  fi
+  MARKETPLACES="${MARKETPLACES%"$complete"}"
+  if ! read_setup_inventory plugins INSTALLED_PLUGINS list; then
+    echo "  -> Skipping plugin changes because the plugin list could not be read." >&2
+    return 0
+  fi
+  for mp in $MARKETPLACES; do
+    # The openai-codex marketplace carries the Codex plugin, which drives the
+    # Codex CLI: skip it when Codex is not a selected service rather than
+    # wiring a runtime the operator opted out of.
+    if [ "$mp" = "openai-codex" ] && ! service_selected codex; then
+      echo "  -> Marketplace $mp skipped (Codex not selected)"
+      continue
+    fi
+    if plugin_list_contains "$MARKETPLACE_LIST" "$mp"; then
+      echo "  -> Marketplace $mp already registered"
+    else
+      register_claude_marketplace "$mp"
+      inventory_stale=true
+    fi
+  done
+  if "$inventory_stale" && ! read_setup_inventory plugins INSTALLED_PLUGINS list; then
+    echo "  -> Skipping remaining plugin changes because the installed list could not be refreshed." >&2
+    return 0
+  fi
+  inventory_stale=false
+
+  # Consume the snapshot in memory so a CLI reading stdin cannot drain it.
+  while [[ "$PLUGIN_IDS" == *$'\n'* ]]; do
+    plugin="${PLUGIN_IDS%%$'\n'*}"
+    PLUGIN_IDS="${PLUGIN_IDS#*$'\n'}"
+    [ -z "$plugin" ] && continue
+    case "$plugin" in
+      *@openai-codex)
+        if ! service_selected codex; then
+          echo "  -> $plugin skipped (Codex not selected; an existing install is left as-is)"
+          continue
+        fi
+        ;;
+    esac
+
+    if "$inventory_stale"; then
+      if ! read_setup_inventory plugins INSTALLED_PLUGINS list; then
+        echo "  -> Skipping remaining plugin changes because the installed list could not be refreshed." >&2
+        return 0
+      fi
+      inventory_stale=false
+    fi
+    if plugin_list_contains "$INSTALLED_PLUGINS" "$plugin"; then
+      echo "  -> $plugin already installed"
+      continue
+    fi
+    per_project=false
+    if plugin_list_contains "$PER_PROJECT_PLUGINS" "$plugin"; then
+      per_project=true
+    fi
+    echo "  -> Installing $plugin"
+    if run claude plugin install "$plugin"; then
+      # Install enables the plugin in the user enabledPlugins map; a
+      # [per-project] one must be enabled only by a project's own settings
+      # (#720). Same helper and command as sync-plugins.sh.
+      if "$per_project"; then
+        run claude plugin disable --scope user "$plugin" \
+          || echo "     (could not disable $plugin; it stays enabled globally — run: claude plugin disable --scope user $plugin)"
+      fi
+    else
+      echo "     (install failed — continuing)"
+    fi
+    inventory_stale=true
+  done
 }
 
 # dotfiles_dev_dir <dotfiles-dir> — the directory that holds the sibling

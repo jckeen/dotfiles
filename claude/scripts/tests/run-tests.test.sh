@@ -101,10 +101,10 @@ want() {
   fi
 }
 
-# want_absent <name> <extended regex> — the output must not match.
+# want_absent <name> <extended regex> [output] — the output must not match.
 want_absent() {
   local name="$1" pat="$2"
-  if grep -qE -- "$pat" <<<"$OUT"; then
+  if grep -qE -- "$pat" <<<"${3-$OUT}"; then
     failed=$((failed + 1))
     echo "FAIL - $name (unexpected match '$pat'; rc=$RC)"
     sed 's/^/      | /' <<<"$OUT"
@@ -234,6 +234,50 @@ for interval in 08 00 01; do
   want "a leading-zero heartbeat interval ($interval) is refused" 1 \
     'RUN_TESTS_HEARTBEAT must be a positive integer'
 done
+rm -rf "$R"
+
+# ── Inherited errexit (#966) ───────────────────────────────────────────
+run_heartbeat_case() {
+  local shellopts="$1"
+  shift
+  RC=0
+  OUT="$(env SHELLOPTS="$shellopts" RUN_TESTS_HEARTBEAT=1 \
+    bash "$R/claude/scripts/run-tests.sh" "$@" 2>&1)" || RC=$?
+}
+
+new_repo
+cat > "$R/claude/scripts/tests/printer.test.sh" <<'EOF'
+printf '%s\n' 'printer stdout'
+printf '%s\n' 'printer stderr: fixture\trace' >&2
+exit 43
+EOF
+# Leave time for a ticker from the preceding suite to stray into this run.
+printf 'sleep 2\nprintf "ran successor\\n"\n' > "$R/claude/scripts/tests/successor.test.sh"
+
+# Both streams are replayed together, line for line, with the usual prefix.
+expected_replay='  | printer stdout
+  | printer stderr: fixture\trace'
+for runner_shellopts in '' errexit; do
+  run_heartbeat_case "$runner_shellopts" printer successor
+  want "failed child keeps its exit code and later suite runs (${runner_shellopts:-ordinary})" 1 \
+    '^── printer FAILED \(exit 43\) ──$' '^  FAIL[[:space:]]+printer.*\(exit 43\)$' \
+    '^  PASS[[:space:]]+successor' '1 passed, 1 failed, 0 skipped of 2 run'
+  if [ "$(sed -n '/^  | /p' <<<"$OUT")" = "$expected_replay" ]; then
+    pass=$((pass + 1))
+    echo "ok   - exact combined failure replay (${runner_shellopts:-ordinary})"
+  else
+    failed=$((failed + 1))
+    echo "FAIL - inexact combined failure replay (${runner_shellopts:-ordinary})"
+    sed 's/^/      | /' <<<"$OUT"
+  fi
+  want_absent "the completed suite's heartbeat is stopped (${runner_shellopts:-ordinary})" \
+    '^… still running: printer' "$(sed -n '/^── printer FAILED/,$p' <<<"$OUT")"
+  want_absent "the successful suite's output stays quiet (${runner_shellopts:-ordinary})" \
+    'ran successor'
+done
+run_heartbeat_case errexit successor
+want "an inherited errexit run with only success exits 0" 0 \
+  '^  PASS[[:space:]]+successor' '1 passed, 0 failed, 0 skipped of 1 run'
 rm -rf "$R"
 
 # ── Git discovery confinement (#621) ──────────────────────────────────

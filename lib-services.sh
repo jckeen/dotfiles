@@ -49,8 +49,8 @@ services_label() {
 services_normalize() {
   local raw tok s want=" " out=""
   local -a toks
-  raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
-  IFS=', ' read -r -a toks <<< "$raw"
+  raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" || return 1
+  IFS=', ' read -r -a toks <<< "$raw" || return 1
   for tok in ${toks[@]+"${toks[@]}"}; do
     [ -n "$tok" ] || continue
     case "$tok" in
@@ -78,19 +78,34 @@ services_normalize() {
 # Returns 0 when found and valid, 1 when the file is absent, 2 when it exists
 # but holds no valid `services=` line (message on stderr).
 services_load_saved() {
-  local file="$1" line value="" found=0
+  local file="$1"
   [ -e "$file" ] || [ -L "$file" ] || return 1
   if [ ! -f "$file" ] || [ ! -r "$file" ]; then
     echo "saved service selection is not a readable file: $file" >&2
     return 2
   fi
+  services_parse_stream "$file" < "$file" || return 2
+}
+
+# services_parse_stream <label> — parse saved preferences from stdin. The
+# label is for diagnostics only. As with setup, the last assignment wins.
+services_parse_stream() {
+  local file="$1" line value="" found=0 consumed=0
   while IFS= read -r line || [ -n "$line" ]; do
+    consumed=$((consumed + ${#line} + 1))
     line="${line%%#*}"
-    line="$(printf '%s' "$line" | tr -d '[:space:]')"
+    # A truncated assignment must not leave an earlier selection in force.
+    line="$(printf '%s.' "$line" | tr -d '[:space:]')" && [[ "$line" == *. ]] || {
+      echo "cannot parse saved service selection: $file" >&2
+      return 2
+    }
+    line="${line%.}"
     case "$line" in
       services=*) value="${line#services=}"; found=1 ;;
     esac
-  done < "$file"
+  done
+  # Sync supplies the byte count including a final newline in the C locale.
+  if [ -n "${2:-}" ] && [ "$consumed" != "$2" ]; then return 2; fi
   if [ "$found" -ne 1 ]; then
     echo "saved service selection has no 'services=' line: $file" >&2
     return 2
