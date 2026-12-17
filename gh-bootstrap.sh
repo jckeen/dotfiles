@@ -169,7 +169,230 @@ check_repo() {
   fi
 }
 
+# Machine reports are check-only. Keep the human CLI and its default apply
+# path separate. The NUL fields are header/version/count, one state/name/
+# drift-count triple per origin, then end/count/clean/drift/skipped/error.
+check_records() {
+  local field
+  local -a settings=()
+  for field in "${FIELDS[@]}"; do
+    settings+=("$field=${DESIRED[$field]}")
+  done
+  exec python3 -IBS - "$1" "${settings[@]}" <<'PYTHON'
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+
+root = os.fsencode(sys.argv[1])
+settings = dict(arg.split("=", 1) for arg in sys.argv[2:])
+
+
+def write(fd, data):
+    try:
+        if os.write(fd, data) == len(data):
+            return
+    except OSError:
+        pass
+    sys.exit(74)
+
+
+def emit(*fields):
+    write(1, b"".join(field + b"\0" for field in fields))
+
+
+def fail(message, code=1):
+    write(2, b"gh-bootstrap: " + message + b"\n")
+    sys.exit(code)
+
+
+# Match git-hygiene's routing exclusions before even checking GitHub auth.
+overrides = {
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
+    "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_NAMESPACE",
+    "GIT_ATTR_SOURCE", "GIT_CONFIG",
+}
+if overrides.intersection(os.environ) or any(k.startswith("GIT_CONFIG_") for k in os.environ):
+    fail(b"Git routing or configuration overrides prevent settings discovery")
+
+# Trace destinations can write outside the report directory.
+for key in list(os.environ):
+    if key.startswith("GIT_TRACE"):
+        del os.environ[key]
+os.environ.update(GIT_TRACE2="0", GIT_TRACE2_EVENT="0", GIT_TRACE2_PERF="0")
+
+try:
+    auth = subprocess.run(["gh", "auth", "status", "--hostname", "github.com"],
+                          stdin=subprocess.DEVNULL, capture_output=True)
+except OSError:
+    fail(b"cannot run gh", 2)
+if auth.returncode:
+    fail(b"GitHub authentication unavailable", 2)
+
+
+def github_id(url):
+    # Full matches only. Do not guess from suffixes, decode escapes or
+    # forward an untrusted URL as an API endpoint or diagnostic.
+    match = re.fullmatch(
+        rb"(?:https://github\.com/|ssh://git@github\.com(?::22)?/|git@github\.com:)"
+        rb"([A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38})/([A-Za-z0-9_.-]+)", url)
+    if not match:
+        return None
+    repo = match[2]
+    if repo.endswith(b".git"):
+        repo = repo[:-4]
+    if not 1 <= len(repo) <= 100 or repo.endswith(b".") or repo.lower().endswith(b".git"):
+        return None
+    return match[1] + b"/" + repo
+
+
+def origin(entry):
+    git = ["git", "-C", entry.path, "--git-dir=.git"]
+
+    def lookup(*args):
+        return subprocess.run(git + list(args), capture_output=True,
+                              env=dict(os.environ, LC_ALL="C"))
+
+    def listed():
+        listing = lookup("remote")
+        listing.check_returncode()
+        names = listing.stdout
+        records = names.split(b"\n")
+        if listing.stderr or records.pop() or b"\0" in names or b"" in records or records.count(b"origin") > 1:
+            raise ValueError("invalid remote list")
+        return b"origin" in records
+
+    resolved = lookup("remote", "get-url", "origin")
+    missing = resolved.returncode == 2 and not resolved.stdout and resolved.stderr in (
+        b"", b"error: No such remote 'origin'\n")
+    if missing:
+        if not listed():
+            return None
+    elif (resolved.returncode or resolved.stderr or not resolved.stdout.endswith(b"\n")
+          or b"\0" in resolved.stdout):
+        raise ValueError("invalid origin lookup")
+
+    # Require one configured checkout URL, including any global/system
+    # alternatives in the ambiguity check. Reject insteadOf redirection.
+    config = lookup("config", "--show-scope", "--null", "--get-all", "remote.origin.url")
+    # A push-only or refspec-only origin can resolve to its name, even rewritten.
+    if config.returncode == 1 and not config.stderr and not config.stdout and (missing or listed()):
+        return entry.name, False
+    config.check_returncode()
+    if config.stderr or not config.stdout.endswith(b"\0"):
+        raise ValueError("invalid origin config")
+    fields = config.stdout[:-1].split(b"\0")
+    scopes = set(fields[::2])
+    if len(fields) % 2 or not scopes <= {b"local", b"worktree", b"global", b"system"}:
+        raise ValueError("invalid origin scopes")
+    # Git lists inherited remotes even when get-url only resolves checkout remotes.
+    if scopes <= {b"global", b"system"}:
+        return entry.name, False
+    resolved.check_returncode()
+    name = github_id(fields[1]) if len(fields) == 2 and fields[1] == resolved.stdout[:-1] else None
+    return (name, True) if name else (entry.name, False)
+
+
+def origins():
+    # Same direct children (including directory links) as --all. An
+    # unreadable directory must not look like an empty scan.
+    if not os.access(root, os.R_OK | os.X_OK):
+        raise ValueError("cannot read scan root")
+    with os.scandir(root) as children:
+        for entry in sorted(children, key=lambda item: item.name):
+            if entry.name.startswith(b".") or not entry.is_dir():
+                continue
+            try:
+                mode = os.lstat(os.path.join(entry.path, b".git")).st_mode
+            except FileNotFoundError:
+                continue
+            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                raise ValueError("unexpected Git storage")
+            record = origin(entry)
+            if record is not None:
+                yield record
+
+
+options = {
+    "squash_merge_commit_title": ("PR_TITLE", "COMMIT_OR_PR_TITLE"),
+    "squash_merge_commit_message": ("PR_BODY", "COMMIT_MESSAGES", "BLANK"),
+}
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate field")
+    return obj
+
+
+def invalid_constant(value):
+    raise ValueError("non-JSON constant")
+
+
+def check(name):
+    # Inspect the original types before projection. Neither response bodies
+    # nor parser errors belong in the log, even when gh returns an error.
+    try:
+        result = subprocess.run(["gh", "api", b"repos/" + name, "--hostname", "github.com"],
+                                stdin=subprocess.DEVNULL, capture_output=True, check=True)
+        repo = json.loads(result.stdout.decode("utf-8"), object_pairs_hook=unique_object,
+                          parse_constant=invalid_constant)
+    except (OSError, subprocess.CalledProcessError, ValueError, RecursionError):
+        return b"error", 0
+    identity = repo.get("full_name") if isinstance(repo, dict) else None
+    if not isinstance(identity, str) or not identity.isascii() or identity.lower() != name.decode("ascii").lower():
+        return b"error", 0
+    if settings.keys().isdisjoint(repo):
+        return b"skipped", 0
+
+    count = 0
+    for key, want in settings.items():
+        value = repo.get(key)
+        if key in options:
+            if value not in options[key]:
+                return b"error", 0
+        else:
+            if type(value) is not bool:
+                return b"error", 0
+            want = want == "true"
+        count += value != want
+    return (b"drift" if count else b"clean"), count
+
+
+try:
+    repos = list(origins())
+except (OSError, ValueError, subprocess.SubprocessError):
+    fail(b"cannot enumerate repository origins")
+total = str(len(repos)).encode()
+counts = dict.fromkeys((b"clean", b"drift", b"skipped", b"error"), 0)
+emit(b"gh-bootstrap", b"1", total)
+for name, supported in repos:
+    state, count = check(name) if supported else (b"skipped", 0)
+    counts[state] += 1
+    emit(state, name, str(count).encode())
+    write(2, f"{name!r}: {state.decode()} ({count} drift)\n".encode("ascii"))
+emit(b"end", total, *(str(count).encode() for count in counts.values()))
+sys.exit(int(bool(counts[b"error"])))
+PYTHON
+}
+
 main() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --records|--records=*)
+        if [ "$#" = 4 ] && [ "$1" = --check ] && [ "$2" = --all ] &&
+           [ -n "$3" ] && [ "$3" != --records ] && [ "$4" = --records ]; then
+          check_records "$3"
+        fi
+        echo 'Usage: gh-bootstrap --check --all DIR --records' >&2
+        exit 2 ;;
+    esac
+  done
   require_gh
 
   local mode=apply

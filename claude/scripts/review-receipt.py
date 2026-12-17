@@ -333,6 +333,17 @@ def source_instruction(path):
         any(pair in layouts for pair in zip(parts, parts[1:]))
         or parts[-1] in ("agents", "claude")
         or parts[-2:] == ("claude", "scripts")
+        or (
+            parts[-3:-1] == ("claude", "scripts")
+            and parts[-1]
+            in (
+                "common.sh",
+                "full-review.sh",
+                "health-check.sh",
+                "test-coverage.sh",
+                "fix-issues.sh",
+            )
+        )
         or parts[-2:]
         in (
             ("claude", "AgentPack.md"),
@@ -564,6 +575,10 @@ def passive_modes(modes):
 
 
 def excluded(path, modes):
+    # Both capture scopes and the object-only lane visit every changed path
+    # here, including passive assets which never reach the shell classifier.
+    if "\ufffd" in path or os.fsencode(path) != path.encode("utf-8"):
+        raise ValueError("ambiguous review path")
     return (
         not risk(path)
         and passive_modes(modes)
@@ -607,7 +622,9 @@ def repo_root(repo):
     # `lane` and `stats` are read-only; resolving the work tree root here keeps
     # them from provisioning the receipt directory that layout() creates.
     return Path(
-        os.fsdecode(git(repo, "rev-parse", "--show-toplevel").removesuffix(b"\n"))
+        os.fsdecode(
+            git(repo, "rev-parse", "--show-toplevel", extra_env={"LC_ALL": "C"}).removesuffix(b"\n")
+        )
     ).resolve()
 
 
@@ -1741,6 +1758,29 @@ def stable_committed_objects(repo, base, base_commit=None):
     return first, patch
 
 
+def outside_worktree(repo, failure):
+    # Only initial discovery can yield the advisory outside-repo result.
+    # Git reports the same error for a damaged checkout (e.g. missing HEAD).
+    if (
+        failure.cmd[-2:] != ["rev-parse", "--show-toplevel"]
+        or failure.returncode != 128
+        or failure.output
+        or not failure.stderr.startswith(b"fatal: not a git repository (or any ")
+    ):
+        return False
+    root = Path(repo).resolve(strict=True)
+    for parent in (root, *root.parents):
+        marker = parent / ".git"
+        try:
+            mode = marker.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        # A sandbox may mount an empty .git directory above scratch space.
+        if not stat.S_ISDIR(mode) or any(marker.iterdir()):
+            return False
+    return True
+
+
 def layout(repo):
     repo = repo_root(repo)
     directory = git_dir(repo)
@@ -2248,9 +2288,11 @@ def read_json(path):
     return json.loads(path.read_bytes())
 
 
-def invalidate(receipts, lane, sequence=None, clean_worktree=False):
+def invalidate(receipts, lane, sequence=None, clean_worktree=False, *, startup=False):
     attempt = uuid.uuid4().hex
     marker = {"attempt": attempt}
+    if startup:
+        marker["startup"] = True
     if sequence is not None:
         # Bound to the attempt, so a receipt whose captured_sequence was edited
         # no longer matches its live attempt (#573).
@@ -2296,7 +2338,7 @@ def attempt_lock(receipts):
         os.close(descriptor)
 
 
-def supersede(receipts, record):
+def supersede(receipts, record, *, known_clean=False):
     """Retire every OTHER lane's evidence for this artifact and mark `record` claimed.
 
     A review that reaches a verdict in one lane must not leave another lane's
@@ -2316,7 +2358,7 @@ def supersede(receipts, record):
 
     The attempt must still be live: a claim racing another lane's claim, or a
     newer capture in its own lane, refuses rather than reviving a superseded run,
-    and it retires every lane, its own included, before refusing (fail closed).
+    retiring every lane before refusing unless Codex verified a clean result.
     The competing lanes go first: an interruption must never leave a lane OTHER
     than this one holding evidence the new review is overriding. Callers hold
     `attempt_lock`, which is what makes the whole transition atomic against a
@@ -2325,11 +2367,17 @@ def supersede(receipts, record):
     lane = record["reviewer"]["name"]
     if lane not in LANES:
         raise ValueError("unknown review lane: " + str(lane))
+    if known_clean and lane != "codex":
+        raise ValueError("--known-clean requires a Codex snapshot")
     try:
         assert_attempt(record)
     except ValueError:
-        # A superseded attempt still reached a verdict, and `claim` cannot tell
-        # whether it was blocking. Fail closed: retire EVERY lane before refusing,
+        if known_clean:
+            # The gate verified this result cannot block. Refuse the stale
+            # claim without touching any successor, including another lane.
+            raise
+        # Unknown and blocking claims fail closed even if writing the block
+        # marker failed. Retire EVERY lane before refusing,
         # its own included, so no approval recorded by the attempt that superseded
         # this one — another lane's or a newer run in this lane — can outlive a
         # blocking verdict on the same artifact. Racing attempts all lose and one
@@ -2348,9 +2396,56 @@ def supersede(receipts, record):
     atomic_json(receipts / (lane + ".attempt.json"), claimed)
 
 
+def cancel(args):
+    """Retire only this Codex capture, never a later attempt or the other lane."""
+    snapshot = Path(args.snapshot)
+    record = read_json(snapshot)
+    if (
+        record["reviewer"]["name"] != "codex"
+        or not re.fullmatch("[0-9a-f]{32}", args.attempt)
+        or record["attempt"] != args.attempt
+    ):
+        raise ValueError("cancellation does not match the captured Codex attempt")
+    _, _, receipts = layout(record["repository"])
+    if snapshot.parent.parent != receipts or snapshot.parent.is_symlink():
+        raise ValueError("wrong receipt directory for cancellation")
+    with attempt_lock(receipts):
+        path = receipts / "codex.attempt.json"
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return
+        marker = read_json(path)
+        if not re.fullmatch("[0-9a-f]{32}", marker["attempt"]):
+            raise ValueError("malformed Codex attempt marker")
+        if marker["attempt"] != args.attempt:
+            return
+        if marker["sequence"] != record["captured_sequence"] or is_clean_worktree(
+            marker
+        ) != is_clean_worktree(record):
+            raise ValueError("inconsistent Codex attempt marker")
+        invalidate(receipts, "codex")
+
+
 def assert_attempt(record, claimed=False):
+    if "scoped_cancellation" in record and (
+        record["reviewer"]["name"] != "codex" or record["scoped_cancellation"] is not True
+    ):
+        raise ValueError("malformed scoped_cancellation capability")
     _, _, receipts = layout(record["repository"])
     marker = read_json(receipts / (record["reviewer"]["name"] + ".attempt.json"))
+    if record["reviewer"]["name"] == "codex":
+        # If the helper could not retire a cancelled approval, the gate can
+        # still veto that exact token. Even a dangling link must fail closed.
+        token = record["attempt"]
+        if not re.fullmatch("[0-9a-f]{32}", token):
+            raise ValueError("malformed Codex attempt token")
+        try:
+            (receipts / ("cancelled-" + token)).lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("Codex review cancelled; rerun the gate")
     clean = is_clean_worktree(record)
     if "clean_worktree" in marker and marker["clean_worktree"] is not True:
         raise ValueError("malformed clean_worktree attempt marker")
@@ -3113,6 +3208,13 @@ def capture_attempt(args):
         source_repo, directory, receipts = layout(args.repo)
         receipt_repo = source_repo
     with attempt_lock(receipts):
+        startup = getattr(args, "startup_attempt", None)
+        if startup is not None:
+            if args.reviewer != "codex" or not re.fullmatch("[0-9a-f]{32}", startup):
+                raise ValueError("invalid Codex startup attempt")
+            marker = read_json(receipts / "codex.attempt.json")
+            if marker.get("startup") is not True or marker != {"attempt": startup, "startup": True}:
+                raise ValueError("Codex startup attempt was superseded; rerun the gate")
         # Taken in the same transition as the attempt: a verdict recorded after
         # this point outranks this capture (#573).
         sequence = next_sequence(receipts)
@@ -3163,15 +3265,17 @@ def capture_attempt(args):
         if launcher:
             record["capture_launcher"] = launcher
         record["clean_worktree"] = True
+    if args.reviewer == "codex":
+        record["scoped_cancellation"] = True
     atomic_json(run / "snapshot.json", record)
     return run
 
 
-def claim_snapshot(snapshot):
+def claim_snapshot(snapshot, *, known_clean=False):
     record = read_json(Path(snapshot))
     _, _, receipts = layout(record["repository"])
     with attempt_lock(receipts):
-        supersede(receipts, record)
+        supersede(receipts, record, known_clean=known_clean)
 
 
 def capture_command(args):
@@ -3179,7 +3283,7 @@ def capture_command(args):
 
 
 def claim_command(args):
-    claim_snapshot(args.snapshot)
+    claim_snapshot(args.snapshot, known_clean=args.known_clean)
 
 
 def begin(args):
@@ -3374,6 +3478,8 @@ def main():
         sub.add_argument("--reviewer", choices=LANES, required=name != "check")
         if name != "invalidate":
             sub.add_argument("--base")
+        if name == "capture":
+            sub.add_argument("--startup-attempt")
         if name in ("capture", "begin"):
             sub.add_argument("--scope", choices=("auto", "committed", "uncommitted"), required=True)
             sub.add_argument("--receipt-repo")
@@ -3386,6 +3492,12 @@ def main():
     for name in ("claim", "verify", "classify", "block"):
         sub = commands.add_parser(name)
         sub.add_argument("--snapshot", required=True)
+        if name == "claim":
+            sub.allow_abbrev = False
+            sub.add_argument("--known-clean", action="store_true")
+    sub = commands.add_parser("cancel")
+    sub.add_argument("--snapshot", required=True)
+    sub.add_argument("--attempt", required=True)
     sub = commands.add_parser("retain")
     sub.add_argument("--snapshot", required=True)
     sub.add_argument("--output", required=True)
@@ -3414,11 +3526,21 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "invalidate":
-            _, _, receipts = layout(args.repo)
+            try:
+                _, _, receipts = layout(args.repo)
+            except subprocess.CalledProcessError as exc:
+                if args.reviewer == "codex" and outside_worktree(args.repo, exc):
+                    return 4
+                raise
             # Locked at the call site, never inside invalidate(): supersede()
             # already holds the lock when it calls it.
+            # Request the token via the environment so an older helper still
+            # retires the previous approval. The gate requires a token to proceed.
+            startup = args.reviewer == "codex" and os.environ.get("CODEX_GATE_PRINT_ATTEMPT") == "1"
             with attempt_lock(receipts):
-                invalidate(receipts, args.reviewer)
+                token = invalidate(receipts, args.reviewer, startup=startup)
+            if startup:
+                print(token)
         elif args.command == "materialize":
             materialize_clean_worktree(args)
         elif args.command == "verify":

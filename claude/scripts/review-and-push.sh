@@ -69,6 +69,13 @@ source "$SCRIPT_DIR/common.sh"
 # shellcheck source=gate-lib.sh
 source "$SCRIPT_DIR/gate-lib.sh"
 
+# Argument values can contain non-UTF-8 bytes. Match ASCII whitespace without
+# asking the caller's locale to decode bytes we intend to pass through.
+gate_has_argument_value() {
+  local LC_ALL=C
+  [[ "$1" == *[![:space:]]* ]]
+}
+
 AUTO_PUSH=false
 
 # Keep review context as literal argv; do not reinterpret it as wrapper options.
