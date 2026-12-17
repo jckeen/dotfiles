@@ -86,6 +86,27 @@ for base in "$BASE" "$BASE_REAL"; do
       ;;
   esac
 done
+# The string tests above miss a second name for the same directory (a
+# case-insensitive volume, a bind mount), so compare identity as well, for the
+# profile and each ancestor that exists, before anything is written.
+d="$PROFILE"
+while :; do
+  if [ "$d" -ef "$BASE" ]; then
+    echo "link-codex-profile: $PROFILE is the default Codex home (or inside it)" >&2
+    exit 2
+  fi
+  [ "$d" = "/" ] && break
+  d="$(dirname "$d")"
+done
+d="$BASE"
+while :; do
+  if [ "$d" -ef "$PROFILE" ]; then
+    echo "link-codex-profile: $PROFILE contains the default Codex home" >&2
+    exit 2
+  fi
+  [ "$d" = "/" ] && break
+  d="$(dirname "$d")"
+done
 if [ -L "$PROFILE" ]; then
   echo "link-codex-profile: $PROFILE is a symlink — a profile must be a real directory" >&2
   exit 2
@@ -108,9 +129,19 @@ fi
 for name in $SHARED; do
   src="$BASE/$name"
   dst="$PROFILE/$name"
+  # A required source must resolve to a readable file: a dangling link or a
+  # directory would wire a profile that has no rules.
+  case "$REQUIRED" in
+    *" $name "*)
+      if { [ -e "$src" ] || [ -L "$src" ]; } && { [ ! -f "$src" ] || [ ! -r "$src" ]; }; then
+        drift "UNREADABLE  $src is not a readable file — check-codex --heal repairs the default home"
+        continue
+      fi
+      ;;
+  esac
   if [ ! -e "$src" ] && [ ! -L "$src" ]; then
     case "$REQUIRED" in
-      *" $name "*) drift "MISSING  $src — repair the default Codex home (check-codex --heal), re-run"; continue ;;
+      *" $name "*) drift "MISSING  $src — check-codex --heal repairs the default home"; continue ;;
     esac
     # Nothing to share until the default home has it — but a copy that exists
     # only here would make the two accounts behave differently.
@@ -119,7 +150,7 @@ for name in $SHARED; do
       rmdir "$dst" 2>/dev/null || true
     fi
     if [ -e "$dst" ] || [ -L "$dst" ]; then
-      drift "PRIVATE  $dst exists only in this profile — move it to $src or remove it, re-run"
+      drift "PRIVATE  $dst exists only in this profile, not in $src — decide which account it belongs to"
     fi
     continue
   fi
@@ -133,7 +164,7 @@ for name in $SHARED; do
     rmdir "$dst" 2>/dev/null || true
   fi
   if [ -e "$dst" ]; then
-    drift "NOT SHARED  $dst is a real $([ -d "$dst" ] && echo directory || echo file) — merge it into $src, remove it, re-run"
+    drift "NOT SHARED  $dst is a real $([ -d "$dst" ] && echo directory || echo file), so $src is not linked — compare the two before changing either"
     continue
   fi
   if [ "$CHECK" -eq 1 ]; then
@@ -145,17 +176,25 @@ for name in $SHARED; do
   fi
 done
 
-# Account-private entries must be the profile's own, never links.
-for dst in "$PROFILE"/* "$PROFILE"/.[!.]* "$PROFILE"/..?*; do
-  [ -L "$dst" ] || continue
-  case " $SHARED " in *" $(basename "$dst") "*) continue ;; esac
-  drift "ALIASED  $dst -> $(readlink "$dst") — account state must not be a link; remove it, re-run"
-done
+# Account-private state must be the profile's own, at any depth: a symlink, or
+# a regular file with a second hard link, could alias the default account's
+# auth, sessions or databases. The shared entries are skipped (they are links
+# by design), and so are tmp/ and .tmp/, where Codex makes its own helper links.
+prune=( -path "$PROFILE/tmp" -o -path "$PROFILE/.tmp" )
+for name in $SHARED; do prune+=( -o -path "$PROFILE/$name" ); done
+while IFS= read -r -d '' dst; do
+  if [ -L "$dst" ]; then
+    drift "ALIASED  $dst is a link to $(readlink "$dst") — account state must be this profile's own"
+  else
+    drift "ALIASED  $dst has another hard link — account state must be this profile's own"
+  fi
+done < <(find "$PROFILE" -mindepth 1 \( \( "${prune[@]}" \) -prune \) -o \
+  \( -type l -o \( -type f -links +1 \) \) -print0 2>/dev/null)
 
 # Seed config.toml once (MCP servers, features, trust) — see the header.
 cfg="$PROFILE/config.toml"
 if [ -L "$cfg" ] || { [ -e "$cfg" ] && [ ! -f "$cfg" ]; }; then
-  drift "NOT OWN  $cfg is not a regular file — replace it with this profile's own config, re-run"
+  drift "NOT OWN  $cfg is not a regular file"
 elif [ ! -e "$cfg" ] && { [ -e "$BASE/config.toml" ] || [ -L "$BASE/config.toml" ]; }; then
   if [ -L "$BASE/config.toml" ] || [ ! -f "$BASE/config.toml" ]; then
     # check-codex.sh rejects a linked live config; copying it would freeze

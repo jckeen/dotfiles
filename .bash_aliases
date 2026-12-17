@@ -1012,9 +1012,15 @@ cx() {
   [ "$_agent_shifted" -eq 1 ] && shift
   # cxw: wire the work home only now, after the preflight healed ~/.codex and
   # before the bootstrap below could create its config.toml from defaults.
+  # A readonly CODEX_HOME survives cxw's assignment, so check what Codex
+  # will actually use rather than what cxw asked for.
+  if [ -n "${_cx_profile:-}" ] && [ "${CODEX_HOME:-}" != "$_cx_profile" ]; then
+    echo "cxw: CODEX_HOME is ${CODEX_HOME:-unset}, not $_cx_profile — refusing to launch on the wrong account." >&2
+    return 1
+  fi
   if [ -n "${_cx_profile:-}" ] \
     && ! "$(_dev_dir)/dotfiles/codex/link-codex-profile.sh" "$_cx_profile"; then
-    echo "cxw: $_cx_profile is not fully set up — fix the entries above and re-run." >&2
+    echo "cxw: $_cx_profile is not fully set up — see the entries above." >&2
     return 1
   fi
 

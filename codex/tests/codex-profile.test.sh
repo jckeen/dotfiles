@@ -14,7 +14,7 @@ failed=0
 ok()   { pass=$((pass + 1)); echo "ok   - $1"; }
 fail() { failed=$((failed + 1)); echo "FAIL - $1"; }
 
-ROOT="$(mktemp -d)"
+ROOT="$(mktemp -d)" && [ -n "$ROOT" ] && [ -d "$ROOT" ] || { echo "FAIL - cannot create a test root" >&2; exit 1; }
 trap 'rm -rf "$ROOT"' EXIT
 REAL_PATH="$PATH"
 
@@ -112,6 +112,42 @@ rm "$BASE/config.toml"; ln -s "$HOME/other.toml" "$BASE/config.toml"
 [ -z "$(find "$PROFILE" -name '.config.toml.*')" ] \
   && ok "no staging file is left behind" || fail "no staging file is left behind"
 
+# ── nested and hard-linked account state ─────────────────────────────────
+new_home nested
+"$LINK" "$PROFILE" >/dev/null 2>&1
+mkdir -p "$PROFILE/sessions/2026" "$BASE/sessions/2026"
+echo r > "$BASE/sessions/2026/rollout.jsonl"
+ln -s "$BASE/sessions/2026/rollout.jsonl" "$PROFILE/sessions/2026/rollout.jsonl"
+"$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
+"$LINK" --check "$PROFILE" >/dev/null 2>&1; crc=$?
+[ "$rc" -eq 1 ] && [ "$crc" -eq 1 ] && ok "a nested session link is refused" \
+  || fail "a nested session link is refused (rc=$rc check=$crc)"
+
+for entry in auth.json config.toml; do
+  new_home "hard-$entry"
+  ln "$BASE/$entry" "$PROFILE.tmp" 2>/dev/null; mkdir -p "$PROFILE"; mv "$PROFILE.tmp" "$PROFILE/$entry"
+  "$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
+  "$LINK" --check "$PROFILE" >/dev/null 2>&1; crc=$?
+  [ "$rc" -eq 1 ] && [ "$crc" -eq 1 ] && ok "a hard-linked $entry is refused" \
+    || fail "a hard-linked $entry is refused (rc=$rc check=$crc)"
+done
+
+new_home helperlinks
+"$LINK" "$PROFILE" >/dev/null 2>&1
+mkdir -p "$PROFILE/tmp/arg0/codex-arg0x"
+ln -s /bin/true "$PROFILE/tmp/arg0/codex-arg0x/apply_patch"
+"$LINK" --check "$PROFILE" >/dev/null 2>&1 && ok "Codex helper links under tmp/ are allowed" \
+  || fail "Codex helper links under tmp/ are allowed"
+
+for kind in dangling directory; do
+  new_home "agents-$kind"
+  rm "$BASE/AGENTS.md"
+  if [ "$kind" = dangling ]; then ln -s "$HOME/nowhere" "$BASE/AGENTS.md"; else mkdir "$BASE/AGENTS.md"; fi
+  "$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 1 ] && [ ! -L "$PROFILE/AGENTS.md" ] && ok "a $kind default AGENTS.md is refused" \
+    || fail "a $kind default AGENTS.md is refused (rc=$rc)"
+done
+
 new_home noagents
 rm "$BASE/AGENTS.md"
 "$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
@@ -156,6 +192,9 @@ out="$(cd "$ROOT" && CODEX_WORK_HOME="$HOME/.codex-other" cxw 2>&1)"
 out="$(cd "$ROOT" && CODEX_HOME="$PROFILE" cxw 2>&1)"; rc=$?
 [ "$rc" -eq 1 ] && [[ "$out" != *"home="* ]] && ok "cxw refuses a shell already on another home" \
   || fail "cxw refuses a shell already on another home ($out)"
+out="$(cd "$ROOT" && readonly CODEX_HOME="$HOME/.codex" && cxw 2>&1)"; rc=$?
+[ "$rc" -eq 1 ] && [[ "$out" != *"home="* ]] && ok "cxw refuses a readonly CODEX_HOME it cannot switch" \
+  || fail "cxw refuses a readonly CODEX_HOME it cannot switch ($out)"
 out="$(cd "$ROOT" && CODEX_HOME="$HOME/.codex" cxw 2>&1)"
 [ "$out" = "home=$PROFILE wired=yes args=" ] && ok "cxw accepts CODEX_HOME at the default home" \
   || fail "cxw accepts CODEX_HOME at the default home ($out)"
