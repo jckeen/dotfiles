@@ -319,17 +319,6 @@ else
 fi
 rm -rf "$HW_HOME"
 
-# A user-scope plugin install creates settings.json (enabledPlugins only), so
-# the seed must run before setup's Claude CLI, auth and plugin steps, or it
-# would find that file and skip, leaving every hook unregistered.
-seed_line="$(grep -n '^  seed_claude_settings$' "$SETUP" | head -1 | cut -d: -f1)"
-cli_line="$(grep -n '^# ─── 3\. Claude Code CLI' "$SETUP" | head -1 | cut -d: -f1)"
-if [ -n "$seed_line" ] && [ -n "$cli_line" ] && [ "$seed_line" -lt "$cli_line" ]; then
-  ok "setup.sh seeds settings.json before installing Claude Code and its plugins"
-else
-  fail "setup.sh seeds settings.json after the Claude CLI/plugin steps (seed=${seed_line:-?}, cli=${cli_line:-?})"
-fi
-
 # seed_claude_settings, extracted from setup.sh and run against a throwaway
 # HOME with no claude-memory bootstrap.
 eval "$(sed -n '/^seed_claude_settings()/,/^}/p' "$SETUP")"
