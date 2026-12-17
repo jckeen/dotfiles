@@ -27,6 +27,16 @@ for arg in "$@"; do
   esac
 done
 
+# Suppress readlink's platform-dependent terminator; strip only our sentinel.
+read_orphan_target() {
+  if ! target="$(readlink -n "$1" && printf .)"; then
+    red "FAILED  unable to read symlink $1"
+    ERRORS=$((ERRORS + 1))
+    return 1
+  fi
+  target=${target%.}
+}
+
 report_orphan() {
   local link="$1" label="$2" target
   target="$(readlink "$link")"
@@ -223,14 +233,15 @@ else
 
   echo ""
   echo "Checking for orphaned managed symlinks..."
-  for source_and_link in \
-    "$CODEX_SRC/AGENTS.md|$CODEX_DST/AGENTS.md" \
-    "$CODEX_MEMORY_REPO/AGENTS.local.md|$CODEX_DST/AGENTS.local.md" \
-    "$CODEX_MEMORY_REPO/MEMORY.md|$CODEX_DST/MEMORY.md"; do
-    source="${source_and_link%%|*}"
-    link="${source_and_link#*|}"
+  for name in AGENTS.md AGENTS.local.md MEMORY.md; do
+    link="$CODEX_DST/$name"
     [ -L "$link" ] || continue
-    if [ "$(readlink "$link")" = "$source" ] && [ ! -e "$link" ]; then
+    source="$CODEX_MEMORY_REPO/$name"
+    if [ "$name" = AGENTS.md ]; then
+      source="$CODEX_SRC/$name"
+    fi
+    read_orphan_target "$link" || continue
+    if [ "$target" = "$source" ] && [ ! -e "$link" ]; then
       report_orphan "$link" "${link#"$CODEX_DST"/}"
     fi
   done
@@ -243,7 +254,7 @@ else
     elif find "$CODEX_DST/skills" -type l -print0 > "$skill_link_list"; then
       while IFS= read -r -d '' link; do
         label="${link#"$CODEX_DST"/}"
-        target="$(readlink "$link")"
+        read_orphan_target "$link" || continue
         destination_rel="${link#"$CODEX_DST/skills/"}"
         destination_skill="${destination_rel%%/*}"
         if [ -d "$SKILLS_SRC/$destination_skill" ] && [ -d "$link" ]; then
@@ -269,9 +280,9 @@ else
   if [ "$AGENT_SKILLS_UNSAFE" -eq 0 ] && [ -d "$AGENT_SKILLS_DST" ]; then
     for link in "$AGENT_SKILLS_DST"/*; do
       [ -L "$link" ] || continue
-      target="$(readlink "$link")"
+      read_orphan_target "$link" || continue
       if [[ "$target" == "$SKILLS_SRC/"* ]] && [ ! -e "$link" ]; then
-        expected="$SKILLS_SRC/$(basename "$link")"
+        expected="$SKILLS_SRC/${link##*/}"
         if [ "$target" = "$expected" ]; then
           report_orphan "$link" "user-skills/$(basename "$link")"
         fi

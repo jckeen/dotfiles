@@ -554,7 +554,8 @@ STUB
 
   # Live path of setup.sh's reload_tmux_config, and cct's own reload, against
   # the same fake tmux (never a real server).
-  eval "$(sed -n '/^reload_tmux_config()/,/^}/p' "$SETUP")"
+  # shellcheck source=lib-tmux.sh
+  . "$REPO_ROOT/lib-tmux.sh" || exit 1
   python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$TMUX_SOCK"
   : > "$FARM_LOG"
   (PATH="$FARM:$PATH" FAKE_TMUX_LS_RC=0 HOME_DIR="$TESTHOME" DRY_RUN=0 reload_tmux_config) >/dev/null 2>&1

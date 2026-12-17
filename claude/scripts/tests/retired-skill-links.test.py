@@ -209,6 +209,28 @@ class DocumentRetirementTests(unittest.TestCase):
             self.assertIn("ORPHAN  FABLE.md", result.stdout)
             self.assertEqual(snapshot(home), before)
 
+    def test_missing_python_explains_only_eligible_heal(self):
+        with document_fixture() as (repo, home, run):
+            tools = repo.parent / "bin"
+            tools.mkdir()
+            for name in ("bash", "dirname", "basename", "readlink", "find", "sed", "awk", "sort"):
+                (tools / name).symlink_to(shutil.which(name))
+            with patch.dict(os.environ, {"PATH": str(tools)}):
+                before = snapshot(home)
+                hint = "python3 missing; restore python3 on PATH and retry --heal"
+                audit = run()
+                self.assertEqual(audit.returncode, 1, audit.stdout + audit.stderr)
+                self.assertNotIn(hint, audit.stdout)
+                result = run("--heal")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f".claude/FABLE.md ({hint})", result.stdout)
+                self.assertIn("ORPHAN  FABLE.md", result.stdout)
+                self.assertEqual(snapshot(home), before)
+                (repo / "claude/FABLE.md").write_text("restored document")
+                restored = run("--heal")
+                self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
+                self.assertNotIn(hint, restored.stdout)
+
     def test_normal_heal_removes_only_retired_document_and_is_idempotent(self):
         with document_fixture() as (_, home, run):
             before = snapshot(home)
@@ -579,7 +601,14 @@ class RetirementTests(unittest.TestCase):
                 before = snapshot(home)
                 result = run("--strict")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("ORPHAN", result.stdout)
+                if runtime == "codex":
+                    for dest, _ in LINKS[runtime]:
+                        label = dest.removeprefix(".codex/")
+                        if label.startswith(".agents/skills/"):
+                            label = label.replace(".agents/skills/", "user-skills/", 1)
+                        self.assertIn(f"ORPHAN  {label} ->", result.stdout)
+                else:
+                    self.assertIn("ORPHAN", result.stdout)
                 self.assertEqual(snapshot(home), before)
 
     def test_heal_removes_exact_retired_links_and_is_idempotent(self):
@@ -594,6 +623,18 @@ class RetirementTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(snapshot(home), after)
 
+    def check_replacement_heal(self, runtime, home, run, retired, errors=()):
+        with ExitStack() as pins:
+            expected = fixture_state(home.parent, pins)
+            repairs = []
+            for dest, _ in retired:
+                del expected[home / dest]
+                repairs.append(f"[OK] RETIRED  {dest} (removed known retired link)")
+            result = run("--heal", "--strict")
+            check_report(self, result, runtime, errors, repairs)
+            check_state(self, fixture_state(home.parent), expected)
+
+    @patch.object(tempfile, "tempdir", "/tmp")
     def test_custom_files_directories_and_unknown_links_survive(self):
         for runtime in LINKS:
             with self.subTest(runtime=runtime), fixture(runtime) as (repo, home, run):
@@ -608,12 +649,15 @@ class RetirementTests(unittest.TestCase):
                 sentinel.write_text("untracked operator content\n")
                 unknown = destination / "custom-link"
                 unknown.symlink_to(repo / "agents/skills/fable-mode/unknown.md")
-                before = snapshot(destination)
-                run("--heal", "--strict")
-                after = snapshot(destination)
-                for name, entry in before.items():
-                    if name not in ["SKILL.md", "agents/openai.yaml"]:
-                        self.assertEqual(after.get(name), entry, name)
+                # Only Claude audits the unknown link inside this custom directory.
+                errors = []
+                if runtime == "claude":
+                    errors.append(
+                        f"[ERR] ORPHAN  skills/fable-mode/custom-link -> {os.readlink(unknown)} "
+                        "(source removed from dotfiles)"
+                    )
+                retired = LINKS[runtime] if runtime != "antigravity" else []
+                self.check_replacement_heal(runtime, home, run, retired, errors)
 
     def test_unexpected_targets_are_preserved(self):
         for runtime in LINKS:
@@ -647,7 +691,41 @@ class RetirementTests(unittest.TestCase):
                     before = snapshot(home)
                     result = run("--heal", "--strict")
                     self.assertEqual(snapshot(home), before)
-                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    if runtime == "codex":
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertNotIn("ORPHAN", result.stdout)
+                        fixed = run("--fix", "--strict")
+                        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+                        self.assertEqual(snapshot(home), before)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_codex_fix_preserves_custom_top_level_targets(self):
+        with fixture("codex") as (repo, home, run):
+            for dest, _ in LINKS["codex"]:
+                (home / dest).unlink()
+            for name in ("AGENTS.local.md", "MEMORY.md"):
+                target = repo.parent / "no-memory" / name
+                link_to(home / ".codex" / name, str(target) + "\n")
+            before = snapshot(home)
+            result = run("--fix", "--strict")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(snapshot(home), before)
+
+    def test_codex_reports_managed_skill_links_with_newline_names(self):
+        with fixture("codex") as (repo, home, run):
+            for dest, _ in LINKS["codex"]:
+                (home / dest).unlink()
+            for dest, source in [
+                (".codex/skills/custom/SKILL.md", "agents/skills/custom/SKILL.md"),
+                (".agents/skills/custom", "agents/skills/custom"),
+            ]:
+                link_to(home / (dest + "\n"), str(repo / source) + "\n")
+            before = snapshot(home)
+            result = run("--heal", "--strict")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.count("ORPHAN  "), 2, result.stdout)
+            self.assertEqual(snapshot(home), before)
 
     def test_failed_readlink_cannot_authorize_retirement(self):
         with fixture("claude") as (repo, home, _):
@@ -771,9 +849,8 @@ class RetirementTests(unittest.TestCase):
                 destination = home / LINKS[runtime][0][0]
                 destination.unlink()
                 destination.write_text("operator-owned replacement\n")
-                run("--heal", "--strict")
-                self.assertFalse(destination.is_symlink())
-                self.assertEqual(destination.read_text(), "operator-owned replacement\n")
+                # Only the remaining managed links are eligible for retirement.
+                self.check_replacement_heal(runtime, home, run, LINKS[runtime][1:])
 
     def test_real_file_replacing_checked_symlink_survives(self):
         with fixture("claude") as (repo, home, _):
