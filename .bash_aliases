@@ -960,7 +960,9 @@ _codex_ensure_remote_control() {
   fi
   if [ "$rc" -eq 3 ]; then
     echo "⚠ No Codex shared server is listening — using a local session." >&2
-    echo "  To enable Remote Control explicitly: codex remote-control start --json" >&2
+    # Name the home in the advice: under cxw, CODEX_HOME is gone once it returns.
+    printf '  To enable Remote Control explicitly: %scodex remote-control start --json\n' \
+      "${CODEX_HOME:+CODEX_HOME=$(printf '%q' "$CODEX_HOME") }" >&2
   else
     echo "⚠ Codex shared server could not be verified — leaving it untouched and using a local session." >&2
   fi

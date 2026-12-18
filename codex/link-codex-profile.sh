@@ -28,8 +28,10 @@
 # put work on the wrong pool: wiring the default home itself, or an auth.json
 # that is a link rather than the profile's own login.
 #
-# Initialization holds a lock directory inside the profile, so two launches
-# racing on a fresh profile never see each other's half-made links or seed.
+# Two launches may wire a fresh profile at once. Every step tolerates the
+# other having done it first: mkdir -p, a link that is already the right one
+# (re-read at each conflict decision), and a config seed published with ln,
+# which never replaces a config already there. So no lock is needed.
 #
 # cxw runs this from inside cx, after the launch preflight has healed ~/.codex,
 # so the sources here are the repaired ones.
@@ -58,6 +60,11 @@ for arg in "$@"; do
 done
 
 BASE="$HOME/.codex"
+# Command substitution below strips trailing newlines, so a path holding one
+# would be wired under a different name than the one Codex is given.
+case "$PROFILE" in
+  *[[:cntrl:]]*) echo "link-codex-profile: the profile path contains a control character" >&2; exit 2 ;;
+esac
 case "$PROFILE" in
   /*) ;;
   *) echo "Usage: link-codex-profile.sh [--check] <absolute-profile-dir>" >&2; exit 2 ;;
@@ -121,9 +128,8 @@ fi
 rc=0
 drift() { echo "  $1" >&2; rc=1; }
 tmp=""
-lock=""
-# An interrupted run leaves no staging file or lock behind.
-trap '[ -n "$tmp" ] && rm -f "$tmp"; [ -n "$lock" ] && rmdir "$lock" 2>/dev/null' EXIT
+# An interrupted seed leaves no staging file behind.
+trap '[ -n "$tmp" ] && rm -f "$tmp"' EXIT
 
 if [ ! -d "$PROFILE" ]; then
   if [ "$CHECK" -eq 1 ]; then
@@ -134,24 +140,6 @@ if [ ! -d "$PROFILE" ]; then
   mkdir -p "$PROFILE" && chmod 700 "$PROFILE" || { drift "cannot create $PROFILE"; exit "$rc"; }
 fi
 
-# mkdir is atomic, so it serializes concurrent launches. A lock older than a
-# minute outlived a killed run (wiring takes well under a second).
-if [ "$CHECK" -eq 0 ]; then
-  tries=0
-  until mkdir "$PROFILE/.link-lock" 2>/dev/null; do
-    if [ -n "$(find "$PROFILE/.link-lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
-      rmdir "$PROFILE/.link-lock" 2>/dev/null
-      continue
-    fi
-    tries=$((tries + 1))
-    if [ "$tries" -ge 100 ]; then
-      drift "LOCKED  $PROFILE/.link-lock is held by another launch — retry in a moment"
-      exit "$rc"
-    fi
-    sleep 0.1
-  done
-  lock="$PROFILE/.link-lock"
-fi
 
 for name in $SHARED; do
   src="$BASE/$name"
@@ -191,6 +179,8 @@ for name in $SHARED; do
     rmdir "$dst" 2>/dev/null || true
   fi
   if [ -e "$dst" ]; then
+    # A concurrent launch may have made the right link since the -L test.
+    if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then continue; fi
     drift "NOT SHARED  $dst is a real $([ -d "$dst" ] && echo directory || echo file), so $src is not linked — compare the two before changing either"
     continue
   fi
@@ -204,8 +194,11 @@ for name in $SHARED; do
 done
 
 # The login is what selects the usage pool, so it must be this profile's own.
+# -ef compares the file itself, so it catches a hard link as well as a symlink.
 if [ -L "$PROFILE/auth.json" ]; then
   drift "LINKED  $PROFILE/auth.json is a link to $(readlink "$PROFILE/auth.json") — this profile must hold its own login"
+elif [ "$PROFILE/auth.json" -ef "$BASE/auth.json" ]; then
+  drift "LINKED  $PROFILE/auth.json is the same file as $BASE/auth.json — this profile must hold its own login"
 fi
 
 # Seed config.toml once (MCP servers, features, trust) — see the header.

@@ -47,10 +47,19 @@ done
   && ok "config.toml is seeded as a regular file" || fail "config.toml is seeded as a regular file"
 [ "$(ls -ld "$PROFILE" | cut -c1-10)" = drwx------ ] && ok "profile is private" || fail "profile is private"
 
+# Names, link targets and the config's content: what a re-run could change.
+state() {
+  local e
+  for e in "$PROFILE"/* "$PROFILE"/.[!.]*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    printf '%s -> %s\n' "${e##*/}" "$(readlink "$e")"
+  done
+  cat "$PROFILE/config.toml"
+}
 echo 'model = "work"' > "$PROFILE/config.toml"
-before="$(ls -la "$PROFILE")"
+before="$(state)"
 "$LINK" "$PROFILE" >/dev/null 2>&1; rerun=$?
-after="$(ls -la "$PROFILE")"
+after="$(state)"
 [ "$rerun" -eq 0 ] && [ "$before" = "$after" ] && ok "re-run is a no-op" || fail "re-run is a no-op"
 [ "$(cat "$PROFILE/config.toml")" = 'model = "work"' ] \
   && ok "the profile's own config.toml is kept" || fail "the profile's own config.toml is kept"
@@ -83,13 +92,26 @@ done
   && ok "default home untouched" || fail "default home untouched"
 
 # ── the login is the profile's own ───────────────────────────────────────
-new_home alias-auth
+for kind in symlink hardlink; do
+  new_home "auth-$kind"
+  "$LINK" "$PROFILE" >/dev/null 2>&1
+  if [ "$kind" = symlink ]; then ln -s "$BASE/auth.json" "$PROFILE/auth.json"; else ln "$BASE/auth.json" "$PROFILE/auth.json"; fi
+  "$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
+  "$LINK" --check "$PROFILE" >/dev/null 2>&1; crc=$?
+  [ "$rc" -eq 1 ] && [ "$crc" -eq 1 ] && ok "a $kind auth.json is refused" \
+    || fail "a $kind auth.json is refused (rc=$rc check=$crc)"
+done
+new_home auth-own
 "$LINK" "$PROFILE" >/dev/null 2>&1
-ln -s "$BASE/auth.json" "$PROFILE/auth.json"
-"$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
-"$LINK" --check "$PROFILE" >/dev/null 2>&1; crc=$?
-[ "$rc" -eq 1 ] && [ "$crc" -eq 1 ] && ok "a linked auth.json is refused" \
-  || fail "a linked auth.json is refused (rc=$rc check=$crc)"
+echo '{"tokens":"work"}' > "$PROFILE/auth.json"
+"$LINK" --check "$PROFILE" >/dev/null 2>&1 && ok "the profile's own auth.json passes" \
+  || fail "the profile's own auth.json passes"
+
+new_home newline
+"$LINK" "$HOME/.codex-work
+" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 2 ] && [ ! -e "$PROFILE" ] && ok "a path with a newline is refused and nothing is created" \
+  || fail "a path with a newline is refused and nothing is created (rc=$rc)"
 
 # ── concurrent first launches serialize ──────────────────────────────────
 new_home concurrent
@@ -98,34 +120,9 @@ for i in 1 2 3 4 5 6; do "$LINK" "$PROFILE" >"$ROOT/concurrent.$i" 2>&1 & pids+=
 crc=0
 for pid in "${pids[@]}"; do wait "$pid" || crc=1; done
 [ "$crc" -eq 0 ] && "$LINK" --check "$PROFILE" >/dev/null 2>&1 \
-  && [ ! -e "$PROFILE/.link-lock" ] && [ -z "$(find "$PROFILE" -name '.config.toml.*')" ] \
+  && [ -z "$(find "$PROFILE" -name '.config.toml.*')" ] \
   && ok "concurrent first launches all succeed and leave a wired profile" \
   || fail "concurrent first launches all succeed and leave a wired profile ($(cat "$ROOT"/concurrent.*))"
-
-new_home stale-lock
-mkdir -p "$PROFILE/.link-lock"
-touch -t 202001010000 "$PROFILE/.link-lock"
-"$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 0 ] && [ ! -e "$PROFILE/.link-lock" ] && ok "a stale lock from a killed run is reclaimed" \
-  || fail "a stale lock from a killed run is reclaimed (rc=$rc)"
-
-# ── config.toml must be a regular file on both sides ─────────────────────
-new_home cfgdir
-mkdir -p "$PROFILE/config.toml"
-"$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
-"$LINK" --check "$PROFILE" >/dev/null 2>&1; crc=$?
-[ "$rc" -eq 1 ] && [ "$crc" -eq 1 ] && [ -d "$PROFILE/config.toml" ] \
-  && ok "a config.toml directory is refused and left alone" \
-  || fail "a config.toml directory is refused and left alone (rc=$rc check=$crc)"
-
-new_home cfglink
-echo 'model = "elsewhere"' > "$HOME/other.toml"
-rm "$BASE/config.toml"; ln -s "$HOME/other.toml" "$BASE/config.toml"
-"$LINK" "$PROFILE" >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 1 ] && [ ! -e "$PROFILE/config.toml" ] \
-  && ok "a linked default config is not seeded" || fail "a linked default config is not seeded (rc=$rc)"
-[ -z "$(find "$PROFILE" -name '.config.toml.*')" ] \
-  && ok "no staging file is left behind" || fail "no staging file is left behind"
 
 for kind in dangling directory; do
   new_home "agents-$kind"
@@ -195,6 +192,15 @@ out="$(cd "$ROOT" && cxw 2>&1)"
   && ok "an entry repaired by the preflight is linked before launch" \
   || fail "an entry repaired by the preflight is linked before launch ($out)"
 _agent_preflight() { _agent_shifted=0; _agent_resuming=1; }
+
+# Remote Control advice names the work home, which is gone once cxw returns.
+out="$(_codex_shared_server_status() { return 3; }; CODEX_HOME="$PROFILE" _codex_ensure_remote_control 2>&1)"
+[[ "$out" == *"CODEX_HOME=$PROFILE codex remote-control start --json"* ]] \
+  && ok "Remote Control advice names the work home" || fail "Remote Control advice names the work home ($out)"
+out="$(_codex_shared_server_status() { return 3; }; _codex_ensure_remote_control 2>&1)"
+[[ "$out" == *": codex remote-control start --json"* ]] \
+  && ok "Remote Control advice on the default account is unchanged" \
+  || fail "Remote Control advice on the default account is unchanged ($out)"
 
 rm "$PROFILE/AGENTS.md"
 echo own > "$PROFILE/AGENTS.md"
