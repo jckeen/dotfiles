@@ -19,5 +19,7 @@ repo-health	agent-only	Claude uses its repo-scout agent for the equivalent read-
 review	shared
 session-retro	shared
 simplify	shared
+ci-cost	claude-only	On-demand detail behind the short CI rule in Claude's instruction file; Codex and Antigravity carry the full block from agents/canon/CANON.md.
+stacked-prs	claude-only	On-demand detail behind the short stacking rule in Claude's instruction file; Codex and Antigravity carry the full block from agents/canon/CANON.md.
 review-gates	claude-only	On-demand detail for the Claude conductor (which lane a change needs, receipt check, exit-code fallback). Codex and Antigravity keep their own multi-agent teamwork rules in codex/AGENTS.md and antigravity/GEMINI.md and run the gate scripts directly.
 vercel-logs	claude-only	Compares the Vercel CLI with the Vercel MCP runtime-logs tool, which only the Claude setup connects.

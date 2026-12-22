@@ -1,0 +1,14 @@
+{
+  "name": "jckeen-dotfiles",
+  "description": "Portable Claude Code toolkit",
+  "owner": {
+    "name": "jckeen"
+  },
+  "plugins": [
+    {
+      "name": "keen-toolkit",
+      "source": "./",
+      "description": "Portable skills, agents and hooks"
+    }
+  ]
+}
