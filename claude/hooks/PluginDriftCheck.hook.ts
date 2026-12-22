@@ -1139,6 +1139,8 @@ function profileNotice(): void {
 }
 
 function main(): void {
+  // Nobody reads this advice in a headless run (claude -p, the Agent SDK).
+  if (process.env.CLAUDE_CODE_ENTRYPOINT?.startsWith('sdk-')) return;
   if (INPUT.event === 'UserPromptSubmit') {
     // Recovered input whose session_id sat past the cut has no session of
     // its own. The shared no-session state would let this prompt consume

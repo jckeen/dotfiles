@@ -21,6 +21,7 @@
 # fixtures. Run directly; exit 1 on any failure.
 set -uo pipefail
 unset CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+unset CLAUDE_CODE_ENTRYPOINT # a headless caller would silence every case
 
 resolve_script_path() {
   local target="$1" dir
@@ -1754,6 +1755,11 @@ assert "extracted ids match whole lines only" \
 
 out="$(printf '[]' | parse_plugin_inventory plugins)"
 assert "empty listing extracts nothing" '[ -z "$out" ]'
+
+CLAUDE_CODE_ENTRYPOINT=cli run_hook 'missing@market' '{"plugins":{}}'
+assert "an interactive session is warned about drift" 'grep -qF "missing@market" <<<"$out"'
+CLAUDE_CODE_ENTRYPOINT=sdk-cli run_hook 'missing@market' '{"plugins":{}}'
+assert "a headless session gets no plugin warning" '[ "$rc" -eq 0 ] && [ -z "$out" ]'
 
 echo
 echo "passed: $pass  failed: $failed"

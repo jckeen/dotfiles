@@ -9,6 +9,10 @@
 # a portable `cd -P` + readlink loop (no GNU-only `readlink -f`). If neither
 # resolves, exit 0 silently: a missing reminder must never fail a session.
 
+# Nobody reads operator reminders in a headless run (claude -p, the Agent SDK),
+# and automated reviewers start hundreds of them.
+case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) exit 0 ;; esac
+
 helper="$HOME/.local/bin/hygiene-status.sh"
 if [ ! -x "$helper" ]; then
   target="${BASH_SOURCE[0]}"
