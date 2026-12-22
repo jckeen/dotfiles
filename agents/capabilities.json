@@ -7,21 +7,21 @@
         "scope": "required",
         "owner": "public",
         "status": "advisory",
-        "provider": "claude/skills/review/SKILL.md",
+        "provider": "claude/skills/orchestrate/SKILL.md",
         "compatibility_floor": "Runtime loads Agent Skills SKILL.md and provides a shell for repository checks.",
-        "reason": "The shared workflow is required; instructions alone do not enforce acceptance or prove reviewer availability.",
+        "reason": "The orchestrate skill calls Claude Code's built-in /code-review; instructions alone do not enforce it.",
         "probe": [
           {
             "kind": "text",
-            "path": "claude/skills/review/SKILL.md",
-            "contains": "name: review"
+            "path": "claude/skills/orchestrate/SKILL.md",
+            "contains": "/code-review"
           }
         ],
         "live_probe": [
           {
             "kind": "text",
-            "path": ".claude/skills/review/SKILL.md",
-            "contains": "name: review"
+            "path": ".claude/skills/orchestrate/SKILL.md",
+            "contains": "/code-review"
           }
         ]
       },
@@ -78,21 +78,21 @@
         "scope": "required",
         "owner": "public",
         "status": "advisory",
-        "provider": "claude/skills/simplify/SKILL.md",
+        "provider": "claude/skills/orchestrate/SKILL.md",
         "compatibility_floor": "Runtime loads Agent Skills SKILL.md and provides a shell for repository checks.",
-        "reason": "The shared workflow is required; instructions alone do not enforce acceptance or prove reviewer availability.",
+        "reason": "The orchestrate skill calls Claude Code's built-in /simplify; instructions alone do not enforce it.",
         "probe": [
           {
             "kind": "text",
-            "path": "claude/skills/simplify/SKILL.md",
-            "contains": "name: simplify"
+            "path": "claude/skills/orchestrate/SKILL.md",
+            "contains": "/simplify"
           }
         ],
         "live_probe": [
           {
             "kind": "text",
-            "path": ".claude/skills/simplify/SKILL.md",
-            "contains": "name: simplify"
+            "path": ".claude/skills/orchestrate/SKILL.md",
+            "contains": "/simplify"
           }
         ]
       },
@@ -149,21 +149,21 @@
         "scope": "required",
         "owner": "public",
         "status": "advisory",
-        "provider": "claude/skills/commit-push-pr/SKILL.md",
+        "provider": "claude/skills/orchestrate/SKILL.md",
         "compatibility_floor": "Runtime loads Agent Skills SKILL.md and provides a shell for repository checks.",
         "reason": "The shared workflow is required; instructions alone do not enforce acceptance or prove reviewer availability.",
         "probe": [
           {
             "kind": "text",
-            "path": "claude/skills/commit-push-pr/SKILL.md",
-            "contains": "name: commit-push-pr"
+            "path": "claude/skills/orchestrate/SKILL.md",
+            "contains": "gh pr create"
           }
         ],
         "live_probe": [
           {
             "kind": "text",
-            "path": ".claude/skills/commit-push-pr/SKILL.md",
-            "contains": "name: commit-push-pr"
+            "path": ".claude/skills/orchestrate/SKILL.md",
+            "contains": "gh pr create"
           }
         ]
       },

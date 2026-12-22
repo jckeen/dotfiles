@@ -95,81 +95,11 @@
       "skill_format": "agent-skills"
     },
     {
-      "id": "skill:branch-hygiene",
-      "type": "skill",
-      "name": "branch-hygiene",
-      "description": "Inspect local branch tips across multiple repositories using the dotfiles git-hygiene + gh-bootstrap toolchain. Use when the user asks about branch state, stale local branches, or \"no ref was fetched\" errors.",
-      "path": "skills/branch-hygiene",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
-      "id": "skill:changelog",
-      "type": "skill",
-      "name": "changelog",
-      "description": "Records what changed this session into a CHANGELOG.md at the project root, or, where the repo keeps a `changelog.d/` directory, into the branch's `changelog.d/<branch-slug>.md` fragment — reads git log since the last entry and writes a dated entry (What changed / Decisions made / Known issues), then commits it. Use when the user explicitly wants to log/record changes — \"update the changelog\", \"log this session\", \"add a changelog entry\", \"record what we did\". For preserving context across /clear or a new session use handoff instead; for improving your skills use session-retro.",
-      "path": "skills/changelog",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
       "id": "skill:ci-cost",
       "type": "skill",
       "name": "ci-cost",
       "description": "Rules for spending hosted CI minutes (one full suite per merge, when a job may be skipped, which measures to apply). Use before adding or editing a GitHub Actions workflow, or when the task is about CI time, cost or duplicate runs.",
       "path": "skills/ci-cost",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
-      "id": "skill:claude-server",
-      "type": "skill",
-      "name": "claude-server",
-      "description": "Starts a Claude Code remote-control server via `claude remote-control --spawn worktree`, running in an isolated git worktree so remote work doesn't touch local changes, and returns the connection info for claude.ai/code and the Claude mobile app. Use when the user wants to control this project remotely, asks to \"start the remote server\", \"connect from my phone/mobile\", \"access this from claude.ai\", or \"spin up claude-server\".",
-      "path": "skills/claude-server",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
-      "id": "skill:commit-push-pr",
-      "type": "skill",
-      "name": "commit-push-pr",
-      "description": "Commit, push, and create a PR in one shot — Boris Cherny's most-used daily command",
-      "path": "skills/commit-push-pr",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
-      "id": "skill:decompose",
-      "type": "skill",
-      "name": "decompose",
-      "description": "Deep task decomposition into parallel workstreams with self-contained agent prompts. Use when you want to review the execution plan before committing to it.",
-      "path": "skills/decompose",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
-      "id": "skill:drift-sweep",
-      "type": "skill",
-      "name": "drift-sweep",
-      "description": "Bootstrap a repo's doc contract or audit doc drift — declares every markdown surface (LIVING/GENERATED/SOURCE/HISTORICAL), wires the CI doc-truth checker, migrates shadow trackers to GitHub issues, and reconciles out-of-band drift (closed issues, migration high-water marks, stale PRs, ghost worktrees). Use when the user says \"drift sweep\", \"bootstrap the doc contract\", \"are these docs stale\", after a rename or process retirement, or pre-launch.",
-      "path": "skills/drift-sweep",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
-      "id": "skill:fix-issue",
-      "type": "skill",
-      "name": "fix-issue",
-      "description": "Pick up a GitHub issue, investigate, implement the fix, test, and create a PR",
-      "path": "skills/fix-issue",
       "risk_level": "low",
       "permissions": [],
       "skill_format": "agent-skills"
@@ -185,51 +115,11 @@
       "skill_format": "agent-skills"
     },
     {
-      "id": "skill:jj",
-      "type": "skill",
-      "name": "jj",
-      "description": "Drives jujutsu (jj) version control on the user's behalf so they don't have to memorize commands. Use for single-agent feature work (the default), whenever the user mentions jujutsu/jj, when undo-safety or a clean rewritable history matters, or when starting/finishing a change in a jj-managed repo. For MULTI-agent parallel work use git worktrees (or jj workspaces) instead — see \"jj vs worktrees\" below.",
-      "path": "skills/jj",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
-      "id": "skill:kickoff",
-      "type": "skill",
-      "name": "kickoff",
-      "description": "Scaffolds a new project in the current directory — creates CLAUDE.md, CHANGELOG.md, .gitignore, README.md, and a source dir, initializes git with a first commit, and offers to create a GitHub repo. Prompts for project name, description, and language/framework first. Use when the user wants to \"start a new project\", \"bootstrap a repo\", \"set up a fresh project\", \"scaffold a codebase\", or \"kick off\" a new build from scratch.",
-      "path": "skills/kickoff",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
-      "id": "skill:log-error",
-      "type": "skill",
-      "name": "log-error",
-      "description": "Records a recurring failure into ERRORS.md — classifies it (hallucination, instruction-ignored, context-lost, wrong-tool, incomplete, external), captures the goal, exact error, attempts tried, root cause, and lesson, then commits it; also logs wins on request. Use when the same error keeps recurring, an approach repeatedly fails, the user says \"log this error\", \"document this failure\", \"this keeps happening\", or \"log that as a win\" after a success.",
-      "path": "skills/log-error",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
       "id": "skill:orchestrate",
       "type": "skill",
       "name": "orchestrate",
-      "description": "Maximum-effort, full-lifecycle execution that plans, delegates bounded work, verifies independently, and closes the loop with docs, review and handoff. Use when the user says 'orchestrate', 'go all-in', 'max effort', 'throw everything at it', or wants a big task carried end to end with independent verification.",
+      "description": "The one command for building a change end to end — understand, plan, branch, build, test, review once, changelog, PR, handoff — sized to the task. Use when the user says 'orchestrate', 'go all-in', 'max effort', 'fix issue N', 'build this end to end', 'plan this out first', 'start a new project' or 'scaffold a repo', or wants work carried from request to open pull request. Not for questions, one-line edits, or reviewing or shipping work that is already finished.",
       "path": "skills/orchestrate",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
-      "id": "skill:review",
-      "type": "skill",
-      "name": "review",
-      "description": "Read-only review of recent git changes (diff since the last review/tag) for correctness, security, and quality — flags edge cases and missing boundary error handling, hardcoded secrets, injection risks (SQL/XSS/command), sensitive data in logs, over-engineering, and dead code, then returns a prioritized checklist. Reports only; does not edit — to actually apply simplifications use simplify. Use when the user asks to \"review my changes\", \"check this before I ship\", \"look over the diff\", \"is this safe/correct\", or wants a quality/security pass on recent work.",
-      "path": "skills/review",
       "risk_level": "low",
       "permissions": [],
       "skill_format": "agent-skills"
@@ -250,16 +140,6 @@
       "name": "session-retro",
       "description": "Runs a short retrospective that PROPOSES edits to the user's Claude Code skills — capturing a newly-found gotcha, fixing a description that didn't auto-trigger, retiring a dead skill, or extracting a reusable pattern into a new skill. Improves the TOOLSET, not the session log. Use when the user signals satisfaction at the end of real work (\"thanks\", \"thanks that worked\", \"that worked great\", \"nice\", \"perfect\", \"exactly what I needed\"), or when they explicitly run /session-retro. Always proposes and waits for confirmation — never edits skills silently. In unattended runs (/orchestrate with no user present, or /session-retro --auto), writes proposals to ~/.claude/retro-proposals/ instead of blocking.",
       "path": "skills/session-retro",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
-      "id": "skill:simplify",
-      "type": "skill",
-      "name": "simplify",
-      "description": "Review recently changed code for unnecessary complexity and edit it in place to simplify — removes over-engineering, dead code, and premature abstractions while preserving behavior. Unlike review (which only reports), this applies the changes. Use after building a feature, or when the user says \"simplify this\", \"this feels over-engineered\", \"clean this up\", or \"de-engineer\".",
-      "path": "skills/simplify",
       "risk_level": "low",
       "permissions": [],
       "skill_format": "agent-skills"

@@ -157,8 +157,10 @@ review does not establish browser or runtime behavior.
    requires it. Do not create shadow trackers.
 3. Re-run every check affected by integration or simplification, then inspect
    the final diff and working tree for unrelated or generated state.
-4. For shipping, commit the final artifact and use the `commit-push-pr` gate as
-   the final fresh-context review, then validate its receipt before pushing.
+4. For shipping, commit the final artifact and use `commit-push-pr`. A push
+   needs only the secret scan. When the user asked for a review or the change is
+   high-risk, its gate is the final fresh-context review; validate the receipt
+   before merging.
    For work that remains local, build the final review packet and review that
    artifact. Add required cross-family or specialist review for distinct risks;
    do not duplicate an ordinary final review of an unchanged artifact.

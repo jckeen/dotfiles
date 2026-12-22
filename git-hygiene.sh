@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# git-hygiene — local branch observations only. See the branch-hygiene skill.
+# git-hygiene — local branch observations only.
 # Self-test: bash claude/scripts/tests/git-hygiene-prune.test.sh
 set -euo pipefail
 
