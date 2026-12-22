@@ -115,7 +115,7 @@ Claude Code carries the same ownership and verification rules in its fragment.
 ## CI cost (Codex, Antigravity)
 
 Claude Code carries the short form in its fragment and loads the detail from
-`claude/rules/ci-cost.md` when it opens a workflow file. Change both together.
+`claude/skills/ci-cost/SKILL.md`. Change both together.
 
 <!-- canon:ci-cost -->
 - **Hosted CI minutes are a budget, in every repo.** The target: the full

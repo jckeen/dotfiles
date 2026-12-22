@@ -20,11 +20,11 @@
   grants what this file restricts.
 - New skill `stacked-prs` holds the full `gh stack` mechanics, including when
   the private standing order can allow the commands that push without asking.
-- New `claude/rules/ci-cost.md` holds the CI-cost detail, scoped to workflow
-  files. `setup.sh` does not link `claude/rules` yet, so until it does only the
-  short form in `claude/CLAUDE.md` loads.
-- The cloud brief lists `claude/rules/` among the instruction surfaces a cloud
-  agent must not change.
+- New skill `ci-cost` holds the CI-cost detail. It is not a path-scoped rule
+  because Claude Code 2.1.354 did not load a symlinked file from the rules
+  directory of the home configuration, and setup installs by symlink.
+- The cloud brief says that skills and agents reach a cloud session only
+  through a plugin on the account.
 
 ## 2026-12-21 — fix(drift-sweep): the sweep reports branches and worktrees, it does not delete (#828, #852)
 

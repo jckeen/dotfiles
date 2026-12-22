@@ -107,15 +107,16 @@ a rule and by review where it has none.
 ## Git and CI
 - Commit or push only when asked or under a standing order. Force-push, rebase,
   branch deletion and pushing to a protected branch always confirm first.
-- Stage specific files, never `git add -A` or `git add .`. Never stage `.env`, credentials,
-  tokens or keys. Commit subjects are conventional: `type: description`.
+- Stage specific files, never `git add -A` or `git add .`. Never stage `.env`,
+  credentials, tokens or keys. Commit subjects are conventional:
+  `type: description`.
 - Push once per unit of work, not per fix: each push re-runs CI and review.
 - Independent pull requests off the default branch are the default. Land a
   dependency first, unused or behind a flag. Otherwise stack, three layers at
   most, and load the `stacked-prs` skill before any `gh stack` command: its
   `push`, `submit` and `sync` are force-pushes.
-- Hosted CI minutes are a budget: one full suite per merge. Outside a CI task,
-  change no CI; file an issue. Required checks, branch protection and merge
+- Hosted CI minutes are a budget: one full suite per merge. For a CI task, load
+  the `ci-cost` skill; otherwise change no CI and file an issue. Required checks, branch protection and merge
   queues are the operator's: propose, never change. Never save minutes by
   weakening what gates a merge.
 

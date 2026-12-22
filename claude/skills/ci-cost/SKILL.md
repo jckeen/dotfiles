@@ -1,6 +1,6 @@
 ---
-paths:
-  - "**/.github/workflows/**"
+name: ci-cost
+description: Rules for spending hosted CI minutes (one full suite per merge, when a job may be skipped, which measures to apply). Use before adding or editing a GitHub Actions workflow, or when the task is about CI time, cost or duplicate runs.
 ---
 
 # CI cost

@@ -9,7 +9,8 @@ must reach an agent whose only context is the checkout in front of it.
 A cloud session has this checkout and nothing else: the global instruction
 file, the skills, the hooks and the local review gates are not installed
 there. CI and the pull-request review are the checks that apply, so never
-report a local gate or hook as having run.
+report a local gate or hook as having run. Skills and agents are present only
+if the account has added a plugin that carries them.
 
 ## Working style
 
@@ -67,9 +68,9 @@ HTML comments.
 
 Do not change CI workflows, git hooks, or agent instruction surfaces: anything
 under `.github/` or `githooks/`, any `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`,
-and anything under `agents/canon/`, `claude/rules/`, `claude/skills/`,
-`agents/skills/` or `antigravity/skills/`. Those changes need a human reviewer
-from the start, so raise an issue instead of opening a pull request.
+and anything under `agents/canon/`, `claude/skills/`, `agents/skills/` or
+`antigravity/skills/`. Those changes need a human reviewer from the start, so
+raise an issue instead of opening a pull request.
 
 That is the cloud-agent rule. A local session under the operator's standing
 authorization may prepare such a change, but it lands only after the operator
