@@ -1221,9 +1221,9 @@ if kind == 'writer':
         self.merged()
         self.assertEqual(self.release().returncode, 0)
         admin = Path(self.run_git(self.worktree, "rev-parse", "--absolute-git-dir").strip())
-        receipts = admin / "review-receipts"
-        receipts.mkdir()
-        (receipts / "evidence.json").write_text('{"review":"fixture"}\n')
+        evidence = admin / "task-evidence"
+        evidence.mkdir()
+        (evidence / "evidence.json").write_text('{"task":"fixture"}\n')
         preview = self.retire()
         self.assertEqual(preview.returncode, 0, preview.stderr)
         self.assertTrue(self.worktree.exists())

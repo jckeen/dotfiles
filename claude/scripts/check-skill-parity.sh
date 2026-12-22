@@ -18,7 +18,7 @@
 #
 # 3. GUIDE TABLE: CLAUDE-GUIDE.md's "## Slash Commands" table must list exactly
 #    the skill dirs under claude/skills/ — no more, no less. (The table had
-#    drifted: it omitted /antigravity-review and listed the built-in /verify;
+#    drifted: it omitted a shipped skill and listed the built-in /verify;
 #    only README's count was asserted, so nothing caught it — issue #210.)
 #
 # 4. WORKFLOW COVERAGE: every skill dir under claude/skills/ and agents/skills/

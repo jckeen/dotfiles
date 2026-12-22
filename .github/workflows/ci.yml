@@ -61,9 +61,7 @@ jobs:
   # Every *.py in the repo is linted and format-checked with the ruff version
   # pinned in ruff.toml (`required-version`); bump both together. Intended as
   # a required status check, so it stays its own job under this exact name —
-  # keep it in sync with docs/BRANCH_PROTECTION.md and the live rule. The
-  # metaschema check is the only thing that validates the gate's output schema
-  # file itself.
+  # keep it in sync with docs/BRANCH_PROTECTION.md and the live rule.
   python-lint:
     name: python-lint
     runs-on: ubuntu-latest
@@ -81,9 +79,6 @@ jobs:
 
       - name: ruff format --check
         run: uvx ruff@0.16.8 format --check .
-
-      - name: codex-review-schema.json is a valid JSON Schema
-        run: uvx check-jsonschema@0.38.0 --check-metaschema claude/scripts/codex-review-schema.json
 
   # doc-truth is a required status check (branch protection), so it stays its
   # own job under that exact name. Keep this in sync with the required checks.
@@ -353,17 +348,16 @@ jobs:
 
   # The bundled behavioral suites and policy checks, sharded (#472). Run
   # serially this was ~12.6 min of steps and a p90 job duration of 10.6 min.
-  # Four shards, grouped so the four slowest suites land in different ones, put
-  # the wall time at the slowest shard; a fifth shard would buy nothing, because
-  # `review receipts and shipping boundaries` is 3.6 min on its own and that is
-  # the floor. Approximate shard weights: receipts 219s, gates 188s,
-  # runtime 180s, checkers 166s.
+  # Four shards, grouped so slow suites land in different ones, put the wall time
+  # at the slowest shard. `receipts` and `gates` are light since the local review
+  # gates were removed (2026-12-22); their names stay so no status context
+  # changes.
   #
   # Every suite step carries `if: ${{ !cancelled() && matrix.shard == '<name>' }}`.
   # The shard name decides where the step runs; `!cancelled()` keeps the
   # original property that one run surfaces every failure rather than stopping
   # at the first. Adding a suite means adding a step with a shard name: put it
-  # in the lightest shard and keep the four slow suites apart.
+  # in the lightest shard.
   #
   # Not shard-gated: checkout, zsh, and bun. They are seconds and they run in
   # parallel with the other shards, whereas gating them would turn moving a
@@ -395,16 +389,13 @@ jobs:
           bun-version: latest
 
       # ── shard: receipts ──────────────────────────────────────────────
-      # The single slowest suite in the repo, alone with the other receipt
-      # checkpoint so nothing queues behind it.
-      - name: review receipts and shipping boundaries
+      # The pre-push hook against a stubbed scanner: which refs it scans, and
+      # that a scanner failure blocks.
+      - name: pre-push hook
         if: ${{ !cancelled() && matrix.shard == 'receipts' }}
-        run: |
-          python3 claude/scripts/tests/review-receipt.test.py
-          python3 claude/scripts/tests/workflow-shipping.test.py
-          python3 claude/scripts/tests/workflow-shipping-rewrites.test.py
-      # The pre-push hook blocks a real secret and asks for no review receipt.
-      # The suite needs the real gitleaks, at the version setup.sh pins.
+        run: python3 claude/scripts/tests/pre-push-hook.test.py
+      # The same hook blocks a real secret. The suite needs the real gitleaks, at
+      # the version setup.sh pins.
       - name: pre-push secret scan
         if: ${{ !cancelled() && matrix.shard == 'receipts' }}
         run: |
@@ -418,29 +409,8 @@ jobs:
           PATH="$tools:$PATH" claude/scripts/tests/pre-push-receipt.test.sh
 
       # ── shard: gates ─────────────────────────────────────────────────
-      # The Codex gate and the shipping wrapper that dispatches it.
-      - name: codex-review-gate (self-test)
-        if: ${{ !cancelled() && matrix.shard == 'gates' }}
-        run: claude/scripts/tests/codex-review-gate.test.sh
-      # Multipart direct-input transport: a >1MB review request is split into
-      # byte-bounded fragments delivered in one native session. The shell
-      # fixture stubs the native CLI; the Python suite covers the splitter and
-      # the history/manifest checks (#419, #420).
-      - name: codex-review multipart transport
-        if: ${{ !cancelled() && matrix.shard == 'gates' }}
-        run: |
-          bash claude/scripts/tests/codex-review-multipart.test.sh
-          python3 claude/scripts/tests/review-multipart.test.py
-      # review-and-push.sh must refuse inherited Git routing, catch an
-      # executable-bit flip that core.fileMode=false hides from git status
-      # (#401, #402), and run the test command the repo declares (#490). The
-      # fixtures stop at the pre-push checkpoints, so nothing here pushes or
-      # spends review quota.
-      - name: review-and-push (routing, exec-bit, and test-command guards)
-        if: ${{ !cancelled() && matrix.shard == 'gates' }}
-        run: claude/scripts/tests/review-and-push.test.sh
-      # The repo's own test runner — what `.review-test` points review-and-push
-      # at. Fixture-driven, so it never runs the suites it discovers.
+      # The repo's own test runner. Fixture-driven, so it never runs the suites
+      # it discovers.
       - name: run-tests runner (self-test)
         if: ${{ !cancelled() && matrix.shard == 'gates' }}
         run: claude/scripts/tests/run-tests.test.sh
@@ -481,15 +451,8 @@ jobs:
         run: claude/scripts/tests/codex-remote-recovery.test.sh
 
       # ── shard: checkers ──────────────────────────────────────────────
-      # The Antigravity gate plus the static checkers and installer contracts:
-      # many steps, most of them seconds.
-      # Self-test only: the gate itself needs an authenticated `agy`, so the
-      # fixtures stub it with a PATH shim and assert the gate's parsing/fail-
-      # closed behavior (#152/#153/#154).
-      - name: antigravity-review-gate (self-test)
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
-        run: claude/scripts/tests/antigravity-review-gate.test.sh
-
+      # The static checkers and installer contracts: many steps, most of them
+      # seconds.
       - name: doc-refs (self-test + checker)
         if: ${{ !cancelled() && matrix.shard == 'checkers' }}
         run: |
@@ -549,8 +512,8 @@ jobs:
           claude/scripts/check-tests-wired.sh
 
       # Self-test only: enumeration is pure (fixture tree in), no live
-      # ~/.claude needed. Gate schemas and Python receipt helpers must be
-      # linked beside their gate scripts.
+      # ~/.claude needed. JSON data files and Python helpers must be linked
+      # beside the scripts that read them.
       - name: symlink-enumerate (self-test)
         if: ${{ !cancelled() && matrix.shard == 'checkers' }}
         run: claude/scripts/tests/symlink-enumerate.test.sh
@@ -567,18 +530,6 @@ jobs:
       - name: build-site (self-test)
         if: ${{ !cancelled() && matrix.shard == 'checkers' }}
         run: claude/scripts/tests/build-site.test.sh
-
-      # Hypothesis property suites for the two pure-logic Python tools: the
-      # multipart splitter's UTF-8 byte bound (#420, #444) and the receipt tier
-      # classifier plus single-leaf receipt tampering. Both import Hypothesis
-      # unconditionally and exit with the install command rather than skipping,
-      # so a missing dependency is a red run instead of silent zero coverage.
-      - name: property tests
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
-        run: |
-          python3 -m pip install --user -r claude/scripts/tests/requirements-property.txt
-          python3 claude/scripts/tests/review-multipart.property.test.py
-          python3 claude/scripts/tests/review-receipt.property.test.py
 
       # setup.sh --dry-run must never write to $HOME (issue #133). The test
       # runs the installer against a throwaway HOME and asserts a

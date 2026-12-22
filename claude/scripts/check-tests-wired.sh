@@ -2,9 +2,8 @@
 # check-tests-wired.sh — fail when a test file exists but no workflow runs it.
 #
 # A test under claude/scripts/tests/ or codex/tests/ only protects anything if
-# a workflow invokes it. Three shipped unwired before this guard existed
-# (review-multipart, codex-review-multipart, review-and-push), each caught by
-# hand. This makes the wiring a CI assertion: every enumerated test file's
+# a workflow invokes it. Three shipped unwired before this guard existed,
+# each caught by hand. This makes the wiring a CI assertion: every enumerated test file's
 # repo-relative path must appear in ci.yml or smoke-install.yml with YAML
 # comments stripped (a mention in a comment is not wiring), or in a test file
 # those workflows already run (one level of transitivity, which is how

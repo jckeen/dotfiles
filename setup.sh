@@ -153,8 +153,8 @@ run_health_audit() {
 
   # ── Dotfiles symlinks ──
   echo "--- Dotfiles symlinks ---"
-  # ~/.claude/scripts is shared tooling (the cx/agy launchers, review gates,
-  # and the Antigravity handoff hook run from it), so it is audited whatever
+  # ~/.claude/scripts is shared tooling (the cx/agy launchers and the
+  # Antigravity handoff hook run from it), so it is audited whatever
   # the selection. The rest of the claude/ tree is Claude Code's own config.
   if ! service_selected claude; then
     echo "  (Claude Code not selected: auditing only the shared ~/.claude/scripts links)"

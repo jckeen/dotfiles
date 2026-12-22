@@ -11,8 +11,6 @@
 # On any problem, emit {} — a broken hook must never wedge the agent loop.
 #
 # Scoping:
-#   - ANTIGRAVITY_GATE=1 (set by antigravity-review-gate.sh) → skip: a diff
-#     review must not receive handoff noise, and its prompt is quota-priced.
 #   - invocationNum > 1 → skip: PreInvocation fires before EVERY model call;
 #     inject once at session start only.
 #   - Note older than 7 days or none for this project → skip.
@@ -21,7 +19,6 @@ set -uo pipefail
 
 emit_empty() { printf '{}'; exit 0; }
 
-[[ "${ANTIGRAVITY_GATE:-0}" == "1" ]] && emit_empty
 command -v jq >/dev/null 2>&1 || emit_empty
 
 INPUT="$(cat 2>/dev/null || true)"

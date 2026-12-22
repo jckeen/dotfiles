@@ -5,8 +5,8 @@
 # itself. That mode was removed in #661; it now only checks, and never writes.
 #
 # Every PR used to prepend its entry to the head of CHANGELOG.md, so each merge
-# to main made every other open PR conflict on the same lines and re-run the
-# whole review gate (#626). Instead a PR adds one fragment:
+# to main made every other open PR conflict on the same lines and re-run
+# its checks (#626). Instead a PR adds one fragment:
 #
 #   changelog.d/<branch-slug>.md      by convention, the branch name with
 #                                     every `/` turned to `-`

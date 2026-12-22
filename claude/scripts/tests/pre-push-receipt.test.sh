@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pre-push-receipt.test.sh — what githooks/pre-push does to a real git push.
 #
-# The hook depends on the secret scan alone: a push needs no review receipt.
+# The hook depends on the secret scan alone: a push needs no review.
 # Each case pushes through the real hook with the real gitleaks to a local bare
 # origin under mktemp, so nothing here reaches the network or runs a reviewer.
 # gitleaks must be installed (./setup.sh installs it): without it the blocking
@@ -93,9 +93,8 @@ FAKE_SECRET="$(printf '%s_%s' ghp 'R7kQ2mZx9LbT4vWc8NpY3sHd6JfG1aEu5oKi')"
 # ── A commit nobody reviewed ships ────────────────────────────────────
 new_repo "const widget = 1;"
 push
-assert "a commit with no receipt pushes" "[ \"\$RC\" -eq 0 ] && on_origin"
+assert "a commit nobody reviewed pushes" "[ \"\$RC\" -eq 0 ] && on_origin"
 assert "the commit was scanned" "grep -qF 'no leaks found' <<<\"\$OUT\""
-assert "no receipt was recorded along the way" "[ ! -e '$R/.git/review-receipts' ]"
 
 # ── Deleting a remote ref still works ─────────────────────────────────
 push --delete feature

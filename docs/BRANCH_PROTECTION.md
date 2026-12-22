@@ -122,13 +122,12 @@ any differences before changing the live rule.
   so it reports on every PR and is safe to require (#237) — a manifest-stale
   PR that edits `claude/skills/*/SKILL.md` or `claude/agents/*.md` without
   regenerating `claude/AGENTPACK.yaml` is blocked at merge, not noticed after.
-- `python-lint` (ruff check + format --check over every `*.py`, plus the
-  gate schema's metaschema check) has no `paths:` filter, so it reports on
-  every PR and is safe to require. Add it to the live rule only **after** the
+- `python-lint` (ruff check + format --check over every `*.py`) has no
+  `paths:` filter, so it reports on every PR and is safe to require. Add it to the live rule only **after** the
   PR that introduces the job has merged: a required context that no open PR
   can produce leaves them hanging on "Expected".
-- `checks` is required: it speaks for the behavioral suites, gate self-tests,
-  parity checks, and install-integrity checks. It reports on every PR, so a
+- `checks` is required: it speaks for the behavioral suites, parity checks,
+  and install-integrity checks. It reports on every PR, so a
   failing test must block merging even when the standalone lint jobs pass.
   Since #472 those suites run in the `checks-shards` matrix job
   (`checks (receipts)`, `checks (gates)`, `checks (runtime)`,

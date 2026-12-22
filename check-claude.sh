@@ -105,9 +105,11 @@ for retired in code-simplifier dependency-doctor growth-strategist launch-operat
     "$CLAUDE_SRC/agents/$retired.md"
 done
 # Scripts removed 2026-12-22. Their leftover links would fail the launch check.
-for retired in check-ci-efficiency.py check-deployed-orphans.sh fix-issues.sh full-review.sh \
-  health-check.sh migrate-operator-queue.sh overnight.sh resolve-changelog.py \
-  retire-stop-hook.py test-coverage.sh; do
+for retired in antigravity-review-gate.sh check-ci-efficiency.py check-deployed-orphans.sh \
+  codex-review-gate.sh codex-review-schema.json common.sh fix-issues.sh full-review.sh \
+  gate-lib.sh health-check.sh migrate-operator-queue.sh overnight.sh resolve-changelog.py \
+  retire-stop-hook.py review-and-push.sh review-multipart.py review-receipt.py \
+  test-coverage.sh; do
   heal_retired_link "$CLAUDE_DST/scripts/$retired" "$CLAUDE_SRC/scripts/$retired" \
     "$CLAUDE_SRC/scripts/$retired"
 done

@@ -240,7 +240,9 @@ class RemovedScriptTests(unittest.TestCase):
     REMOVED = (
         "check-ci-efficiency.py check-deployed-orphans.sh fix-issues.sh full-review.sh "
         "health-check.sh migrate-operator-queue.sh overnight.sh resolve-changelog.py "
-        "retire-stop-hook.py test-coverage.sh"
+        "retire-stop-hook.py test-coverage.sh "
+        "antigravity-review-gate.sh codex-review-gate.sh codex-review-schema.json common.sh "
+        "gate-lib.sh review-and-push.sh review-multipart.py review-receipt.py"
     ).split()
 
     def test_launch_heal_removes_links_of_removed_scripts(self):
