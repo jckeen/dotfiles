@@ -86,8 +86,8 @@ findings.
 
 ## Which review a change gets
 
-- **Ordinary changes:** `/code-review` in Claude Code, or the runtime's own
-  read-only review elsewhere.
+- **Ordinary changes:** `/code-review` in Claude Code. Elsewhere, the runtime's
+  own read-only review when the user asks for one.
 - **Risk surfaces** (auth, payments, secrets, migrations, destructive code):
   `/security-review` plus an independent review from a different model family
   before merge. By default that is `codex review --base origin/main`. Its exit

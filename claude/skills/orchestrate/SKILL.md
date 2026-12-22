@@ -146,8 +146,8 @@ A push needs only the secret scan, not a review.
   for each issue ("Closes #1, closes #2"), because GitHub closes only the first
   number in a list.
 - Watch CI to a result and fix failures. Before merging, read the Codex bot's
-  threads with `~/.claude/scripts/codex-threads.sh list --pr N`; nothing blocks
-  the merge on them. Fix the real ones, and never resolve one without a reply.
+  threads with `~/.claude/scripts/codex-threads.sh list --pr N`, or with `gh`
+  where that script is not installed; nothing blocks the merge on them. Fix the real ones, and never resolve one without a reply.
 - Merge or enable auto-merge only with
   the user's permission or a standing order. Never force-push, bypass hooks or
   push to the default branch.
