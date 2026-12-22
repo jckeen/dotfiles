@@ -960,7 +960,9 @@ _codex_ensure_remote_control() {
   fi
   if [ "$rc" -eq 3 ]; then
     echo "⚠ No Codex shared server is listening — using a local session." >&2
-    echo "  To enable Remote Control explicitly: codex remote-control start --json" >&2
+    # Name the home in the advice: under cxw, CODEX_HOME is gone once it returns.
+    printf '  To enable Remote Control explicitly: %scodex remote-control start --json\n' \
+      "${CODEX_HOME:+CODEX_HOME=$(printf '%q' "$CODEX_HOME") }" >&2
   else
     echo "⚠ Codex shared server could not be verified — leaving it untouched and using a local session." >&2
   fi
@@ -1010,6 +1012,19 @@ cx() {
   if [ "$preflight_rc" -eq 2 ]; then cx "$@"; return $?; fi
   [ "$preflight_rc" -eq 0 ] || return 1
   [ "$_agent_shifted" -eq 1 ] && shift
+  # cxw: wire the work home only now, after the preflight healed ~/.codex and
+  # before the bootstrap below could create its config.toml from defaults.
+  # A readonly CODEX_HOME survives cxw's assignment, so check what Codex
+  # will actually use rather than what cxw asked for.
+  if [ -n "${_cx_profile:-}" ] && [ "${CODEX_HOME:-}" != "$_cx_profile" ]; then
+    echo "cxw: CODEX_HOME is ${CODEX_HOME:-unset}, not $_cx_profile — refusing to launch on the wrong account." >&2
+    return 1
+  fi
+  if [ -n "${_cx_profile:-}" ] \
+    && ! "$(_dev_dir)/dotfiles/codex/link-codex-profile.sh" "$_cx_profile"; then
+    echo "cxw: $_cx_profile is not fully set up — see the entries above." >&2
+    return 1
+  fi
 
   # Reapply portable private defaults after the repo sync without replacing the
   # machine-local config that holds project trust and integration settings.
@@ -1039,6 +1054,30 @@ cx() {
   fi
 
   codex --strict-config "${remote_args[@]}" "$@"
+}
+
+# cx on a second ChatGPT account (work), so its Codex usage is separate from
+# the default login's. CODEX_HOME is Codex's own per-account switch;
+# link-codex-profile.sh links the instructions, memory files, hooks, rules,
+# skills and plugins back to ~/.codex and seeds config.toml once. Sessions stay
+# per account (Codex indexes them in sqlite), so resume a cxw session with cxw.
+# Usage: cxw login          — sign the work account in (once)
+#        cxw [cx args]      — cx on the work account
+# The profile lives in ~/.codex-work; CODEX_WORK_HOME overrides it. The
+# default account must be ~/.codex: a shell already pointing CODEX_HOME
+# elsewhere (possibly at the work home itself) is refused, not merged.
+cxw() {
+  local _cx_profile="${CODEX_WORK_HOME:-$HOME/.codex-work}" active default
+  if [ -n "${CODEX_HOME:-}" ]; then
+    active="$(cd -P "$CODEX_HOME" 2>/dev/null && pwd -P)" || active="$CODEX_HOME"
+    default="$(cd -P "$HOME/.codex" 2>/dev/null && pwd -P)" || default="$HOME/.codex"
+    if [ "$active" != "$default" ]; then
+      echo "cxw: CODEX_HOME is set to $CODEX_HOME; cxw pairs ~/.codex with $_cx_profile — unset CODEX_HOME and re-run." >&2
+      return 1
+    fi
+  fi
+  # cx reads _cx_profile through dynamic scope and wires it after its preflight.
+  CODEX_HOME="$_cx_profile" cx "$@"
 }
 
 _agy_option_takes_value() {
