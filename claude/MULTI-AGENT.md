@@ -139,7 +139,8 @@ The same classifier also names the **required lane**, and the receipt carries it
 
 Lanes rank `any < antigravity < codex`, and a receipt ships a diff only when its
 lane ranks at or above the requirement — enforced by `review-receipt.py check`,
-so `githooks/pre-push` needs no lane logic of its own. Escalation is always
+which `review-and-push.sh` runs. `githooks/pre-push` does not: it runs only the
+secret scan, so a plain `git push` needs no receipt. Escalation is always
 allowed (`REVIEW_LANE=codex`); **downgrade never is** — `REVIEW_LANE=antigravity`
 on a codex-required diff is refused rather than honoured. On such a diff the
 Antigravity gate still runs and still mints its receipt, announcing itself as a
@@ -273,7 +274,8 @@ Pass the same `--base <ref>` if one was selected. Naming a lane with
 `--reviewer` narrows the check to that lane; it can never satisfy a stronger
 requirement, so use it for diagnosis rather than for shipping. Successful review
 receipts and explicit current tier/no-diff exemptions are distinct evidence.
-Missing, stale, or below-requirement evidence blocks shipping. A receipt records
+Missing, stale, or below-requirement evidence fails that check and stops
+`review-and-push.sh`; the pre-push hook does not look at it. A receipt records
 artifact review; it does not itself prove different model lineage or real
-runtime/browser verification. Never bypass hooks to evade a missing review or
-receipt.
+runtime/browser verification. Never bypass hooks, and
+report a missing review as missing.

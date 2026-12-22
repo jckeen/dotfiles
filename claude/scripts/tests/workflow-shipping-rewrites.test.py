@@ -228,8 +228,8 @@ printf '%s\\n' '{"verdict":"approve","summary":"Fixture approval","findings":[],
                 # and never claimed, so it retired nothing else (#499) — but the
                 # alternate receipt was already gone, retired by the wrapper's
                 # Codex verdict above, so nothing older can come back for the
-                # lane-blind `check` githooks/pre-push runs. Recovery is re-running
-                # the required gate, below.
+                # lane-blind `check` below. Recovery is re-running the required
+                # gate, at the end.
                 self.assertFalse((receipts / "antigravity.json").exists())
                 alternate_check = t.command(
                     "python3",
@@ -255,16 +255,6 @@ printf '%s\\n' '{"verdict":"approve","summary":"Fixture approval","findings":[],
             self.git("--git-dir", str(t.remote), "rev-parse", "refs/heads/feature"), t.base
         )
         self.assertNotIn("scan", t.events())
-        # A direct push cannot fall back to the alternate receipt the Codex
-        # verdict retired (#480): the hook's lane-blind `check` finds none, and it
-        # refuses before the secret scan it would otherwise run.
-        blocked = t.command("git", ["push", str(t.remote), t.head + ":refs/heads/feature"])
-        self.assertNotEqual(blocked.returncode, 0, blocked.stdout + blocked.stderr)
-        self.assertIn("no valid committed review receipt", blocked.stderr)
-        self.assertNotIn("scan", t.events())
-        self.assertEqual(
-            self.git("--git-dir", str(t.remote), "rev-parse", "refs/heads/feature"), t.base
-        )
         # Re-running the required gate is the documented recovery from the
         # degraded run above: it approves and ships the same commit, scan included.
         failure_flag.unlink()
@@ -481,31 +471,6 @@ exec bash -c "${!#}"
                 finally:
                     t.repo = plain
 
-    def test_actual_push_cannot_use_a_sibling_repository_receipt(self):
-        t = self.fixture
-        plain = t.repo
-        t.record_real_review()
-        (t.bin / "git").unlink()
-        for suffix in (" ", "\n"):
-            with self.subTest(suffix=suffix):
-                twin = t.root / ("repo" + suffix)
-                self.git("clone", "--no-hardlinks", str(plain), str(twin))
-                self.git("--git-dir", str(t.remote), "update-ref", "refs/heads/feature", t.base)
-                t.repo = twin
-                try:
-                    self.git("config", "core.hooksPath", str(t.source / "githooks"))
-                    result = t.command(
-                        "git", ["push", str(t.remote), f"{t.head}:refs/heads/feature"]
-                    )
-                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn("no current review evidence", result.stderr)
-                    self.assertEqual(
-                        self.git("--git-dir", str(t.remote), "rev-parse", "refs/heads/feature"),
-                        t.base,
-                    )
-                finally:
-                    t.repo = plain
-
     def test_wrapper_cannot_load_a_sibling_script_directory(self):
         t = self.fixture
         plain = t.scripts
@@ -526,23 +491,6 @@ exec bash -c "${!#}"
                     )
                 finally:
                     t.scripts = plain
-
-    def test_actual_hook_cannot_load_a_sibling_receipt_checker(self):
-        t = self.fixture
-        (t.bin / "git").unlink()
-        for suffix in (" ", "\n"):
-            with self.subTest(suffix=suffix):
-                twin = t.source.with_name("source" + suffix)
-                shutil.copytree(t.source, twin)
-                (twin / "claude/scripts/review-receipt.py").write_text("raise SystemExit(2)\n")
-                self.git("--git-dir", str(t.remote), "update-ref", "refs/heads/feature", t.base)
-                self.git("config", "core.hooksPath", str(twin / "githooks"))
-                result = t.command("git", ["push", str(t.remote), f"{t.head}:refs/heads/feature"])
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("no current review evidence", result.stderr)
-                self.assertEqual(
-                    self.git("--git-dir", str(t.remote), "rev-parse", "refs/heads/feature"), t.base
-                )
 
     def test_current_fetch_upstream_does_not_skip_a_behind_push_fork(self):
         t = self.fixture

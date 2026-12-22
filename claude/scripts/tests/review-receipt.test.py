@@ -2865,7 +2865,7 @@ with patch('datetime.datetime', wraps=datetime) as clock:
 
         Both gates exit 2 on blocking findings WITHOUT recording a receipt, so
         the only trace of a blocked review is the attempt its `begin` opened.
-        githooks/pre-push calls `check` with no `--reviewer`, so a surviving
+        `check` may be called with no `--reviewer`, so a surviving
         competing approval would ship the diff the newest verdict rejected.
         """
         for approved, blocked in (("antigravity", "codex"), ("codex", "antigravity")):
@@ -3084,7 +3084,7 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         """Both lanes capture; the first claims and approves; the second blocks.
 
         The second claim finds itself superseded, but its verdict still has to
-        retire the approval, or the pre-push check ships what it rejected.
+        retire the approval, or a lane-blind `check` ships what it rejected.
         """
         for first, second in (("codex", "antigravity"), ("antigravity", "codex")):
             with self.subTest(first=first, second=second):
@@ -4094,7 +4094,7 @@ with patch('datetime.datetime', wraps=datetime) as clock:
         self.git("reset", "--hard", "main")
         self.commit_paths("token.txt")
         self.complete(self.begin(reviewer="antigravity"))
-        # pre-push calls `check` with no --reviewer; the fail-open this closes is
+        # `check` may be called with no --reviewer; the fail-open this closes is
         # exactly that path accepting the first valid receipt of either lane.
         for args in ((), ("--reviewer", "antigravity")):
             with self.subTest(args=args):
