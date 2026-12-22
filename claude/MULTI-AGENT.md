@@ -58,10 +58,11 @@ runtime evidence, regardless of the tool or model that produced it.
    observable evidence.
 
 Complete simplification, documentation, changelog, and generated-file updates
-before affected verification and final review. For ordinary shipping work, the
-required committed-artifact gate serves as the final fresh-context review;
-another identical review is unnecessary. Any later artifact edit
-invalidates approval. Repeat affected checks and review after fixes, then
+before affected verification and final review. A push needs no review: one runs
+when the user asks or the change is high-risk. When it runs, the
+committed-artifact gate serves as the final fresh-context review; another
+identical review is unnecessary, and any later artifact edit invalidates
+approval. Repeat affected checks and review after fixes, then
 validate the private review receipt immediately before shipping. Exit 0 alone
 is not proof of completed review; report tier/no-diff exemptions separately.
 
@@ -254,7 +255,8 @@ and sandbox settings. Consult `claude/scripts/antigravity-review-gate.sh` and
 A matching dispatch label does not establish actual per-run model identity.
 
 Shipping uses the runtime's own workflow (Claude's `orchestrate` skill, or
-Codex's `commit-push-pr` skill); otherwise the steps below. Ask which lane the diff
+Codex's `commit-push-pr` skill). When the user asks for a review or the change
+is high-risk, use the steps below. Ask which lane the diff
 requires, then run **that** gate with `--require` after the last commit;
 degraded or failed execution supplies no approval:
 
@@ -262,7 +264,7 @@ degraded or failed execution supplies no approval:
 python3 ~/.claude/scripts/review-receipt.py lane --repo . --scope committed
 ```
 
-Immediately before push, check the receipt against the outgoing HEAD — with no
+Before merging, check the receipt against the outgoing HEAD — with no
 `--reviewer`, so the receipt's own recorded classification decides which lanes
 may ship it:
 

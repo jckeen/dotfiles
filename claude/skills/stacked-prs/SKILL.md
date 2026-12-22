@@ -38,11 +38,11 @@ unknown, ask.
 
 - `gh stack push`, `submit` and `sync` push every branch of the stack in one
   push.
-- Where a pre-push hook checks review receipts, which accept only the
-  checked-out head, push one layer at a time instead: check out the layer, run
-  its required review, push that branch alone.
-- A rebase gives every layer above it a new head, so each needs its review again
-  before it is pushed.
+- Pushing needs no review. Where a layer does get one (on request, or a
+  high-risk change), check out that layer to run it: a review receipt covers
+  only the checked-out head.
+- A rebase gives every layer above it a new head, so a layer that needs a review
+  needs it again before it merges.
 
 ## Merging
 
@@ -50,6 +50,6 @@ unknown, ask.
   has a merge queue, each layer becomes a queue entry with a build of its own.
 - Land the whole stack at once. When a lower layer lands alone, GitHub replaces
   the commits of the layers above it, so a review receipt for an old head no
-  longer matches and those layers need their required review again.
+  longer matches and any layer that needs a review needs it again.
 - After a lower layer has landed alone, do not run `gh stack sync`: once the
   layer has no unpushed commits, fetch and reset it to the remote head.
