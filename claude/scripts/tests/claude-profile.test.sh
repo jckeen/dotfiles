@@ -304,6 +304,16 @@ for dir in "" "$HOME/.claude" "$HOME/.claude/"; do
   [[ "$line" != *"◆"* ]] && ok "no badge on the default account ('$dir')" || fail "no badge on the default account ('$dir')"
 done
 
+# ── cxw, the Codex sibling of ccw ────────────────────────────────────────
+# CI runs this suite; it carries the Codex one, whose directory the test
+# wiring does not enumerate for shell suites.
+if out="$(bash "$REPO_ROOT/codex/tests/codex-profile.test.sh" 2>&1)"; then
+  ok "codex-profile suite (cxw) passes"
+else
+  fail "codex-profile suite (cxw) passes"
+  printf '%s\n' "$out" | grep -E '^(FAIL|#)' || printf '%s\n' "$out" | tail -5
+fi
+
 echo ""
 echo "claude-profile: $pass passed, $failed failed"
 [ "$failed" -eq 0 ]
