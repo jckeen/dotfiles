@@ -1323,6 +1323,23 @@ if kind == 'writer':
         spec.loader.exec_module(module)
         return module
 
+    def test_delete_branch_works_beside_a_missing_worktree(self):
+        module = self.lifecycle_module()
+        gone = self.root / "gone"
+        self.run_git(self.repo, "worktree", "add", "-q", "--detach", str(gone), self.head)
+        admin = Path(self.run_git(gone, "rev-parse", "--absolute-git-dir").strip())
+        gone.rename(self.root / "elsewhere")
+        ref = "refs/heads/spare-branch"
+        self.run_git(self.repo, "branch", "spare-branch", self.head)
+        # An interrupted rebase recorded for the missing worktree still holds it.
+        (admin / "rebase-merge").mkdir()
+        (admin / "rebase-merge/head-name").write_text(ref + "\n")
+        deleted, reason = module.delete_released_branch(self.repo, ref, self.head)
+        self.assertFalse(deleted, reason)
+        self.assertIn(str(gone), reason)
+        shutil.rmtree(admin / "rebase-merge")
+        self.assertEqual(module.delete_released_branch(self.repo, ref, self.head), (True, None))
+
     def test_delete_branch_refuses_a_ref_a_rebase_or_bisect_still_holds(self):
         module = self.lifecycle_module()
         spare = self.root / "spare"
