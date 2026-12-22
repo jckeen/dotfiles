@@ -438,6 +438,36 @@ check "#701 check-claude.sh names the relative DOTFILES_DEV_DIR it refuses" \
   'grep -Fq "DOTFILES_DEV_DIR must be an absolute path" <<< "$refuse_out"'
 check "#701 check-claude.sh does not reach the orphan sweep on a relative DOTFILES_DEV_DIR" \
   '! grep -Fq "Checking for orphaned symlinks" <<< "$refuse_out" && grep -Fq "Checking for orphaned symlinks" <<< "$(run_checker check-claude.sh)"'
+# The orphan sweep comes well after the first repair. Exercise both retired
+# links in a real (not symlinked) miniature checkout and disposable HOME.
+heal_root="$(cd "$ISO" && pwd -P)" || exit 1
+heal_root="$heal_root/heal845"
+heal_repo="$heal_root/dotfiles"
+heal_home="$heal_root/home"
+mkdir -p "$heal_repo/claude/scripts" "$heal_home/.claude/skills/fable-mode" || exit 1
+cp "$REPO_ROOT"/{check-claude.sh,lib-checks.sh,lib-symlinks.sh} "$heal_repo/" || exit 1
+cp "$REPO_ROOT"/claude/scripts/retired-skill-links.{sh,py} "$heal_repo/claude/scripts/" || exit 1
+: > "$heal_repo/claude/nolink.txt"
+for retired in skills/fable-mode/SKILL.md FABLE.md; do
+  ln -s "$heal_repo/claude/$retired" "$heal_home/.claude/$retired" || exit 1
+done
+run_heal845() {
+  env -i PATH="$CLEAN_PATH" HOME="$heal_home" TERM=dumb LC_ALL=C DOTFILES_DEV_DIR="$1" \
+    "$heal_repo/check-claude.sh" --heal 2>&1
+}
+heal_rc=0
+heal_out="$(run_heal845 relative/dir)" || heal_rc=$?
+check "#845 --heal refuses the invalid override" \
+  '[ "$heal_rc" -ne 0 ] && grep -Fq "DOTFILES_DEV_DIR must be an absolute path" <<< "$heal_out"'
+for retired in skills/fable-mode/SKILL.md FABLE.md; do
+  check "#845 invalid override preserves $retired" \
+    '[ "$(readlink "$heal_home/.claude/$retired")" = "$heal_repo/claude/$retired" ]'
+done
+heal_out="$(run_heal845 "$ISO/empty")"
+for retired in skills/fable-mode/SKILL.md FABLE.md; do
+  check "#845 valid override retires $retired" \
+    '[ ! -L "$heal_home/.claude/$retired" ] && [ ! -e "$heal_home/.claude/$retired" ] && grep -Fq "RETIRED  .claude/$retired" <<< "$heal_out"'
+done
 check "#701 check-codex.sh explicit CODEX_MEMORY_REPO wins over DOTFILES_DEV_DIR" \
   'grep -Fq "AGENTS.local.md" <<< "$(run_checker check-codex.sh DOTFILES_DEV_DIR="$ISO/empty" CODEX_MEMORY_REPO="$FAKE_DEV/codex-memory")"'
 check "#701 check-antigravity.sh explicit AGY_MEMORY_REPO wins over DOTFILES_DEV_DIR" \

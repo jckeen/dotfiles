@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pre-push — verify review evidence and scan outgoing commits for secrets.
+# pre-push — scan outgoing commits for secrets.
 #
 # Installed by setup.sh as a symlink at <git-dir>/hooks/pre-push for this
 # repo. CI runs gitleaks too, but a secret is public the moment it's pushed —
@@ -12,31 +12,8 @@
 # to allowlist):
 #   GITLEAKS_SKIP=1 git push
 set -uo pipefail
-# Validate and scan the objects Git will transmit, never local replacements.
+# Scan the objects Git will transmit, never local replacements.
 export GIT_NO_REPLACE_OBJECTS=1
-
-# Preserve path bytes from line-oriented filesystem and Git commands.
-hook_source="${BASH_SOURCE[0]}"
-while [ -L "$hook_source" ]; do
-  hook_dir="$(dirname "$hook_source" && printf .)" || exit 1
-  hook_dir=${hook_dir%$'\n.'}
-  hook_dir="$(cd -P -- "$hook_dir" && pwd && printf .)" || exit 1
-  hook_dir=${hook_dir%$'\n.'}
-  hook_source="$(readlink "$hook_source" && printf .)" || exit 1
-  hook_source=${hook_source%$'\n.'}
-  case "$hook_source" in /*) ;; *) hook_source="$hook_dir/$hook_source" ;; esac
-done
-hook_dir="$(dirname "$hook_source" && printf .)" || exit 1
-hook_dir=${hook_dir%$'\n.'}
-source_root="$(cd -P -- "$hook_dir/.." && pwd && printf .)" || exit 1
-source_root=${source_root%$'\n.'}
-receipt_checker="$source_root/claude/scripts/review-receipt.py"
-repo_root="$(git rev-parse --show-toplevel && printf .)" || exit 1
-repo_root=${repo_root%$'\n.'}
-receipt_base=()
-if [ -n "${REVIEW_RECEIPT_BASE:-}" ]; then
-  receipt_base=(--base "$REVIEW_RECEIPT_BASE")
-fi
 
 scan=true
 if [ "${GITLEAKS_SKIP:-0}" = "1" ]; then
@@ -57,14 +34,10 @@ status=0
 while read -r _local_ref local_sha _remote_ref remote_sha; do
   # Deleting a remote ref pushes no commits.
   [ "$local_sha" = "$zero" ] && continue
-  # Annotated tags arrive as tag object IDs; receipts cover their commit.
-  if ! commit_sha="$(git rev-parse --verify --quiet --end-of-options "${local_sha}^{commit}")"; then
+  # Annotated tags arrive as tag object IDs; one that leads to no commit has
+  # no history to scan.
+  if ! git rev-parse --verify --quiet --end-of-options "${local_sha}^{commit}" >/dev/null; then
     echo "[pre-push] BLOCKED: outgoing ref does not identify a commit." >&2
-    status=1
-    continue
-  fi
-  if ! python3 "$receipt_checker" check --repo "$repo_root" --head "$commit_sha" "${receipt_base[@]}"; then
-    echo "[pre-push] BLOCKED: outgoing commit has no current review evidence. Run a required review gate before pushing." >&2
     status=1
     continue
   fi

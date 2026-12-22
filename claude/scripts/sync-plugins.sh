@@ -106,7 +106,13 @@ sync_selection() {
 # removals so a failed launch cannot silently lose them.
 selection_unknown=0
 if ! selected_services="$(sync_selection)" || [[ -z "$selected_services" ]]; then
-  echo "✘ Cannot read the agent service selection; fix it with setup.sh --select-services" >&2
+  {
+    printf '✘ Cannot read the agent service selection: %q\n' "$(services_config_path)"
+    echo '  Check file and parent directory access first. If damaged, back up the file before editing.'
+    echo '  Replace damaged contents with one plain text line: services= followed by only your chosen'
+    echo '  service names, comma-separated (claude, codex, antigravity). Do not delete the file:'
+    echo '  a missing selection defaults to all services. Then retry sync-plugins.sh.'
+  } >&2
   selection_unknown=1
 elif [[ ",$selected_services," != *,claude,* ]]; then
   exit 0

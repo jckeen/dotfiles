@@ -42,9 +42,12 @@
 # Usage:
 #   review-and-push.sh /path/to/repo              # interactive (prompts before push)
 #   review-and-push.sh /path/to/repo --auto-push   # push automatically if safe
+#   REVIEW_LANE=codex review-and-push.sh /path/to/repo --claim 'claim' --repro 'check'
+#   Review context flags require explicit Codex. A passing gate records the
+#   normal review receipt, but this invocation does not publish issues or push.
 #
 # Exit status:
-#   0  pushed, or declined at the confirmation prompt
+#   0  pushed, stopped after a successful requested review, or declined at confirmation
 #   1  refused or failed (dirty tree, tests, gate error, receipt, push); also
 #      an Antigravity exit 3 that REVIEW_LANE_FALLBACK=block or an unavailable
 #      Codex lane refuses to fall back from
@@ -66,16 +69,76 @@ source "$SCRIPT_DIR/common.sh"
 # shellcheck source=gate-lib.sh
 source "$SCRIPT_DIR/gate-lib.sh"
 
+# Argument values can contain non-UTF-8 bytes. Match ASCII whitespace without
+# asking the caller's locale to decode bytes we intend to pass through.
+gate_has_argument_value() {
+  local LC_ALL=C
+  [[ "$1" == *[![:space:]]* ]]
+}
+
 AUTO_PUSH=false
 
-# Extended parse_args to handle --auto-push
+# Keep review context as literal argv; do not reinterpret it as wrapper options.
 FILTERED_ARGS=()
-for arg in "$@"; do
-  case "$arg" in
+REVIEW_CONTEXT_ARGS=()
+CLAIM_SEEN=false
+REPRO_SEEN=false
+REPO_COUNT=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --auto-push) AUTO_PUSH=true ;;
-    *) FILTERED_ARGS+=("$arg") ;;
+    --full-auto) FILTERED_ARGS+=("$1") ;;
+    --log-dir|--max-turns)
+      case "${2-}" in
+        ""|-*) echo "error: $1 requires a value" >&2; exit 1 ;;
+      esac
+      FILTERED_ARGS+=("$1" "$2")
+      shift
+      ;;
+    --claim|--repro)
+      value="${2-}"
+      case "${value%%=*}" in
+        --claim|--repro|--base|--committed|--uncommitted|--clean-worktree|--file-issues|--no-issues|--dry-run|--require|--auto-push|--full-auto|--log-dir|--max-turns|-h|--help)
+          echo "error: $1 requires a value" >&2; exit 1 ;;
+      esac
+      if ! gate_has_argument_value "$value"; then
+        echo "error: $1 requires a value" >&2; exit 1
+      fi
+      if [[ "${REVIEW_LANE:-}" != codex ]]; then
+        echo "error: $1 requires explicit REVIEW_LANE=codex" >&2; exit 1
+      fi
+      if [[ "$1" == --claim ]]; then
+        seen=$CLAIM_SEEN
+        CLAIM_SEEN=true
+      else
+        seen=$REPRO_SEEN
+        REPRO_SEEN=true
+      fi
+      if [[ "$seen" == true ]]; then
+        echo "error: $1 may only be supplied once" >&2; exit 1
+      fi
+      REVIEW_CONTEXT_ARGS+=("$1" "$value")
+      shift
+      ;;
+    -*) echo "error: unknown option $1 (use ./ for dash-prefixed paths)" >&2; exit 1 ;;
+    *)
+      REPO_COUNT=$((REPO_COUNT + 1))
+      FILTERED_ARGS+=("$1")
+      ;;
   esac
+  shift
 done
+if [[ "$REPO_COUNT" -ne 1 ]]; then
+  echo "error: specify exactly one repository path" >&2
+  exit 1
+fi
+if [[ "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
+  if [[ "$AUTO_PUSH" == true ]]; then
+    echo "error: --claim and --repro stop after review; do not combine with --auto-push" >&2
+    exit 1
+  fi
+  REVIEW_CONTEXT_ARGS=(--no-issues "${REVIEW_CONTEXT_ARGS[@]}")
+fi
 parse_args "${FILTERED_ARGS[@]}"
 
 # cd does not override inherited repository/index/object routing. A routed
@@ -508,14 +571,14 @@ fi
 # itself as supplementary, while the receipt check (which recomputes the
 # ordinary classification) still ships it — the forced full pass would be
 # honoured by the gate's message and by nothing else.
-if [[ "${GATE_FORCE_FULL:-0}" == "1" ]]; then
+if [[ "${GATE_FORCE_FULL:-0}" == "1" || "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
   REQUIRED_LANE=codex
 fi
 DISPATCH_LANE=$(gate_select_lane "$REQUIRED_LANE") || exit 1
 
 run_review_gate() {
   case "$1" in
-    codex)       "$SCRIPT_DIR/codex-review-gate.sh" --require --committed ;;
+    codex)       "$SCRIPT_DIR/codex-review-gate.sh" --require --committed ${REVIEW_CONTEXT_ARGS[@]+"${REVIEW_CONTEXT_ARGS[@]}"} ;;
     antigravity) "$SCRIPT_DIR/antigravity-review-gate.sh" --require --committed ;;
     *)           echo "error: unknown review lane '$1'." >&2; return 1 ;;
   esac
@@ -594,8 +657,21 @@ else
     run_review_gate codex || REVIEW_GATE_RC=$?
   fi
 fi
+check_dispatched_receipt() {
+  python3 "$SCRIPT_DIR/review-receipt.py" check --repo "$REPO_DIR" --head "$REVIEWED_HEAD" \
+    --reviewer "$DISPATCH_LANE"
+}
+
 [[ "$REVIEW_GATE_RC" -eq 0 ]] || exit "$REVIEW_GATE_RC"
 check_review_target
+if [[ "$CLAIM_SEEN" == true || "$REPRO_SEEN" == true ]]; then
+  if ! check_dispatched_receipt; then
+    echo "error: no valid Codex receipt after requested review; nothing pushed" >&2
+    exit 1
+  fi
+  echo "Requested Codex review passed and receipt verified; nothing pushed."
+  exit 0
+fi
 
 if [[ "$AUTO_PUSH" != "true" ]]; then
   # Without a terminal `read -p` prints no prompt and fails at end of input, and
@@ -627,7 +703,6 @@ check_destination
 # enforces the ADR-0008 requirement AND additionally requires the gate this run
 # performed to still be approved: a stronger lane that ran and then lost its
 # approval must not be able to ship on a weaker lane's older receipt.
-python3 "$SCRIPT_DIR/review-receipt.py" check --repo "$REPO_DIR" --head "$REVIEWED_HEAD" \
-  --reviewer "$DISPATCH_LANE"
+check_dispatched_receipt
 git push --no-follow-tags "${PUSH_CREATION_LEASE[@]}" -- "$PUSH_URL" "$REVIEWED_HEAD:$BRANCH_REF"
 echo "Pushed."

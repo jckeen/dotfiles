@@ -45,9 +45,9 @@ class ShippingTests(unittest.TestCase):
             # around ONE gate, and the staged scripts directory only carries a
             # Codex gate. Pin the lane so those boundaries are what is being
             # measured; lane selection itself is covered by
-            # review-and-push.test.sh and pre-push-receipt.test.sh. Escalation
-            # to codex is always permitted (ADR-0008), so this cannot mask a
-            # lane the wrapper would have refused.
+            # review-and-push.test.sh. Escalation to codex is always permitted
+            # (ADR-0008), so this cannot mask a lane the wrapper would have
+            # refused.
             REVIEW_LANE="codex",
         )
         for key in list(self.env):
@@ -57,7 +57,6 @@ class ShippingTests(unittest.TestCase):
                 or key
                 in (
                     "GITLEAKS_SKIP",
-                    "REVIEW_RECEIPT_BASE",
                     "CODEX_GATE_TIMEOUT",
                     "REVIEW_LANE_FALLBACK",
                     "REVIEW_LANE_NOTE",
@@ -105,6 +104,7 @@ sys.exit(0 if head == os.environ["VALID_HEAD"] and os.environ.get("RECEIPT_FAIL"
             self.scripts / "codex-review-gate.sh",
             """#!/bin/bash
 printf 'gate\\n' >> "$CALLS"
+printf '%s\\0' "$@" > "$CALLS.gate-args"
 if [ "${SWITCH_BRANCH:-0}" = 1 ]; then git switch -qc another-feature; fi
 if [ "${DIRTY_DURING_REVIEW:-0}" = 1 ]; then echo changed-during-review >> code.txt; fi
 exit "${GATE_RC:-0}"
@@ -162,151 +162,112 @@ exit "${SCAN_RC:-0}"
     def run_hook(self, refs=None):
         return self.command("bash", [str(self.hook)], self.ref() if refs is None else refs)
 
-    def record_real_review(self, base="main"):
-        shutil.copy2(ROOT / "claude/scripts/review-receipt.py", self.scripts / "review-receipt.py")
-        helper = str(self.scripts / "review-receipt.py")
-        begun = self.command(
-            "python3",
-            [
-                helper,
-                "begin",
-                "--repo",
-                str(self.repo),
-                "--base",
-                base,
-                "--scope",
-                "committed",
-                "--reviewer",
-                "codex",
-            ],
-        )
-        self.assertEqual(begun.returncode, 0, begun.stderr)
-        output = self.root / "review.json"
-        output.write_text('{"verdict":"approve","findings":[]}')
-        completed = self.command(
-            "python3",
-            [
-                helper,
-                "complete",
-                "--snapshot",
-                str(Path(begun.stdout.strip()) / "snapshot.json"),
-                "--outcome",
-                "passed",
-                "--output",
-                str(output),
-            ],
-        )
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-
-    def test_annotated_tag_requires_a_reviewed_current_commit(self):
-        self.record_real_review()
-        self.command("git", ["tag", "-a", "reviewed", "-m", "release", self.head])
-        tag = self.command("git", ["rev-parse", "refs/tags/reviewed"]).stdout.strip()
-        result = self.run_hook(f"refs/tags/reviewed {tag} refs/tags/reviewed {ZERO}\n")
+    def test_annotated_tag_must_lead_to_a_commit(self):
+        self.command("git", ["tag", "-a", "release", "-m", "release", self.head])
+        good = self.command("git", ["rev-parse", "refs/tags/release"]).stdout.strip()
+        result = self.run_hook(f"refs/tags/release {good} refs/tags/release {ZERO}\n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.command("git", ["tag", "-a", "unreviewed", "-m", "older release", self.base])
-        tag = self.command("git", ["rev-parse", "refs/tags/unreviewed"]).stdout.strip()
-        self.assertNotEqual(
-            self.run_hook(f"refs/tags/unreviewed {tag} refs/tags/unreviewed {ZERO}\n").returncode, 0
-        )
-        reviewed_tag = self.command("git", ["rev-parse", "refs/tags/reviewed"]).stdout.strip()
-        replaced = self.command("git", ["replace", tag, reviewed_tag])
-        self.assertEqual(replaced.returncode, 0, replaced.stderr)
-        self.assertNotEqual(
-            self.run_hook(f"refs/tags/unreviewed {tag} refs/tags/unreviewed {ZERO}\n").returncode, 0
-        )
+        self.assertEqual(self.events(), ["scan"])
         blob = self.command("git", ["rev-parse", "HEAD:code.txt"]).stdout.strip()
         self.command("git", ["tag", "-a", "blob", "-m", "non-commit", blob])
         tag = self.command("git", ["rev-parse", "refs/tags/blob"]).stdout.strip()
-        self.assertNotEqual(
-            self.run_hook(f"refs/tags/blob {tag} refs/tags/blob {ZERO}\n").returncode, 0
-        )
+        refs = f"refs/tags/blob {tag} refs/tags/blob {ZERO}\n"
+        self.assertNotEqual(self.run_hook(refs).returncode, 0)
+        # A local replacement cannot stand in for the object Git would send.
+        replaced = self.command("git", ["replace", tag, good])
+        self.assertEqual(replaced.returncode, 0, replaced.stderr)
+        self.assertNotEqual(self.run_hook(refs).returncode, 0)
+        self.assertEqual(self.events(), ["scan"])
 
-    def test_hook_checks_receipt_before_scan(self):
+    def test_hook_scans_each_outgoing_ref_without_a_receipt(self):
+        self.env["RECEIPT_FAIL"] = "1"
+        result = self.run_hook(self.ref() + self.ref(self.base, "other"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events(), ["scan", "scan"])
+
+    def test_skipped_or_missing_scanner_does_not_block(self):
+        self.env["GITLEAKS_SKIP"] = "1"
+        self.assertEqual(self.run_hook().returncode, 0)
+        del self.env["GITLEAKS_SKIP"]
+        (self.bin / "gitleaks").unlink()
         result = self.run_hook()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(self.events()[0])[0], "receipt")
-        self.assertIn(self.head, json.loads(self.events()[0]))
-        self.assertIn("scan", self.events())
-
-    def test_hook_checks_each_outgoing_ref(self):
-        result = self.run_hook(self.ref() + self.ref(self.base, "other"))
-        self.assertNotEqual(result.returncode, 0)
-        receipts = [json.loads(line) for line in self.events() if line.startswith("[")]
-        self.assertEqual(len(receipts), 2)
-        self.assertIn(self.base, receipts[1])
-
-    def test_hook_accepts_only_the_explicitly_selected_review_base(self):
-        # A receipt covers merge_base..HEAD (#680). A sibling ref with the same
-        # merge base as the push target names the same reviewed diff, so the
-        # default base accepts it ...
-        tree = self.command("git", ["rev-parse", "main^{tree}"]).stdout.strip()
-        release = self.command(
-            "git", ["commit-tree", tree, "-p", self.base], "release\n"
-        ).stdout.strip()
-        self.command("git", ["update-ref", "refs/heads/release", release])
-        self.record_real_review("release")
-        same_diff = self.run_hook()
-        self.assertEqual(same_diff.returncode, 0, same_diff.stderr)
-        # ... while a base that already contains HEAD reviewed a narrower diff
-        # than pushing HEAD to main would add, and only naming that base accepts.
-        narrow = self.command(
-            "git", ["commit-tree", tree, "-p", self.head], "narrow\n"
-        ).stdout.strip()
-        self.command("git", ["update-ref", "refs/heads/narrow", narrow])
-        self.record_real_review("narrow")
-        self.assertNotEqual(self.run_hook().returncode, 0)
-        self.env["REVIEW_RECEIPT_BASE"] = "narrow"
-        accepted = self.run_hook()
-        self.assertEqual(accepted.returncode, 0, accepted.stderr)
-        self.env["REVIEW_RECEIPT_BASE"] = "main"
-        self.assertNotEqual(self.run_hook().returncode, 0)
-        self.env["REVIEW_RECEIPT_BASE"] = "missing-base"
-        self.assertNotEqual(self.run_hook().returncode, 0)
-        self.env["REVIEW_RECEIPT_BASE"] = "narrow"
-        (self.repo / "code.txt").write_text("unreviewed edit\n")
-        self.assertNotEqual(self.run_hook().returncode, 0)
-
-    def test_skip_scanner_cannot_skip_receipt(self):
-        self.env.update(GITLEAKS_SKIP="1", RECEIPT_FAIL="1")
-        self.assertNotEqual(self.run_hook().returncode, 0)
-        self.assertTrue(any("receipt" in line for line in self.events()))
-
-    def test_missing_scanner_cannot_skip_receipt(self):
-        (self.bin / "gitleaks").unlink()
-        self.env["RECEIPT_FAIL"] = "1"
-        self.assertNotEqual(self.run_hook().returncode, 0)
-
-    def test_missing_helper_blocks(self):
-        (self.scripts / "review-receipt.py").unlink()
-        self.assertNotEqual(self.run_hook().returncode, 0)
-
-    def test_deletion_does_not_require_review(self):
-        (self.scripts / "review-receipt.py").unlink()
-        self.assertEqual(self.run_hook(self.ref(ZERO)).returncode, 0)
+        self.assertIn("gitleaks not found", result.stderr)
         self.assertEqual(self.events(), [])
 
-    def test_hook_resolves_installed_symlink(self):
-        installed = self.repo / ".git/hooks/pre-push"
-        installed.symlink_to(self.hook)
-        result = self.command("bash", [str(installed)], self.ref())
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(any("receipt" in line for line in self.events()))
+    def test_deletion_is_not_scanned(self):
+        self.assertEqual(self.run_hook(self.ref(ZERO)).returncode, 0)
+        self.assertEqual(self.events(), [])
 
     def test_scanner_failure_still_blocks(self):
         self.env["SCAN_RC"] = "1"
         self.assertNotEqual(self.run_hook().returncode, 0)
 
-    def run_wrapper(self, auto=True, stdin=None):
+    def run_wrapper(self, auto=True, stdin=None, options=()):
         return self.command(
             "bash",
             [
                 str(self.scripts / "review-and-push.sh"),
                 str(self.repo),
                 *(["--auto-push"] if auto else []),
+                *options,
             ],
             stdin,
         )
+
+    def test_wrapper_forwards_literal_codex_review_context_without_skipping(self):
+        options = ["--claim", "quotes ' and spaces", "--repro", 'printf "%s" "two words"']
+        for lane in ("any", "antigravity", "codex"):
+            with self.subTest(lane=lane):
+                self.env["LANE_REQUIRED"] = lane
+                self.env["GATE_RC"] = "2"
+                capture = self.root / "calls.gate-args"
+                capture.unlink(missing_ok=True)
+                result = self.run_wrapper(auto=False, options=options)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(
+                    capture.read_text().split("\0")[:-1],
+                    ["--require", "--committed", "--no-issues", *options],
+                )
+        self.assertNotIn("push", self.events())
+
+    def test_requested_review_does_not_push_even_with_confirmation_input(self):
+        result = self.run_wrapper(auto=False, stdin="Y\n", options=["--claim", "check"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("receipt verified; nothing pushed", result.stdout)
+        self.assertNotIn("push", self.events())
+        rejected = self.run_wrapper(options=["--claim", "check"])
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("do not combine with --auto-push", rejected.stderr)
+        self.assertNotIn("push", self.events())
+
+    def test_requested_review_requires_valid_receipt_even_when_gate_exits_zero(self):
+        self.env["RECEIPT_FAIL"] = "1"
+        result = self.run_wrapper(auto=False, options=["--repro", "check"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no valid Codex receipt", result.stderr)
+        self.assertNotIn("receipt verified", result.stdout)
+        self.assertNotIn("push", self.events())
+
+    def test_wrapper_rejects_ambiguous_review_context(self):
+        for options, diagnostic in (
+            (["--claim"], "--claim requires a value"),
+            (["--claim", "--repro=command"], "--claim requires a value"),
+            (["--repro", "--auto-push"], "--repro requires a value"),
+            (["--claim", " "], "--claim requires a value"),
+            (["--claim", "first", "--claim", "second"], "--claim may only be supplied once"),
+            (["--claim", "first", str(self.root)], "specify exactly one repository path"),
+        ):
+            with self.subTest(options=options):
+                result = self.run_wrapper(auto=False, options=options)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(diagnostic, result.stderr)
+        self.env["REVIEW_LANE"] = "auto"
+        self.assertIn(
+            "requires explicit REVIEW_LANE=codex",
+            self.run_wrapper(options=["--claim", "claim"]).stderr,
+        )
+        self.assertEqual(self.events(), [])
 
     def test_common_parser_preserves_repository_path_and_other_options(self):
         for suffix in (" ", "\n"):

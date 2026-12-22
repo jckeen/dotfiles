@@ -439,7 +439,7 @@ if [[ "$GATE_REQUIRED_LANE" == codex ]]; then
     yellow "  Risk surfaces:"
     sed 's/^/    /' <<<"$GATE_RISK_PATHS"
   fi
-  yellow "  This receipt is a second opinion; it will NOT satisfy the pre-push"
+  yellow "  This receipt is a second opinion; it will NOT satisfy the shipping"
   yellow "  receipt check. Run codex-review-gate.sh --require to ship (ADR-0008)."
 fi
 

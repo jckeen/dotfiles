@@ -300,7 +300,8 @@ jobs:
             CFLAGS="$bash32_cflags" \
             CFLAGS_FOR_BUILD="$bash32_cflags"
           rm -f y.tab.c y.tab.h
-          make YACC="bison -y" -j"$(nproc)"
+          # Not parallel: the 3.2 makefiles can race (#863).
+          make YACC="bison -y"
           mkdir -p ~/.local/bash32
           install -m 0755 bash ~/.local/bash32/bash
 
@@ -402,11 +403,19 @@ jobs:
           python3 claude/scripts/tests/review-receipt.test.py
           python3 claude/scripts/tests/workflow-shipping.test.py
           python3 claude/scripts/tests/workflow-shipping-rewrites.test.py
-      # ADR-0008: the pre-push hook must refuse a receipt whose lane ranks below
-      # what the diff requires. Drives the real hook over a local bare origin.
-      - name: pre-push receipt lane enforcement
+      # The pre-push hook blocks a real secret and asks for no review receipt.
+      # The suite needs the real gitleaks, at the version setup.sh pins.
+      - name: pre-push secret scan
         if: ${{ !cancelled() && matrix.shard == 'receipts' }}
-        run: claude/scripts/tests/pre-push-receipt.test.sh
+        run: |
+          version="$(sed -n 's/^GITLEAKS_VERSION="\(.*\)"$/\1/p' setup.sh)"
+          asset="gitleaks_${version}_linux_x64.tar.gz"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${version}"
+          tools="$(mktemp -d)"
+          curl -fsSL "$base/$asset" -o "$tools/$asset"
+          curl -fsSL "$base/gitleaks_${version}_checksums.txt" -o "$tools/checksums.txt"
+          (cd "$tools" && grep -F "  $asset" checksums.txt | sha256sum -c - && tar -xzf "$asset" gitleaks)
+          PATH="$tools:$PATH" claude/scripts/tests/pre-push-receipt.test.sh
 
       # ── shard: gates ─────────────────────────────────────────────────
       # The Codex gate and the shipping wrapper that dispatches it.
@@ -520,6 +529,7 @@ jobs:
         run: |
           python3 claude/scripts/tests/capability-parity.test.py
           python3 claude/scripts/tests/workflow-invariants.test.py
+          python3 claude/scripts/tests/plugin-manifest.test.py
           python3 claude/scripts/check-capability-parity.py
 
       - name: orchestrate review packet

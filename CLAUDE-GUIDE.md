@@ -79,16 +79,17 @@ Plan → Build → Verify → Simplify → Review → Log → Handoff
 > and fragments are folded into `CHANGELOG.md` by hand at release time — see
 > [`claude/scripts/README.md`](claude/scripts/README.md).
 
-> **Push-time Codex gate:** `commit-push-pr` runs a local Codex review
+> **Codex review gate:** `commit-push-pr` runs a local Codex review
 > (`codex-review-gate.sh` → `codex exec --output-schema`, structured JSON over
 > a gate-computed, injection-fenced diff) between staging and commit. It
-> **blocks the push on critical/high/medium findings** and **files a GitHub
-> issue per low finding** so nothing is lost. The reviewer maps every path that
+> **fails on critical/high/medium findings** and prints low ones; add
+> `--file-issues` to post those to GitHub. `git push` itself does not require
+> a review: the pre-push hook runs only the secret scan. The reviewer maps every path that
 > depends on a changed contract and reports each place a defect occurs; a
 > review that says it did not examine the whole change is **not an approval**
 > (#787). Adversarial mode:
 > `--claim "<claim>" --repro "<cmd>"` makes the reviewer refute a specific
-> claim. The merge gate is that Codex review **+ CI green** (ADR-0003). If
+> claim. Merging depends on **CI green**. If
 > Codex can't run it degrades open (won't wedge a push); set
 > `CODEX_GATE_REQUIRED=1` to hard-require it. Diffs touching the reviewer's
 > own instruction files (AGENTS*.md / codex/) fail closed toward the
@@ -118,6 +119,8 @@ Plan → Build → Verify → Simplify → Review → Log → Handoff
 | `/branch-hygiene` | Audit and clean up stale git branches |
 | `/jj` | Drive jujutsu (jj) for single-agent work; worktrees for multi-agent |
 | `/review-gates` | Multi-agent review-gate mechanics: lane selection, handoff payload, verdict persistence |
+| `/ci-cost` | Hosted CI budget: one full suite per merge, when a job may be skipped |
+| `/stacked-prs` | `gh stack` mechanics: when to stack, publishing and merging layers, force-push rules |
 | `/session-retro` | Retro that proposes improvements to your skills (fires on "thanks", or run it) |
 | `/session-retro --review` | Walk the unread proposals unattended retros left in `~/.claude/retro-proposals/` |
 | `/drift-sweep` | Bootstrap a repo's doc contract; audit doc drift vs issues/PRs/worktrees |
@@ -214,7 +217,7 @@ is present but not registered — the drift that once left every hook inert.
 |------|---------|:-----:|-------------|
 | `SymlinkRepair.hook.ts` | SessionStart (FIRST) | ✅ | Re-links missing dotfiles→`~/.claude/` symlinks (hooks/scripts/agents per file; each skill as one directory link, converting the old per-file layout by moving the old directory whole into `~/.claude/.migrated-skill-dirs/`, never deleting; an archived entry is safe to delete by hand only if `check-claude` does not flag it `KEPT`) every session — incl. **resume** — when new files land and `setup.sh` hasn't re-run; advisory, never clobbers |
 | `StripProjectPermissions.hook.ts` | SessionStart | ✅ | Strips project-level permission overrides that fight global settings |
-| `HygieneStatus.hook.sh` | SessionStart | ✅ | Surfaces branch-hygiene drift from the daily systemd timer |
+| `HygieneStatus.hook.sh` | SessionStart | ✅ | Surfaces branch-hygiene drift from the daily systemd timer. Like the retro and operator-queue reminders and the plugin install advice, it prints nothing in a headless session (`claude -p`, the Agent SDK) |
 | `PluginDriftCheck.hook.ts` | SessionStart, UserPromptSubmit | SessionStart ✅; UserPromptSubmit: `check-hooks-wired.sh` reports | Diffs **user-scope** installed plugins against `claude/plugins.txt`; points at `sync-plugins.sh` if anything's missing. A plugin of a deselected agent service (`lib-services.sh`, shared with `sync-plugins.sh`) is not drift; an unreadable selection reports everything and says so. `--scope project` and `--scope local` plugins belong to their checkout and are ignored in both directions; `setup.sh` and `sync-plugins.sh` apply the same rule. Also names every installed plugin (cache, relative-path plugins loaded in place from a local-path marketplace, claude.ai synced, `~/.claude/skills` and the project's `.claude/skills`) that ships a **mod** — a `"modules"` key in its `hooks/hooks.json` — unless a `# mods-ok: <id>` line in `plugins.txt` allowlists it (a project `.claude/skills` mod is always named, since a cloned repo could reuse an allowlisted name). A plugin whose `hooks.json`, `plugin.json` or `marketplace.json` exists but can't be parsed (or isn't a regular file of at most 1 MiB) is named as unverifiable rather than skipped. Every local-marketplace catalog entry is scanned, enabled or not, and the project is the hook input's `cwd` (it follows `--worktree`) plus `$CLAUDE_PROJECT_DIR`. A printed id that needed sanitizing (or is over 300 characters) is shown with its allowlist key `sha256:<first 16 hex of the SHA-256 of the raw id's UTF-16LE code units>`, and only that key allowlists it (#648). On UserPromptSubmit it stats every path the last scan read and rescans only when one changed, naming just the mods this session was not yet told about, a project mod per checkout (#618, #705). Hook input too large to parse takes this cheap path, never the SessionStart report (#705). Best-effort and advisory, not a security boundary — see below |
 | `conventional-commit.sh` | PreToolUse (`Bash`) | ✅ | Enforces `type: description` commit format on Claude's commits. Extracts the message with POSIX `awk`/`sed` (no `grep -P`, so it works on macOS), reads a quoted message that spans lines, and validates the first non-blank line; a commit whose `-m` message it cannot read is denied |
 | `format-on-edit.sh` | PostToolUse (`Edit\|Write`) | ✅ | Auto-formats edited files — **project-gated**: runs a formatter only where the project opts in (local prettier, or a black/rustfmt/gofmt config). No global fallback, so docs and non-configured repos are never reformatted |

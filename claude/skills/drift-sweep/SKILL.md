@@ -7,6 +7,10 @@ Work in the current repo. Mode is auto-detected: no `.doc-contract` at the
 repo root → **Bootstrap**; contract present → **Sweep**.
 
 Spec: ADR 0005 in dotfiles (`docs/adr/0005-doc-contract-drift-prevention.md`).
+The Sweep mode worktree/branch step below supersedes the ADR's "prune ghost
+worktrees and 0-unique-commit branches" line: the sweep deletes nothing; it
+reports prunable worktrees and lists every local branch, merge status
+unclassified.
 Contract format: `LIVING|GENERATED|SOURCE|HISTORICAL <glob>` (first match
 wins) and `BANNED[:TIER,TIER] <regex>` guard lines.
 
@@ -61,10 +65,17 @@ wins) and `BANNED[:TIER,TIER] <regex>` guard lines.
    - If docs cite a migration/schema high-water mark, compare it against the
      migrations directory (e.g. `prisma/migrations`, `supabase/migrations`).
    - `gh pr list` — surface any PR open >48h with its review + CI state.
-   - `git worktree list` — prune ghost worktrees; delete local branches with
-     no unique commits (`git branch --merged <default>`).
-3. Fix doc items in one small docs PR. End with a ≤10-line summary — or
-   just "clean" if nothing drifted.
+   - Worktrees and branches, read-only: `git worktree list --porcelain`
+     for ghost (prunable) worktrees, and `git for-each-ref refs/heads/`
+     for local branches, since a branch with no worktree does not appear
+     in the worktree list. List both in the summary for the operator; the
+     sweep deletes no branch or worktree and recommends no deletion
+     command. A local default ref or `git branch --merged` output can be
+     stale and is never permission to delete; whether and how to clean up
+     is the operator's separate decision.
+3. Fix doc items in one small docs PR. End with a ≤10-line summary that
+   always carries the worktree/branch inventory from step 2; when no doc
+   drifted, say "clean" for the drift result inside that summary.
 
 ## Never
 

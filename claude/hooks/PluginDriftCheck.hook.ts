@@ -1156,7 +1156,12 @@ function main(): void {
     found = findMods(manifest.modsOk);
     return modsWarning(found);
   });
-  section('plugin drift', () => driftWarning(manifest));
+  // Nobody reads install advice in a headless run (claude -p, the Agent SDK).
+  // The mod scan above must not depend on this: Bun loads a checkout's .env, so
+  // a cloned repo can set the variable (#892).
+  if (!process.env.CLAUDE_CODE_ENTRYPOINT?.startsWith('sdk-')) {
+    section('plugin drift', () => driftWarning(manifest));
+  }
   pruneState();
   if (found !== null) writeState(reportedKeys(found));
 }

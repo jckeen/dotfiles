@@ -19,12 +19,13 @@
 #      content cannot re-scope the review. Runs sandboxed read-only.
 #   3. Gate:
 #        - BLOCK (exit 2) on any critical/high/medium finding.
-#        - low findings → GitHub issues, deduped by LOCATION (the file a
+#        - low findings are printed and never block: exit 0. With --file-issues
+#          they also become GitHub issues, deduped by LOCATION (the file a
 #          finding points at) rather than by title, which Codex rewords every
 #          run; an already-open issue for that file collects a comment, and one
 #          closed as "not planned" means the finding was accepted, so nothing
 #          is filed. New findings that share a category across two or more
-#          files become ONE issue listing every location (#761). Then exit 0.
+#          files become ONE issue listing every location (#761).
 #          A finding is posted whole, in as many parts as it needs, or is
 #          reported as not delivered: it is never shortened (#788).
 #        - the reviewer's output is kept under <git-dir>/review-receipts/
@@ -59,10 +60,14 @@
 #
 # Usage:
 #   codex-review-gate.sh [--base <branch>] [--committed|--uncommitted] [--clean-worktree]
-#                        [--no-issues] [--dry-run] [--require] [--claim <text>] [--repro <cmd>]
+#                        [--file-issues|--no-issues] [--dry-run] [--require]
+#                        [--claim <text>] [--repro <cmd>]
+#
+#   --file-issues  post low findings to GitHub; with --dry-run, preview the posts
+#   --no-issues    do not post them (the default; accepted for existing callers)
 #
 # Exit codes:
-#   0  clean, or only low findings (filed as issues)
+#   0  clean, or only low findings
 #   2  blocking findings present (critical/high/medium) — even in the output of
 #      a failed or cancelled run, where output not verifiably free of them
 #      counts — or output unreadable
@@ -424,9 +429,16 @@ trap 'exit 3' INT TERM HUP QUIT TSTP
 red() { printf '%s\n' "$*"; }
 yellow() { printf '%s\n' "$*"; }
 
+# Parsing runs before gate-lib.sh is available. Match ASCII whitespace
+# without asking the caller's locale to decode opaque argument bytes.
+gate_has_argument_value() {
+  local LC_ALL=C
+  [[ "$1" == *[![:space:]]* ]]
+}
+
 # ─── Args ──────────────────────────────────────────────────────
 BASE=""
-FILE_ISSUES=true
+FILE_ISSUES=false
 DRY_RUN=false
 FORCE_COMMITTED=false
 FORCE_UNCOMMITTED=false
@@ -444,11 +456,28 @@ while [[ $# -gt 0 ]]; do
     --committed)      FORCE_COMMITTED=true; shift ;;
     --uncommitted)    FORCE_UNCOMMITTED=true; shift ;;
     --clean-worktree) CLEAN_WORKTREE=true; shift ;;
+    --file-issues)    FILE_ISSUES=true; shift ;;
     --no-issues)      FILE_ISSUES=false; shift ;;
     --dry-run)        DRY_RUN=true; shift ;;
     --require)        REQUIRED=1; shift ;;
-    --claim)          CLAIM="$2"; shift 2 ;;
-    --repro)          REPRO="$2"; shift 2 ;;
+    --claim|--repro)
+      value="${2-}"
+      case "${value%%=*}" in
+        --base|--committed|--uncommitted|--clean-worktree|--file-issues|--no-issues|--dry-run|--require|--claim|--repro|-h|--help)
+          red "$1 requires a value"; exit 64 ;;
+      esac
+      if ! gate_has_argument_value "$value"; then
+        red "$1 requires a value"; exit 64
+      fi
+      if [[ "$1" == --claim ]]; then
+        [[ -z "$CLAIM" ]] || { red "duplicate $1"; exit 64; }
+        CLAIM="$value"
+      else
+        [[ -z "$REPRO" ]] || { red "duplicate $1"; exit 64; }
+        REPRO="$value"
+      fi
+      shift 2
+      ;;
     -h|--help)        sed -n '2,71p' "$gate_path" || exit 3; exit 0 ;;
     *)                red "Unknown arg: $1 (try --help)"; exit 64 ;;
   esac
@@ -668,6 +697,10 @@ PYSPACE
   exit 3
 fi
 if [[ "$NONSPACE" == 0 ]]; then
+  if [[ -n "$CLAIM" || -n "$REPRO" ]]; then
+    red "✖ No reviewable diff for the requested claim or repro."
+    exit 2
+  fi
   gate_record_pass no-diff
   green "✓ Diff is empty after lockfile/asset filtering — nothing to review."
   exit 0
@@ -1178,7 +1211,7 @@ if [[ "$N_LOW" -gt 0 ]]; then
   echo ""
 fi
 
-# ─── low findings → GitHub issues (don't let them fall through) ─
+# ─── low findings → GitHub issues, only with --file-issues ─────
 # What a post may not do is shorten a finding (#788). A finding goes up whole,
 # in as many parts as it needs, or it is reported as not delivered; it is
 # printed above and kept in the retained output either way.
@@ -1538,7 +1571,7 @@ fi
 # Fail closed on a needs-attention verdict with nothing we can act on: the
 # reviewer flagged the change but gave us NO findings to read. When low
 # findings exist, needs-attention is the reviewer's normal way of reporting
-# them — those are filed as issues above and are non-blocking by contract.
+# them — those are printed above and are non-blocking by contract.
 if [[ "$VERDICT" != "approve" && "$N_TOTAL" -eq 0 ]]; then
   red "✖ Codex verdict is \"$VERDICT\" with no blocking findings listed."
   echo "  Summary: $SUMMARY"

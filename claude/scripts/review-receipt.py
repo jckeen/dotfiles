@@ -2344,7 +2344,7 @@ def supersede(receipts, record, *, known_clean=False):
     A review that reaches a verdict in one lane must not leave another lane's
     older approval standing: both gates exit 2 on blocking findings WITHOUT
     recording a receipt, so the only trace of a blocked review is the claim it
-    made. githooks/pre-push calls `check` with no `--reviewer`, which accepts
+    made. A shipping `check` with no `--reviewer` accepts
     either lane's receipt, so a surviving competing approval would ship the diff
     the newest verdict rejected. Bumping the competing attempt token as well
     supersedes a review already in flight there, so the only receipt that can

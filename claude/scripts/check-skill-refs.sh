@@ -42,14 +42,6 @@ command -v jq >/dev/null 2>&1 || { yellow "jq not found — skipping skill-ref c
 [ -f "$SETTINGS" ] || { yellow "no $SETTINGS — skipping skill-ref check"; exit 0; }
 OFF=" $(jq -r '.skillOverrides // {} | to_entries[] | select(.value=="off") | .key' "$SETTINGS" | tr '\n' ' ') "
 
-# section <file> — the file, or only CLAUDE-GUIDE's "The Workflow" section.
-section() {
-  case "$1" in
-    */CLAUDE-GUIDE.md) awk '/^## /{on=($0=="## The Workflow")} on' "$1" ;;
-    *) cat "$1" ;;
-  esac
-}
-
 # units <text> — one record per sentence: "LINE<TAB>SENTENCE". Lines of one
 # paragraph or list item are joined (Markdown wraps them), then split at a
 # sentence end (. ; : ! ?) followed by a space or the end. Inside a sentence a
@@ -75,10 +67,18 @@ units() {
 flags=0
 for rel in claude/skills/orchestrate/SKILL.md claude/CLAUDE.md CLAUDE-GUIDE.md claude/MULTI-AGENT.md; do
   f="$REPO_ROOT/$rel"; [ -f "$f" ] || continue
-  text="$(section "$f")"
-  off=0; [ "$rel" = CLAUDE-GUIDE.md ] && off=$(($(grep -n '^## The Workflow$' "$f" | cut -d: -f1) - 1))
+  # Normalize before both the heading lookup and sentence parsing.
+  text="$(awk '{ sub(/\r$/, ""); print }' "$f")"
+  off=0
+  if [ "$rel" = CLAUDE-GUIDE.md ]; then
+    off=$(($(grep -n '^## The Workflow$' <<<"$text" | cut -d: -f1) - 1))
+    text="$(awk '/^## /{on=($0=="## The Workflow")} on' <<<"$text")"
+  fi
   while IFS=$'\t' read -r n cur || [ -n "$cur" ]; do
     [ -n "$cur" ] || continue
+    # Most sentences name no skill, and the walk below starts about ten
+    # processes. Both ref shapes it reports need one of these.
+    [[ "$cur" == */[a-z]* || "$cur" == *"$BT"*skill* ]] || continue
     # A slash ref is not preceded by a word char, '.', '~', ':' or '/' (paths,
     # URLs, "3/5", "changelog.d/") and not followed by '/' or a word char.
     # Every separator byte is doubled so the trailing char one match consumes

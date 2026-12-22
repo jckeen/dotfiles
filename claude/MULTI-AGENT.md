@@ -80,11 +80,12 @@ is not proof of completed review; report tier/no-diff exemptions separately.
   resolved too. If P0/P1 blockers or unapproved required reviews remain
   unresolved after 2 fix rounds, stop as blocked and escalate to the operator
   rather than merging; once required reviews, blocking threads, and CI checks
-  are clear, run `harvest-codex-comments.sh` to file optional P2/P3 polish as
-  follow-up issues and merge.
-- **Synchronous verification:** never end a turn while a test suite or review
-  gate runs in the background; execute verification commands synchronously in
-  the foreground and commit/push or write a blocker handoff before stopping.
+  are clear, list optional P2/P3 polish in the pull request, file no issues
+  for it, and merge.
+- **Verification ownership:** never finish with a test suite or review gate
+  unresolved. Run checks in the foreground; one that needs longer than 10
+  minutes may run in the background if you wait for its result. Then commit/push
+  or write a blocker handoff before stopping.
 
 ## Proportionality: gate tiers (#212) and review lanes (ADR-0008)
 
@@ -139,7 +140,8 @@ The same classifier also names the **required lane**, and the receipt carries it
 
 Lanes rank `any < antigravity < codex`, and a receipt ships a diff only when its
 lane ranks at or above the requirement — enforced by `review-receipt.py check`,
-so `githooks/pre-push` needs no lane logic of its own. Escalation is always
+which `review-and-push.sh` runs. `githooks/pre-push` does not: it runs only the
+secret scan, so a plain `git push` needs no receipt. Escalation is always
 allowed (`REVIEW_LANE=codex`); **downgrade never is** — `REVIEW_LANE=antigravity`
 on a codex-required diff is refused rather than honoured. On such a diff the
 Antigravity gate still runs and still mints its receipt, announcing itself as a
@@ -273,7 +275,8 @@ Pass the same `--base <ref>` if one was selected. Naming a lane with
 `--reviewer` narrows the check to that lane; it can never satisfy a stronger
 requirement, so use it for diagnosis rather than for shipping. Successful review
 receipts and explicit current tier/no-diff exemptions are distinct evidence.
-Missing, stale, or below-requirement evidence blocks shipping. A receipt records
+Missing, stale, or below-requirement evidence fails that check and stops
+`review-and-push.sh`; the pre-push hook does not look at it. A receipt records
 artifact review; it does not itself prove different model lineage or real
-runtime/browser verification. Never bypass hooks to evade a missing review or
-receipt.
+runtime/browser verification. Never bypass hooks, and
+report a missing review as missing.

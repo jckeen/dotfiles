@@ -626,6 +626,7 @@ for defect in missing unreadable directory fifo empty truncated legacy error exi
     missing)
       GATE="$stale/codex-review-gate.sh" check "help needs no library" 0 "Usage:" --help
       assert "bash finds help through PATH" "bash_gate_help"
+      GATE="$stale/codex-review-gate.sh" check "a missing claim value is rejected before library loading" 64 "requires a value" --claim --help
       assert "help preserves approval" "prior_receipt_valid" ;;
     unreadable)
       cp "$SCRIPT_DIR/../gate-lib.sh" "$lib" && chmod 000 "$lib" || exit 1
@@ -650,7 +651,7 @@ import sys
 
 stale, repo, home, defect = sys.argv[1:]
 result = subprocess.run(
-    [Path(stale) / "codex-review-gate.sh", "--committed", "--no-issues", "--require", "--claim", "--help"],
+    [Path(stale) / "codex-review-gate.sh", "--committed", "--no-issues", "--require", "--claim", "check startup"],
     cwd=repo, env=dict(os.environ, HOME=home, BASH_ENV=stale + "/inherited"),
     capture_output=True, timeout=10,
 )
@@ -678,6 +679,19 @@ assert "review cannot escalate out of the sandbox" "grep -A1 -x -- '-c' '$CODEX_
 # An execpolicy allow rule auto-approves a matching command with its sandbox
 # bypass, so the user's .rules files must not load either.
 assert "review loads no execpolicy rules" "grep -qx -- '--ignore-rules' '$CODEX_FAKE_DIR/argv'"
+rm -rf "$R"
+
+# Explicit review context is not a no-diff exemption.
+new_repo
+approve_clean
+check "empty diff refuses a requested claim" 2 "No reviewable diff" --committed --no-issues --claim "check it"
+for flag in --claim --repro; do
+  check "$flag refuses a missing value" 64 "requires a value" "$flag"
+  check "$flag refuses a blank value" 64 "requires a value" "$flag" " "
+  check "$flag refuses a duplicate" 64 "duplicate $flag" "$flag" first "$flag" second
+  check "$flag refuses a switch as its value" 64 "requires a value" "$flag" --require=x
+done
+assert "empty requested review did not dispatch" "! test -e '$CODEX_FAKE_DIR/invoked'"
 rm -rf "$R"
 
 # ── installed runtime preference and explicit override ─────────────────
@@ -1299,7 +1313,7 @@ cat > "$CODEX_FAKE_DIR/issues.json" <<'JSON'
 [{"number":41,"state":"open","state_reason":null,
   "body":"Filed automatically by codex-review-gate.\n<!-- codex-gate-loc:acme/widgets:code.txt -->"}]
 JSON
-check "an open issue at the same location is commented, not refiled" 0 "already tracked as #41" --uncommitted
+check "an open issue at the same location is commented, not refiled" 0 "already tracked as #41" --uncommitted --file-issues
 assert "no duplicate issue was created" "[ ! -e '$CODEX_FAKE_DIR/creates' ]"
 assert "the comment records where the finding was seen again" "grep -q 'seen again on' '$CODEX_FAKE_DIR/comments'"
 assert "the comment carries the reworded title" "grep -qF 'reworded nit number four' '$CODEX_FAKE_DIR/comments'"
@@ -1318,7 +1332,7 @@ cat > "$CODEX_FAKE_DIR/issues.json" <<'JSON'
 [{"number":57,"state":"closed","state_reason":"not_planned",
   "body":"<!-- codex-gate-loc:acme/widgets:code.txt -->"}]
 JSON
-check "a finding closed as not planned is accepted, never refiled" 0 "accepted (#57), skipping" --uncommitted
+check "a finding closed as not planned is accepted, never refiled" 0 "accepted (#57), skipping" --uncommitted --file-issues
 assert "an accepted finding creates no issue and no comment" "[ ! -e '$CODEX_FAKE_DIR/creates' ] && [ ! -e '$CODEX_FAKE_DIR/comments' ]"
 rm -rf "$R"
 
@@ -1332,7 +1346,7 @@ cat > "$CODEX_FAKE_DIR/issues.json" <<'JSON'
 [{"number":58,"state":"closed","state_reason":"completed",
   "body":"<!-- codex-gate-loc:acme/widgets:code.txt -->"}]
 JSON
-check "a finding closed as completed is refiled as a regression" 0 "✓ filed:" --uncommitted
+check "a finding closed as completed is refiled as a regression" 0 "✓ filed:" --uncommitted --file-issues
 assert "the regression got a new issue rather than a comment" "[ -e '$CODEX_FAKE_DIR/creates' ] && [ ! -e '$CODEX_FAKE_DIR/comments' ]"
 assert "the issue is created in the repository the index came from" "grep -qF 'repos/acme/widgets/issues' '$CODEX_FAKE_DIR/creates'"
 assert "issues are filed through REST, never gh issue create" "! grep -q 'issue create' '$CODEX_FAKE_DIR/gh-calls'"
@@ -1345,7 +1359,7 @@ new_repo
 git -C "$R" remote add origin git@github.com:acme/widgets.git
 echo "change" >> "$R/code.txt"
 low_finding "a brand new nit" code.txt
-check "an untracked location is filed with its marker" 0 "✓ filed:" --uncommitted
+check "an untracked location is filed with its marker" 0 "✓ filed:" --uncommitted --file-issues
 assert "the ssh remote yields the same owner/name slug" "grep -qF '<!-- codex-gate-loc:acme/widgets:code.txt -->' '$CODEX_FAKE_DIR/created-bodies'"
 rm -rf "$R"
 
@@ -1355,7 +1369,7 @@ new_repo
 git -C "$R" remote add origin https://github.com/acme/widgets.git
 echo "change" >> "$R/code.txt"
 printf '%s' '{"verdict":"needs-attention","summary":"two nits","findings":[{"severity":"low","title":"first nit","file":"code.txt","line_start":1,"line_end":1,"confidence":0.3,"body":"a","category":"nit","recommendation":"","supporting_locations":[]},{"severity":"low","title":"second nit","file":"code.txt","line_start":9,"line_end":9,"confidence":0.3,"body":"b","category":"nit","recommendation":"","supporting_locations":[]}],"next_steps":[],"coverage":{"status":"complete","examined":["code.txt"],"limitations":[]}}' > "$CODEX_FAKE_DIR/output"
-check "a second finding at the same location comments on the fresh issue" 0 "already tracked as #777" --uncommitted
+check "a second finding at the same location comments on the fresh issue" 0 "already tracked as #777" --uncommitted --file-issues
 assert "only one issue was created for the two findings" "[ \"\$(wc -l < '$CODEX_FAKE_DIR/create-count')\" -eq 1 ]"
 assert "the second finding's own details survive in the comment" "grep -qF 'code.txt:9' '$CODEX_FAKE_DIR/comments' && grep -qF 'second nit' '$CODEX_FAKE_DIR/comments'"
 rm -rf "$R"
@@ -1377,7 +1391,7 @@ new_repo
 git -C "$R" remote add origin https://github.com/acme/widgets.git
 echo "change" >> "$R/code.txt"
 grouped_output
-check "one finding class across three files files one issue" 0 "Codex review passed" --uncommitted
+check "one finding class across three files files one issue" 0 "Codex review passed" --uncommitted --file-issues
 assert "two issues were created: the group and the lone finding" "[ \"\$(wc -l < '$CODEX_FAKE_DIR/create-count')\" -eq 2 ]"
 assert "the group's title names the slugged category and the file count" "grep -qF 'title=codex review: non-exempt-directive (3 files)' '$CODEX_FAKE_DIR/creates'"
 assert "the group lists every location, the same-file one included" "grep -qF 'a.md:3' '$CODEX_FAKE_DIR/created-bodies' && grep -qF 'b.md:5' '$CODEX_FAKE_DIR/created-bodies' && grep -qF 'c.md:7' '$CODEX_FAKE_DIR/created-bodies' && grep -qF 'a.md:9' '$CODEX_FAKE_DIR/created-bodies'"
@@ -1411,7 +1425,7 @@ BIG_FINDING="$(jq -cn --argjson places "$forty" '[{severity:"low",category:"Kind
 
 feed_repo
 review_with "$BIG_FINDING"
-check "#788: a finding too long for one request is filed in parts" 0 "✓ filed:" --uncommitted
+check "#788: a finding too long for one request is filed in parts" 0 "✓ filed:" --uncommitted --file-issues
 assert "#788: every one of the forty places is posted" "[ \"\$(posted | grep -o 'place[0-9]*\\.txt:[0-9]*-[0-9]*' | sort -u | wc -l | tr -d ' ')\" -eq 40 ]"
 assert "#788: every note is posted whole" "[ \"\$(cat '$CODEX_FAKE_DIR/created-bodies' '$CODEX_FAKE_DIR'/comment-[0-9]* | grep -o '$long_note' | wc -l | tr -d ' ')\" -eq 40 ]"
 assert "#788: the primary range, category as written and confidence are posted" "grep -qF 'code.txt:3-5' '$CODEX_FAKE_DIR/created-bodies' && grep -qF 'Kind Of Nit' '$CODEX_FAKE_DIR/created-bodies' && grep -qF '**Confidence:** 0.4' '$CODEX_FAKE_DIR/created-bodies'"
@@ -1430,7 +1444,7 @@ rm -rf "$R"
 feed_repo
 review_with "$BIG_FINDING"
 : > "$CODEX_FAKE_DIR/fail-write-3"
-check "#787: a closing comment that fails leaves the issue unmarked" 0 "could not finish it (2 of 2 part(s) posted, no closing comment)" --uncommitted
+check "#787: a closing comment that fails leaves the issue unmarked" 0 "could not finish it (2 of 2 part(s) posted, no closing comment)" --uncommitted --file-issues
 assert "#787: no marker reached GitHub" "! posted | grep -qF 'codex-gate-loc'"
 assert "#787: it is counted as not delivered" "grep -qF '0 filed, 0 added to an open issue, 0 already accepted, 1 not delivered' <<<\"\$CHECK_OUTPUT\""
 rm -rf "$R"
@@ -1446,39 +1460,39 @@ feed_repo
 low_finding "a nit on a location filed in parts" code.txt
 parts_issue '"state":"open"'
 closing_comment gate-bot
-check "#787: a location completed by a closing comment is tracked" 0 "already tracked as #41; commented" --uncommitted
+check "#787: a location completed by a closing comment is tracked" 0 "already tracked as #41; commented" --uncommitted --file-issues
 assert "#787: nothing new was created for it" "[ ! -e '$CODEX_FAKE_DIR/creates' ]"
 rm -rf "$R"
 feed_repo
 low_finding "a nit accepted on an issue filed in parts" code.txt
 parts_issue '"state":"closed","state_reason":"not_planned"'
 closing_comment gate-bot
-check "#787: closing that issue as not planned accepts the location" 0 "accepted (#41)" --uncommitted
+check "#787: closing that issue as not planned accepts the location" 0 "accepted (#41)" --uncommitted --file-issues
 assert "#787: an accepted location gets no request" "nothing_sent"
 rm -rf "$R"
 feed_repo
 low_finding "a nit someone else claims is tracked" code.txt
 parts_issue '"state":"open"'
 closing_comment a-stranger
-check "#787: a marker in another account's comment tracks nothing" 0 "✓ filed:" --uncommitted
+check "#787: a marker in another account's comment tracks nothing" 0 "✓ filed:" --uncommitted --file-issues
 assert "#787: the finding was filed as new" "[ \"\$(wc -l < '$CODEX_FAKE_DIR/create-count' | tr -d ' ')\" -eq 1 ]"
 rm -rf "$R"
 feed_repo
 low_finding "a nit on a half-delivered issue" code.txt
 parts_issue '"state":"open"'
-check "#787: an issue filed in parts with no closing comment tracks nothing" 0 "✓ filed:" --uncommitted
+check "#787: an issue filed in parts with no closing comment tracks nothing" 0 "✓ filed:" --uncommitted --file-issues
 rm -rf "$R"
 feed_repo
 low_finding "a nit on a day the comments cannot be read" code.txt
 parts_issue '"state":"open"'
 : > "$CODEX_FAKE_DIR/read-fails"
-check "#787: comments that cannot be read stop the filing" 0 "could not load existing issues for dedup" --uncommitted
+check "#787: comments that cannot be read stop the filing" 0 "could not load existing issues for dedup" --uncommitted --file-issues
 assert "#787: nothing was filed blind" "nothing_sent"
 rm -rf "$R"
 feed_repo
 low_finding "a nit beside a finished issue" code.txt
 parts_issue '"state":"closed","state_reason":"completed"'
-check "#787: an issue closed as completed is not read further" 0 "✓ filed:" --uncommitted
+check "#787: an issue closed as completed is not read further" 0 "✓ filed:" --uncommitted --file-issues
 assert "#787: its comments were not fetched" "[ ! -e '$CODEX_FAKE_DIR/reads' ]"
 rm -rf "$R"
 
@@ -1487,7 +1501,7 @@ rm -rf "$R"
 feed_repo
 review_with "$BIG_FINDING"
 : > "$CODEX_FAKE_DIR/fail-write-2"
-check "#788: a failed part is reported, not passed off as filed" 0 "could not finish it (1 of 2 part(s) posted" --uncommitted
+check "#788: a failed part is reported, not passed off as filed" 0 "could not finish it (1 of 2 part(s) posted" --uncommitted --file-issues
 assert "#788: the half-delivered issue never gets its location marker" "! posted | grep -qF 'codex-gate-loc'"
 assert "#788: the closing line counts it as not delivered" "grep -qF '0 filed, 0 added to an open issue, 0 already accepted, 1 not delivered' <<<\"\$CHECK_OUTPUT\""
 # By file name: the gate prints the canonical path, and on macOS the
@@ -1526,48 +1540,48 @@ faulty() {
 
 feed_repo
 review_with "$BIG_FINDING"
-faulty cat /part1 "#787: a first part that cannot be read posts nothing" 0 "could not file issue" --uncommitted
+faulty cat /part1 "#787: a first part that cannot be read posts nothing" 0 "could not file issue" --uncommitted --file-issues
 assert "#787: no request left the gate" "nothing_sent"
 assert "#787: it is counted as not delivered" "grep -qF '0 filed, 0 added to an open issue, 0 already accepted, 1 not delivered' <<<\"\$CHECK_OUTPUT\""
 rm -rf "$R"
 feed_repo
 review_with "$BIG_FINDING"
-faulty cat /part2 "#787: a later part that cannot be read leaves the issue unmarked" 0 "could not finish it (1 of 2 part(s) posted" --uncommitted
+faulty cat /part2 "#787: a later part that cannot be read leaves the issue unmarked" 0 "could not finish it (1 of 2 part(s) posted" --uncommitted --file-issues
 assert "#787: the first part went up alone and no marker followed" "[ \"\$(wc -l < '$CODEX_FAKE_DIR/write-count' | tr -d ' ')\" -eq 1 ] && ! posted | grep -qF 'codex-gate-loc'"
 rm -rf "$R"
 feed_repo
 review_with "$BIG_FINDING"
 printf '[{"number":41,"state":"open","body":"<!-- codex-gate-loc:acme/widgets:code.txt -->"}]' > "$CODEX_FAKE_DIR/issues.json"
-faulty cat /part1 "#787: a comment whose first part cannot be read is not posted" 0 "could not comment (0 of 2 part(s) posted)" --uncommitted
+faulty cat /part1 "#787: a comment whose first part cannot be read is not posted" 0 "could not comment (0 of 2 part(s) posted)" --uncommitted --file-issues
 assert "#787: no comment left the gate" "nothing_sent"
 rm -rf "$R"
 feed_repo
 low_finding "a nit that will not render" code.txt
-faulty jq '| for_issue' "#787: a finding that cannot be rendered is not filed" 0 "could not render the finding text" --uncommitted
+faulty jq '| for_issue' "#787: a finding that cannot be rendered is not filed" 0 "could not render the finding text" --uncommitted --file-issues
 assert "#787: no issue was created without its text" "nothing_sent"
 assert "#787: the unrendered finding is counted as not delivered" "grep -qF '0 filed, 0 added to an open issue, 0 already accepted, 1 not delivered, 0 not sent' <<<\"\$CHECK_OUTPUT\""
 rm -rf "$R"
 feed_repo
 low_finding "a tracked nit that will not render" code.txt
 printf '[{"number":41,"state":"open","body":"<!-- codex-gate-loc:acme/widgets:code.txt -->"}]' > "$CODEX_FAKE_DIR/issues.json"
-faulty jq '| for_issue' "#787: a comment that cannot be rendered is not posted" 0 "the finding could not be rendered" --uncommitted
+faulty jq '| for_issue' "#787: a comment that cannot be rendered is not posted" 0 "the finding could not be rendered" --uncommitted --file-issues
 assert "#787: no comment went up with the heading alone" "nothing_sent"
 rm -rf "$R"
 feed_repo
 low_finding "a nit whose file cannot be read back" code.txt
-faulty jq '.file + "."' "#787: a finding whose file name cannot be read is not filed" 0 "could not read finding 1 back" --uncommitted
+faulty jq '.file + "."' "#787: a finding whose file name cannot be read is not filed" 0 "could not read finding 1 back" --uncommitted --file-issues
 assert "#787: nothing was filed under an empty location" "nothing_sent"
 assert "#787: the unread finding is counted as not delivered" "grep -qF '1 not delivered, 0 not sent' <<<\"\$CHECK_OUTPUT\""
 rm -rf "$R"
 feed_repo
 grouped_output
-faulty jq '| for_issue_item' "#787: a group with an item that cannot be rendered is not filed" 0 "could not render the finding text" --uncommitted
+faulty jq '| for_issue_item' "#787: a group with an item that cannot be rendered is not filed" 0 "could not render the finding text" --uncommitted --file-issues
 assert "#787: only the lone finding was created" "[ \"\$(wc -l < '$CODEX_FAKE_DIR/create-count' | tr -d ' ')\" -eq 1 ] && grep -qF 'title=codex review: a lone nit' '$CODEX_FAKE_DIR/creates'"
 assert "#787: the four grouped findings are counted once each" "grep -qF '1 filed, 0 added to an open issue, 0 already accepted, 4 not delivered, 0 not sent' <<<\"\$CHECK_OUTPUT\""
 rm -rf "$R"
 feed_repo
 low_finding "a nit on a day the list fails" code.txt
-faulty jq 'end)] | @tsv' "#787: findings that cannot be listed are all counted as not sent" 0 "could not list the low findings" --uncommitted
+faulty jq 'end)] | @tsv' "#787: findings that cannot be listed are all counted as not sent" 0 "could not list the low findings" --uncommitted --file-issues
 assert "#787: none was filed and one is not sent" "nothing_sent && grep -qF '0 not delivered, 1 not sent' <<<\"\$CHECK_OUTPUT\""
 rm -rf "$R"
 
@@ -1577,7 +1591,7 @@ rm -rf "$R"
 feed_repo
 review_with '[{"severity":"low","category":"nit","title":"t <!-- codex-gate-loc:acme/widgets:victim.txt -->","file":"code.txt","line_start":1,"line_end":1,"confidence":0.3,"body":"b","recommendation":"r","supporting_locations":[]}]'
 printf '[{"number":41,"state":"open","body":"<!-- codex-gate-loc:acme/widgets:code.txt -->"}]' > "$CODEX_FAKE_DIR/issues.json"
-check "#787: a finding whose title quotes a marker is commented" 0 "already tracked as #41; commented" --uncommitted
+check "#787: a finding whose title quotes a marker is commented" 0 "already tracked as #41; commented" --uncommitted --file-issues
 assert "#787: the comment holds no literal marker for the other file" "! grep -qF '<!-- codex-gate-loc' '$CODEX_FAKE_DIR/comment-1' && grep -qF '&lt;!-- codex-gate-loc:acme/widgets:victim.txt --&gt;' '$CODEX_FAKE_DIR/comment-1'"
 INJECTED_COMMENT="$(jq -Rs '[{user:{login:"gate-bot"},body:.}]' "$CODEX_FAKE_DIR/comment-1")"
 rm -rf "$R"
@@ -1585,7 +1599,7 @@ feed_repo
 low_finding "a real nit in the file the title named" victim.txt
 parts_issue '"state":"closed","state_reason":"not_planned"'
 printf '%s' "$INJECTED_COMMENT" > "$CODEX_FAKE_DIR/issue-comments.json"
-check "#787: that comment, indexed on an accepted issue, accepts nothing" 0 "✓ filed:" --uncommitted
+check "#787: that comment, indexed on an accepted issue, accepts nothing" 0 "✓ filed:" --uncommitted --file-issues
 assert "#787: the finding for the named file was filed" "[ \"\$(wc -l < '$CODEX_FAKE_DIR/create-count' | tr -d ' ')\" -eq 1 ] && ! grep -qF 'accepted (#41)' <<<\"\$CHECK_OUTPUT\""
 rm -rf "$R"
 
@@ -1597,7 +1611,7 @@ cjk_dir="$(printf '\xe6\x96\x87%.0s' $(seq 1 60))"
 cjk_group="$(jq -cn --arg dir "$cjk_dir" '[range(80) | {severity:"low",category:"same-kind",title:"nit \(.)",file:"\($dir)/\($dir)/f\(.).txt",line_start:1,line_end:1,confidence:0.3,body:"b",recommendation:"r",supporting_locations:[]}]')"
 feed_repo
 review_with "$cjk_group"
-LC_ALL=C check "#791: a group with long non-ASCII names is filed under the C locale" 0 "✓ filed:" --uncommitted
+LC_ALL=C check "#791: a group with long non-ASCII names is filed under the C locale" 0 "✓ filed:" --uncommitted --file-issues
 assert "#791: every one of the eighty markers went up" "[ \"\$(posted | grep -c '^<!-- codex-gate-loc:acme/widgets:')\" -eq 80 ]"
 assert "#791: all eighty count as filed" "grep -qF '80 filed, 0 added to an open issue, 0 already accepted, 0 not delivered, 0 not sent' <<<\"\$CHECK_OUTPUT\""
 rm -rf "$R"
@@ -1606,7 +1620,7 @@ rm -rf "$R"
 feed_repo
 review_with "$BIG_FINDING"
 printf '[{"number":41,"state":"open","body":"<!-- codex-gate-loc:acme/widgets:code.txt -->"}]' > "$CODEX_FAKE_DIR/issues.json"
-check "#788: a long finding on a tracked location is commented in parts" 0 "already tracked as #41; commented" --uncommitted
+check "#788: a long finding on a tracked location is commented in parts" 0 "already tracked as #41; commented" --uncommitted --file-issues
 assert "#788: the comments carry all forty places" "[ \"\$(cat '$CODEX_FAKE_DIR'/comment-[0-9]* | grep -o 'place[0-9]*\\.txt:[0-9]*-[0-9]*' | sort -u | wc -l | tr -d ' ')\" -eq 40 ]"
 assert "#788: nothing was created or patched" "[ ! -e '$CODEX_FAKE_DIR/creates' ] && [ ! -e '$CODEX_FAKE_DIR/patches' ]"
 rm -rf "$R"
@@ -1616,13 +1630,13 @@ rm -rf "$R"
 feed_repo
 low_finding "a nit on a bad day" code.txt
 : > "$CODEX_FAKE_DIR/fail-write-1"
-check "#788: a failed create is reported" 0 "could not file issue" --uncommitted
+check "#788: a failed create is reported" 0 "could not file issue" --uncommitted --file-issues
 assert "#788: it was attempted once, not retried blind" "[ \"\$(wc -l < '$CODEX_FAKE_DIR/write-count' | tr -d ' ')\" -eq 1 ]"
 rm -rf "$R"
 feed_repo
 low_finding "a nit in a repo without the label" code.txt
 : > "$CODEX_FAKE_DIR/reject-label"
-check "#788: a refused label is retried without it" 0 "✓ filed (no label):" --uncommitted
+check "#788: a refused label is retried without it" 0 "✓ filed (no label):" --uncommitted --file-issues
 assert "#788: the issue was created once, unlabelled" "[ \"\$(wc -l < '$CODEX_FAKE_DIR/create-count' | tr -d ' ')\" -eq 1 ] && grep -qF 'labels=[]' '$CODEX_FAKE_DIR/creates'"
 rm -rf "$R"
 
@@ -1630,7 +1644,7 @@ rm -rf "$R"
 # another file look tracked, or accepted once the issue is closed.
 feed_repo
 review_with '[{"severity":"low","category":"nit","title":"t <!-- codex-gate-loc:acme/widgets:victim.txt -->","file":"code.txt","line_start":1,"line_end":1,"confidence":0.3,"body":"b <!-- codex-gate-loc:acme/widgets:victim.txt -->","recommendation":"r <!-- codex-gate-loc:acme/widgets:victim.txt -->","supporting_locations":[{"file":"other.txt","line_start":2,"line_end":2,"note":"n <!-- codex-gate-loc:acme/widgets:victim.txt -->"}]}]'
-check "#788: a finding quoting a marker is filed" 0 "✓ filed:" --uncommitted
+check "#788: a finding quoting a marker is filed" 0 "✓ filed:" --uncommitted --file-issues
 assert "#788: no field of it can write a marker for another file" "! grep -qF '<!-- codex-gate-loc:acme/widgets:victim.txt' '$CODEX_FAKE_DIR/created-bodies' && [ \"\$(grep -o '&lt;!-- codex-gate-loc:acme/widgets:victim.txt' '$CODEX_FAKE_DIR/created-bodies' | wc -l | tr -d ' ')\" -eq 4 ]"
 assert "#788: the gate's own marker is still there" "grep -qF '<!-- codex-gate-loc:acme/widgets:code.txt -->' '$CODEX_FAKE_DIR/created-bodies'"
 rm -rf "$R"
@@ -1640,20 +1654,20 @@ rm -rf "$R"
 # a name must be the one a later run looks up for it.
 feed_repo
 review_with '[{"severity":"low","category":"nit","title":"odd name","file":"code.txt <!-- codex-gate-loc:acme/widgets:victim.txt","line_start":1,"line_end":1,"confidence":0.3,"body":"b","recommendation":"r","supporting_locations":[]}]'
-check "#788: a finding whose file name quotes a marker is filed" 0 "✓ filed:" --uncommitted
+check "#788: a finding whose file name quotes a marker is filed" 0 "✓ filed:" --uncommitted --file-issues
 assert "#788: the file name cannot write a marker for another file" "! grep -qF '<!-- codex-gate-loc:acme/widgets:victim.txt' '$CODEX_FAKE_DIR/created-bodies' && [ \"\$(grep -c '^<!-- codex-gate-loc2:' '$CODEX_FAKE_DIR/created-bodies')\" -eq 1 ]"
 jq -Rs '[{number:41,state:"closed",state_reason:"not_planned",body:.}]' "$CODEX_FAKE_DIR/created-bodies" > "$CODEX_FAKE_DIR/issues.json"
 rm -f "$CODEX_FAKE_DIR/creates" "$CODEX_FAKE_DIR/created-bodies"
 low_finding "an unrelated nit" victim.txt
-check "#788: accepting that issue does not accept another file" 0 "✓ filed:" --uncommitted
+check "#788: accepting that issue does not accept another file" 0 "✓ filed:" --uncommitted --file-issues
 rm -rf "$R"
 for odd_name in 'dir\name.sh' 'a<b>c%d.txt'; do
   feed_repo
   review_with "$(jq -cn --arg file "$odd_name" '[{severity:"low",category:"nit",title:"odd name",file:$file,line_start:1,line_end:1,confidence:0.3,body:"b",recommendation:"r",supporting_locations:[]}]')"
-  check "#788: a finding in $odd_name is filed" 0 "✓ filed:" --uncommitted
+  check "#788: a finding in $odd_name is filed" 0 "✓ filed:" --uncommitted --file-issues
   jq -Rs '[{number:41,state:"open",body:.}]' "$CODEX_FAKE_DIR/created-bodies" > "$CODEX_FAKE_DIR/issues.json"
   rm -f "$CODEX_FAKE_DIR/creates"
-  check "#788: the next run finds the issue it filed for $odd_name" 0 "already tracked as #41" --uncommitted
+  check "#788: the next run finds the issue it filed for $odd_name" 0 "already tracked as #41" --uncommitted --file-issues
   assert "#788: so $odd_name is not filed twice" "[ ! -e '$CODEX_FAKE_DIR/creates' ]"
   rm -rf "$R"
 done
@@ -1690,7 +1704,7 @@ rm -rf "$R"
 # Blockers are printed before any issue is filed.
 feed_repo
 review_with '[{"severity":"high","category":"bug","title":"the blocker","file":"code.txt","line_start":1,"line_end":1,"confidence":0.9,"body":"blocker words","recommendation":"fix it","supporting_locations":[]},{"severity":"low","category":"nit","title":"the nit","file":"other.txt","line_start":2,"line_end":2,"confidence":0.3,"body":"nit words","recommendation":"","supporting_locations":[]}]'
-check "#788: a blocker beside a low finding still blocks" 2 "Push blocked by codex-review-gate" --uncommitted
+check "#788: a blocker beside a low finding still blocks" 2 "Push blocked by codex-review-gate" --uncommitted --file-issues
 assert "#788: the issue carries the low finding, not the blocker" "grep -qF 'nit words' '$CODEX_FAKE_DIR/created-bodies' && ! grep -qF 'blocker words' '$CODEX_FAKE_DIR/created-bodies'"
 assert "#788: an empty recommendation is said, not dropped" "grep -qF 'the reviewer gave no recommendation' '$CODEX_FAKE_DIR/created-bodies'"
 assert "#788: the blocker is printed before the issue feed runs" "[ \"\$(grep -n 'blocker words' <<<\"\$CHECK_OUTPUT\" | head -1 | cut -d: -f1)\" -lt \"\$(grep -n '✓ filed' <<<\"\$CHECK_OUTPUT\" | head -1 | cut -d: -f1)\" ]"
@@ -1713,7 +1727,7 @@ long_body="$(printf 'x%.0s' $(seq 1 700))"
 many_places="$(jq -cn '[range(12) | {file:"place\(.).txt", line_start:(.+1), line_end:(.+1), note:"n\(.)"}]')"
 feed_repo
 review_with "$(jq -cn --arg body "$long_body" --argjson places "$many_places" '[{severity:"low",category:"same-kind",title:"first",file:"a.md",line_start:3,line_end:3,confidence:0.3,body:$body,recommendation:"fix",supporting_locations:[{file:"other.txt",line_start:7,line_end:7,note:"same nit"}]},{severity:"low",category:"same-kind",title:"second",file:"b.md",line_start:5,line_end:5,confidence:0.3,body:$body,recommendation:"fix",supporting_locations:$places}]')"
-check "#788: two long findings of one kind file one grouped issue" 0 "Codex review passed" --uncommitted
+check "#788: two long findings of one kind file one grouped issue" 0 "Codex review passed" --uncommitted --file-issues
 assert "#788: they were grouped" "grep -qF 'title=codex review: same-kind (2 files)' '$CODEX_FAKE_DIR/creates'"
 assert "#788: each body is whole" "[ \"\$(grep -o '$long_body' '$CODEX_FAKE_DIR/created-bodies' | wc -l | tr -d ' ')\" -eq 2 ]"
 assert "#788: every place of every member is listed" "grep -qF 'other.txt:7' '$CODEX_FAKE_DIR/created-bodies' && [ \"\$(grep -o 'place[0-9]*\\.txt:[0-9]*' '$CODEX_FAKE_DIR/created-bodies' | sort -u | wc -l | tr -d ' ')\" -eq 12 ]"
@@ -1723,13 +1737,19 @@ rm -rf "$R"
 
 # Routes that post nothing say so, and the findings are still printed whole.
 feed_repo
+low_finding "a nit nobody asked to file" code.txt
+check "by default a low finding is not filed" 0 "0 filed, 0 added to an open issue, 0 already accepted, 0 not delivered, 1 not sent" --uncommitted
+assert "by default GitHub is never contacted" "nothing_sent && [ ! -e '$CODEX_FAKE_DIR/creates' ] && [ ! -e '$CODEX_FAKE_DIR/gh-calls' ]"
+assert "by default the finding is still printed whole" "grep -qF 'minor detail' <<<\"\$CHECK_OUTPUT\" && grep -qF 'to close it: tidy it' <<<\"\$CHECK_OUTPUT\" && grep -qF 'also: other.txt:7 — same nit' <<<\"\$CHECK_OUTPUT\""
+rm -rf "$R"
+feed_repo
 low_finding "a nit kept local" code.txt
 check "#788: with filing off the closing line says nothing was sent" 0 "0 filed, 0 added to an open issue, 0 already accepted, 0 not delivered, 1 not sent" --uncommitted --no-issues
 assert "#788: the finding is printed whole all the same" "grep -qF 'minor detail' <<<\"\$CHECK_OUTPUT\" && grep -qF 'to close it: tidy it' <<<\"\$CHECK_OUTPUT\" && grep -qF 'also: other.txt:7 — same nit' <<<\"\$CHECK_OUTPUT\""
 rm -rf "$R"
 feed_repo
 low_finding "a nit in a dry run" code.txt
-check "#788: a dry run counts its finding as not sent" 0 "1 not sent" --uncommitted --dry-run
+check "#788: a dry run counts its finding as not sent" 0 "1 not sent" --uncommitted --file-issues --dry-run
 assert "#788: a dry run writes nothing" "[ ! -e '$CODEX_FAKE_DIR/write-count' ]"
 rm -rf "$R"
 
@@ -1750,7 +1770,7 @@ git -C "$R" remote add origin https://github.com/acme/widgets.git
 echo "change" >> "$R/code.txt"
 printf '[{"number":41,"state":"open","body":"<!-- codex-gate-loc:acme/widgets:a.md -->\\n<!-- codex-gate-loc:acme/widgets:b.md -->"},{"number":42,"state":"closed","state_reason":"not_planned","body":"<!-- codex-gate-loc:acme/widgets:c.md -->\\n<!-- codex-gate-loc:acme/widgets:code.txt -->"}]' > "$CODEX_FAKE_DIR/issues.json"
 grouped_output
-check "files of an existing group comment or stay accepted" 0 "already tracked as #41" --uncommitted
+check "files of an existing group comment or stay accepted" 0 "already tracked as #41" --uncommitted --file-issues
 assert "nothing new is filed for tracked or accepted files" "[ ! -e '$CODEX_FAKE_DIR/creates' ]"
 assert "the accepted group suppresses its files" "grep -qF 'accepted (#42)' <<<\"\$CHECK_OUTPUT\""
 rm -rf "$R"
@@ -1762,7 +1782,7 @@ git -C "$R" remote add origin https://github.com/acme/widgets.git
 echo "change" >> "$R/code.txt"
 printf '[{"number":41,"state":"open","body":"<!-- codex-gate-loc:acme/widgets:a.md -->\\n<!-- codex-gate-loc:acme/widgets:b.md -->"}]' > "$CODEX_FAKE_DIR/issues.json"
 grouped_output
-check "a single new file of a category is filed on its own" 0 "Codex review passed" --uncommitted
+check "a single new file of a category is filed on its own" 0 "Codex review passed" --uncommitted --file-issues
 assert "its own title, not a group of one" "grep -qF 'title=codex review: third directive' '$CODEX_FAKE_DIR/creates' && ! grep -qF 'files)' '$CODEX_FAKE_DIR/creates'"
 rm -rf "$R"
 
@@ -1771,7 +1791,7 @@ new_repo
 git -C "$R" remote add origin https://github.com/acme/widgets.git
 echo "change" >> "$R/code.txt"
 grouped_output
-check "dry-run previews one grouped issue" 0 "would file issue: codex review: non-exempt-directive (3 files)" --uncommitted --dry-run
+check "dry-run previews one grouped issue" 0 "would file issue: codex review: non-exempt-directive (3 files)" --uncommitted --file-issues --dry-run
 assert "the group is previewed exactly once" "[ \"\$(grep -c 'would file issue: codex review: non-exempt-directive' <<<\"\$CHECK_OUTPUT\")\" -eq 1 ]"
 assert "a dry run writes nothing" "[ ! -e '$CODEX_FAKE_DIR/creates' ]"
 rm -rf "$R"
@@ -1791,7 +1811,7 @@ git -C "$R" remote add origin https://github.com/acme/widgets.git
 echo "change" >> "$R/code.txt"
 low_finding "a nit nobody can dedup" code.txt
 : > "$CODEX_FAKE_DIR/prefetch-fails"
-check "a failed dedup prefetch files nothing" 0 "could not load existing issues" --uncommitted
+check "a failed dedup prefetch files nothing" 0 "could not load existing issues" --uncommitted --file-issues
 assert "blind filing is refused" "[ ! -e '$CODEX_FAKE_DIR/creates' ]"
 rm -rf "$R"
 
@@ -2305,7 +2325,7 @@ assert "#874: a UTF-8 C1 control in the claim is escaped" "! grep -qF \"\$(print
 # A byte that is not valid UTF-8 is quoted too: a lone 0x9b is CSI on an
 # 8-bit terminal.
 check "#874: a claim with a malformed byte still runs the review" 0 "Codex review passed" --uncommitted --no-issues --claim "$LONE_BYTE_CLAIM"
-assert "#874: a malformed byte in the claim is escaped" "! grep -qF \"\$(printf 'w\\x9b')\" <<<\"\$CHECK_OUTPUT\" && grep -qxF \"  Adversarial claim: \$'w\\\\2332K'\" <<<\"\$CHECK_OUTPUT\""
+assert "#874: a malformed byte in the claim is escaped" "! LC_ALL=C grep -qF \"\$(printf 'w\\x9b')\" <<<\"\$CHECK_OUTPUT\" && grep -qxF \"  Adversarial claim: \$'w\\\\2332K'\" <<<\"\$CHECK_OUTPUT\""
 # Printable non-ASCII is quoted as well: the terminal's encoding is unknown
 # (the 0x9b inside "ě" is CSI on an 8-bit terminal), and U+2028 would split
 # the banner in a Unicode-aware viewer.
@@ -3738,7 +3758,7 @@ rm -f "$CODEX_FAKE_DIR/mutate" "$CODEX_FAKE_DIR/cwd" "$CODEX_FAKE_DIR/saw-settin
 # Low-finding issue filing still uses caller's real branch name (not detached HEAD).
 git -C "$R" remote add origin https://github.com/acme/widgets.git
 low_finding "clean-wt branch nit" "code.txt"
-(cd "$R" && env -u GIT_CEILING_DIRECTORIES HOME="$TEST_HOME" TMPDIR="$CLEAN_TEST_TMP" "$GATE" --committed --clean-worktree --require >/dev/null 2>&1)
+(cd "$R" && env -u GIT_CEILING_DIRECTORIES HOME="$TEST_HOME" TMPDIR="$CLEAN_TEST_TMP" "$GATE" --committed --clean-worktree --require --file-issues >/dev/null 2>&1)
 rc_low=$?
 assert "--clean-worktree issue filing records caller branch name" "[ '$rc_low' -eq 0 ] && grep -qF '**Branch:** \`feature\`' '$CODEX_FAKE_DIR/created-bodies'"
 assert "--clean-worktree cleans up after low-finding pass" "[ -z \"\$(ls -A '$CLEAN_TEST_TMP')\" ] && [ \"\$(git -C '$R' worktree list --porcelain | grep -c '^worktree ')\" -eq 1 ]"

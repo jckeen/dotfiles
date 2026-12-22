@@ -3,6 +3,11 @@
 - **Status:** Accepted (amends ADR-0003)
 - **Date:** 2026-09-18
 
+> **Amended 2026-12-21** — `githooks/pre-push` no longer checks receipts; it
+> runs only the secret scan, and model reviews are run on demand. The lanes and
+> `review-receipt.py check` stand for `review-and-push.sh` and for direct use.
+> `tests/pre-push-receipt.test.sh` now tests the hook's secret scan.
+
 ## Context
 
 ADR-0003 chose a synchronous stop-gate review over a PR-comment-watching loop.

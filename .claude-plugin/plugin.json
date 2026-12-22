@@ -1,0 +1,31 @@
+{
+  "name": "keen-toolkit",
+  "description": "Portable skills, agents and hooks from jckeen/dotfiles, for cloud sessions",
+  "author": {
+    "name": "jckeen"
+  },
+  "license": "MIT",
+  "skills": [
+    "./claude/skills/auth-boundary",
+    "./claude/skills/autonomous-run",
+    "./claude/skills/orchestrate"
+  ],
+  "agents": [
+    "./claude/agents/agent-native-review.md",
+    "./claude/agents/schema-reviewer.md",
+    "./claude/agents/security-reviewer.md"
+  ],
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/claude/hooks/format-on-edit.sh"
+          }
+        ]
+      }
+    ]
+  }
+}

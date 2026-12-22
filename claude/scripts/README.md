@@ -65,7 +65,8 @@ Beyond the per-script suites named in the table above:
 | `tests/review-multipart.property.test.py` | Hypothesis properties for the fragment splitter: fragments rejoin to the original, none exceeds the UTF-8 byte bound, none is empty, each is a contiguous byte slice of the packet, and a bound too small for one character fails closed |
 | `tests/review-receipt.property.test.py` | Hypothesis properties for `classify_tier` against an independently written oracle — a risk token or glob, an active file mode, a diff over either captured ceiling (lines or bytes), a policy missing the byte ceiling, or an unenumerable path list can never reach tier 1 — plus single-leaf receipt tampering refused by `check` |
 | `tests/setup-fuzz-layouts.test.sh` | Seeded fuzzer over `setup.sh --yes --dry-run`: pseudo-random `$HOME` layouts (`.bashrc`, `.gitconfig`, `.claude`, `~/.agents/skills`, dangling links, a bun stub, `~/.codex`) each asserted byte-identical before and after. `SEED` reproduces a run and is printed on failure; `LAYOUTS` sets the count |
-| `tests/settings-example.test.sh` | The public counterpart of `check-hooks-wired.sh`: every `claude/hooks/*` file is registered in `claude/settings.example.json` unless `claude/settings-optout.txt` names it with a reason, nothing registered is missing, `check-hooks-wired.sh --strict` passes on the template yet still flags a hook missing that the list does not name, every command survives a `$HOME` with spaces, `statusLine` runs `statusline.sh`, the seed runs before the Claude plugin install, the template holds no private keys, the symlink pass never links it, the README `bootstrap.sh` recipe's `--check` is read-only, and `setup.sh`'s `seed_claude_settings` creates `~/.claude/settings.json` once, never overwrites one, and only previews under `--dry-run` (#588). Run from `setup-dry-run.test.sh` |
+| `tests/launcher-regressions.test.py` | Runs setup in a temporary home and checks that the first Claude CLI invocation sees the public settings template when there is no private bootstrap (#776) |
+| `tests/settings-example.test.sh` | The public counterpart of `check-hooks-wired.sh`: every `claude/hooks/*` file is registered in `claude/settings.example.json` unless `claude/settings-optout.txt` names it with a reason, nothing registered is missing, `check-hooks-wired.sh --strict` passes on the template yet still flags a hook missing that the list does not name, every command survives a `$HOME` with spaces, `statusLine` runs `statusline.sh`, the template holds no private keys, the symlink pass never links it, the README `bootstrap.sh` recipe's `--check` is read-only, and `setup.sh`'s `seed_claude_settings` creates `~/.claude/settings.json` once, never overwrites one, and only previews under `--dry-run` (#588). Run from `setup-dry-run.test.sh` |
 | `tests/statusline.test.sh` | `claude/statusline.sh` renders both lines and its ledger row under the default bash, `bash --posix`, and `$STATUSLINE_BASH3` when it names a bash 3.x (skipped when unset; the settings template runs the script with `bash`, which is 3.2 on macOS); plus a static scan for bash 4+ builtins. Run from `setup-dry-run.test.sh`, and with `$STATUSLINE_BASH3` set to the real bash 3.2.57 build in the `doc-truth (bash 3.2)` job |
 | `tests/hook-guards.test.sh` | Command parsing in the PreToolUse Bash hooks: `conventional-commit.sh` extracts without `grep -P` (a shim rejects it), reads multi-line and blank-leading heredoc messages, and fails closed on an unreadable one; `worktree-guard.sh` blocks a branch switch anywhere in a compound command in a contended primary checkout, quoted options and separators included, while `git worktree` commands without a branch-op word and a `--` pathspec stay allowed; `PreMergeCodexHarvest.hook.sh` runs the harvester only for a command that starts with the merge command. Run from `setup-dry-run.test.sh` |
 | `tests/check-skill-refs.test.sh` | `check-skill-refs.sh` against a fixture repo and a temp `HOME`: an unhedged ref to an `"off"` skill fails `--strict`, the same ref hedged with "if available" or "where enabled" passes, paths, URLs, `changelog.d/` and `3/5` are not refs, a missing skill is flagged and an existing one is not, and a missing `settings.json` skips with exit 0 |
@@ -154,12 +155,10 @@ that family) is refused outright before any repository is inspected, because a
 routed checkout can answer every checkpoint while the tests run somewhere else.
 Ordinary ignored dependencies and
 test artifacts remain supported. `--auto-push` removes the prompt, not the checks. The pre-push
-hook validates each pushed ref's commit receipt independently of whether the
-secret scanner runs. For a PR explicitly targeting a nondefault base, run the
-gate and receipt check with `--base <ref>`, then use
-`REVIEW_RECEIPT_BASE=<ref> git push ...` for that push. The hook otherwise
-requires the repository's default base. The setting selects the expected
-base; it does not bypass artifact validation.
+hook runs only the secret scan and asks for no receipt, so a plain `git push`
+needs no review; the receipt checks here belong to this wrapper. For a PR
+explicitly targeting a nondefault base, run the gate and receipt check with
+`--base <ref>`.
 The selected remote must have exactly one nonempty configured push URL, or
 one nonempty configured fetch URL when no push URL is set. Empty or multiple
 values are rejected even when Git normalizes them to a single destination.
@@ -409,10 +408,12 @@ The ledger is written by `complete` (0600, append-only) and is **never read by
 block one. The dotfiles risk list is deliberately unnarrowed, so most diffs in
 *this* repository still require Codex; read `stats` before concluding anything
 about lane cost.
-### Low findings, filed issues, and `.codex-review-ignore`
+### Low findings, `--file-issues`, and `.codex-review-ignore`
 
-Low-severity findings never block a push; the gate files them as GitHub issues
-so they are not lost. Dedup is keyed on the **location** — the file a finding
+Low-severity findings never block. The gate prints them in full and keeps them
+in the retained review output; it posts nothing to GitHub unless it is run with
+`--file-issues` (`--no-issues` is the default, still accepted). The rest of
+this section describes a `--file-issues` run. Dedup is keyed on the **location** — the file a finding
 points at — not on its title, because Codex rewords titles between runs and a
 title-keyed dedup once filed one fixture finding sixteen times. Every filed
 issue carries a hidden `<!-- codex-gate-loc:<owner/repo>:<file> -->` marker
@@ -559,7 +560,7 @@ to `review-receipt.py lane`):
   attempts, receipts, block markers, retained outputs, and ledger entries into
   `<caller>`'s git-dir. Completed `--clean-worktree` receipts bind to pure Git
   objects with `--attr-source` pinned to `HEAD` so `review-receipt.py check`
-  and `githooks/pre-push` succeed after the temporary worktree is removed.
+  succeeds after the temporary worktree is removed.
 
 ### Claude script tiers
 
