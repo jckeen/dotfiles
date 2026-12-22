@@ -259,7 +259,7 @@ class RemovedScriptTests(unittest.TestCase):
 class RemovedSkillTests(unittest.TestCase):
     REMOVED = (
         "branch-hygiene changelog claude-server commit-push-pr decompose drift-sweep "
-        "fix-issue jj kickoff log-error review simplify"
+        "fix-issue jj kickoff log-error antigravity-review review-gates review simplify"
     ).split()
 
     def test_launch_heal_removes_links_of_removed_skills_only(self):

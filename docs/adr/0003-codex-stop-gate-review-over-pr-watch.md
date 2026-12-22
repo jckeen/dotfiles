@@ -6,7 +6,7 @@
 > **Amended by [0008](0008-antigravity-first-ordinary-lane.md)** — the stop-gate
 > mechanism stands, but the reviewer is no longer always Codex: ordinary tier-2
 > diffs take the Antigravity gate, and Codex is reserved for risk surfaces and
-> refutation.
+> refutation. ADR-0008 and the local gates were retired 2026-12-22.
 
 ## Context
 

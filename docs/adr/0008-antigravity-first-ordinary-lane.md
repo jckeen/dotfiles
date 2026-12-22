@@ -3,6 +3,10 @@
 - **Status:** Accepted (amends ADR-0003)
 - **Date:** 2026-09-18
 
+> **Historical** — retired 2026-12-22. The local review gates, their receipts
+> and `review-and-push.sh` were removed. [MULTI-AGENT.md](../../claude/MULTI-AGENT.md)
+> says which review a change gets now. The text below is kept as the record.
+
 > **Amended 2026-12-21** — `githooks/pre-push` no longer checks receipts; it
 > runs only the secret scan, and model reviews are run on demand. The lanes and
 > `review-receipt.py check` stand for `review-and-push.sh` and for direct use.

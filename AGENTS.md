@@ -11,9 +11,9 @@ runtimes load their own fuller instruction file; this file is the part that
 must reach an agent whose only context is the checkout in front of it.
 
 A cloud session has this checkout and nothing else: the global instruction
-file, the skills, the hooks and the local review gates are not installed
-there. CI and the pull-request review are the checks that apply, so never
-report a local gate or hook as having run. Skills and agents are present only
+file, the skills and the hooks are not installed there. CI and the
+pull-request review are the checks that apply, so never report a local review
+or hook as having run. Skills and agents are present only
 if the account has added a plugin that carries them.
 
 ## Working style
@@ -120,7 +120,5 @@ raise an issue instead of opening a pull request.
 
 That is the cloud-agent rule. A local session under the operator's standing
 authorization may prepare such a change, but it lands only after the operator
-has reviewed the diff. The gates' instruction-surface override, which only the
-operator can run, lifts the self-review guard; it is not the review itself. A
-pull request carrying an operator-reviewed change, with that review stated in
+has reviewed the diff. A pull request carrying an operator-reviewed change, with that review stated in
 its body, is not out of bounds.
