@@ -118,6 +118,8 @@ Plan → Build → Verify → Simplify → Review → Log → Handoff
 | `/branch-hygiene` | Audit and clean up stale git branches |
 | `/jj` | Drive jujutsu (jj) for single-agent work; worktrees for multi-agent |
 | `/review-gates` | Multi-agent review-gate mechanics: lane selection, handoff payload, verdict persistence |
+| `/ci-cost` | Hosted CI budget: one full suite per merge, when a job may be skipped |
+| `/stacked-prs` | `gh stack` mechanics: when to stack, publishing and merging layers, force-push rules |
 | `/session-retro` | Retro that proposes improvements to your skills (fires on "thanks", or run it) |
 | `/session-retro --review` | Walk the unread proposals unattended retros left in `~/.claude/retro-proposals/` |
 | `/drift-sweep` | Bootstrap a repo's doc contract; audit doc drift vs issues/PRs/worktrees |

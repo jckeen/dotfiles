@@ -78,9 +78,10 @@ explicit reviewed patch without altering the user's state.
 3. For behavior changes and bugs, establish a failing test or equivalent
    reproduction before the fix when practical.
 4. Dispatch independent workstreams together, then continue useful conductor
-   work while they run. Builder lanes must run verification suites
-   synchronously in the foreground (never end a turn leaving background tests or
-   gates running) and commit or record a blocker handoff before reporting.
+   work while they run. Builder lanes run verification suites in
+   the foreground; one that needs longer than 10 minutes may run in the
+   background if the lane waits for its result. They commit or record a blocker
+   handoff before reporting, never with a test or gate unresolved.
 5. Inspect every returned artifact and command result. Treat agent reports as
    claims until the main agent verifies the integration state.
 6. Integrate in dependency order and run a focused check after each boundary.
@@ -165,9 +166,9 @@ review does not establish browser or runtime behavior.
    and required reviews. If blocking P0/P1 findings or unapproved required
    reviews remain unresolved after 2 post-build fix rounds, stop as blocked
    and escalate to the operator rather than spinning an unbounded loop; once
-   all required reviews, blocking threads, and CI checks are clear, file
-   optional non-blocking P2/P3 polish as follow-up issues
-   (`harvest-codex-comments.sh`) and merge. Gate exit 0 alone does not
+   all required reviews, blocking threads, and CI checks are clear, list
+   optional non-blocking P2/P3 polish in the pull request, file no issues for
+   it, and merge. Gate exit 0 alone does not
    establish a completed review; distinguish successful reviews from explicit
    exemptions.
 6. Publish, comment, merge, or perform another outward-facing action only when

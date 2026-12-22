@@ -115,6 +115,16 @@
       "skill_format": "agent-skills"
     },
     {
+      "id": "skill:ci-cost",
+      "type": "skill",
+      "name": "ci-cost",
+      "description": "Rules for spending hosted CI minutes (one full suite per merge, when a job may be skipped, which measures to apply). Use before adding or editing a GitHub Actions workflow, or when the task is about CI time, cost or duplicate runs.",
+      "path": "skills/ci-cost",
+      "risk_level": "low",
+      "permissions": [],
+      "skill_format": "agent-skills"
+    },
+    {
       "id": "skill:claude-server",
       "type": "skill",
       "name": "claude-server",
@@ -250,6 +260,16 @@
       "name": "simplify",
       "description": "Review recently changed code for unnecessary complexity and edit it in place to simplify — removes over-engineering, dead code, and premature abstractions while preserving behavior. Unlike review (which only reports), this applies the changes. Use after building a feature, or when the user says \"simplify this\", \"this feels over-engineered\", \"clean this up\", or \"de-engineer\".",
       "path": "skills/simplify",
+      "risk_level": "low",
+      "permissions": [],
+      "skill_format": "agent-skills"
+    },
+    {
+      "id": "skill:stacked-prs",
+      "type": "skill",
+      "name": "stacked-prs",
+      "description": "Mechanics for GitHub stacked pull requests (when to stack, publishing and merging layers, review receipts, force-push rules). Use before running any `gh stack` command, and before opening, rebasing, updating or merging a pull request that is based on another open pull request.",
+      "path": "skills/stacked-prs",
       "risk_level": "low",
       "permissions": [],
       "skill_format": "agent-skills"
