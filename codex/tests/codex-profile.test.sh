@@ -146,7 +146,11 @@ mkdir -p "$ROOT/dev" "$ROOT/shim"
 ln -s "$REPO_ROOT" "$ROOT/dev/dotfiles"
 echo "$ROOT/dev" > "$HOME/.claude/dev-dir"
 printf '%s\n' '#!/usr/bin/env bash' \
-  'shift  # --strict-config' \
+  '# Like the real CLI, which rejects the flag for sign-in.' \
+  'if [ "${1:-}" = --strict-config ]; then' \
+  '  case "${2:-}" in login|logout) echo "--strict-config is not supported for $2"; exit 1 ;; esac' \
+  '  shift' \
+  'fi' \
   'wired=no; [ -L "$CODEX_HOME/AGENTS.md" ] && wired=yes' \
   'echo "home=${CODEX_HOME:-unset} wired=$wired args=$*"' > "$ROOT/shim/codex"
 chmod +x "$ROOT/shim/codex"

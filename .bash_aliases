@@ -261,10 +261,18 @@ _codex_is_resume_invocation() {
     shift
   fi
 
+  case "$(_codex_subcommand "$@")" in
+    resume|fork) return 0 ;;
+  esac
+  return 1
+}
+
+# Print the first word that is neither an option nor an option's value: the
+# subcommand, or a prompt. Prints nothing when there is none.
+_codex_subcommand() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      resume|fork) return 0 ;;
-      --|-h|--help|-V|--version) return 1 ;;
+      --|-h|--help|-V|--version) return 0 ;;
       --image=*|-i?*) shift ;;
       --strict-config|--oss|--approve-for-me|--dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|--search|--no-alt-screen)
         shift
@@ -273,16 +281,16 @@ _codex_is_resume_invocation() {
         shift
         ;;
       -c|-m|-p|-s|-C|-a|-i|--image|--config|--enable|--disable|--remote|--remote-auth-token-env|--model|--local-provider|--profile|--sandbox|--cd|--add-dir|--ask-for-approval)
-        [ "$#" -ge 2 ] || return 1
+        [ "$#" -ge 2 ] || return 0
         shift 2
         ;;
       -c?*|-m?*|-p?*|-s?*|-C?*|-a?*)
         shift
         ;;
-      *) return 1 ;;
+      -*) return 0 ;;
+      *) printf '%s\n' "$1"; return 0 ;;
     esac
   done
-  return 1
 }
 
 # Check Claude config symlinks are healthy
@@ -978,7 +986,13 @@ cx() {
     fi
   fi
 
-  codex --strict-config "${remote_args[@]}" "$@"
+  # Codex refuses --strict-config for these commands; none starts an agent.
+  local -a strict_args=(--strict-config)
+  case "$(_codex_subcommand "$@")" in
+    login|logout|mcp|plugin|completion|features|sandbox|debug|migrate-rollouts|update) strict_args=() ;;
+  esac
+
+  codex "${strict_args[@]}" "${remote_args[@]}" "$@"
 }
 
 # cx on a second ChatGPT account (work), so its Codex usage is separate from
