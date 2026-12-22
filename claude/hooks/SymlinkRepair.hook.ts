@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
  * SymlinkRepair.hook.ts — Re-link dotfiles → ~/.claude/ on SessionStart.
  *
