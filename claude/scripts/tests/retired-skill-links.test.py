@@ -200,6 +200,26 @@ def document_fixture():
         yield repo, home, run
 
 
+class RemovedScriptTests(unittest.TestCase):
+    REMOVED = (
+        "check-ci-efficiency.py check-deployed-orphans.sh fix-issues.sh full-review.sh "
+        "health-check.sh migrate-operator-queue.sh overnight.sh resolve-changelog.py "
+        "retire-stop-hook.py test-coverage.sh"
+    ).split()
+
+    def test_launch_heal_removes_links_of_removed_scripts(self):
+        with fixture("claude") as (repo, home, run):
+            scripts = home / ".claude/scripts"
+            for name in self.REMOVED:
+                link_to(scripts / name, repo / "claude/scripts" / name)
+            self.assertEqual(run().returncode, 1)
+            result = run("--heal")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                sorted(os.listdir(scripts)), ["retired-skill-links.py", "retired-skill-links.sh"]
+            )
+
+
 class DocumentRetirementTests(unittest.TestCase):
     def test_plain_audit_reports_document_without_changes(self):
         with document_fixture() as (_, home, run):

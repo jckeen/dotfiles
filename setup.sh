@@ -80,7 +80,7 @@ source "$DOTFILES_DIR/lib-checks.sh"
 
 # Checkout parent dir: where this dotfiles checkout (and project repos) live.
 # Always persisted to ~/.claude/dev-dir so launchers (cc/cx/agy) and
-# dotfiles-update keep finding <dev-dir>/dotfiles even when DOTFILES_DEV_DIR
+# setup.sh reruns keep finding <dev-dir>/dotfiles even when DOTFILES_DEV_DIR
 # redirects companion memory repos elsewhere (#701).
 CHECKOUT_DEV_DIR="$(dirname "$DOTFILES_DIR")"
 # Companion repo root: DOTFILES_DEV_DIR when set, else CHECKOUT_DEV_DIR.
@@ -723,7 +723,7 @@ echo "=== Dotfiles setup from $DOTFILES_DIR ==="
 # service is an independent yes/no, then the whole selection is confirmed.
 # Under --yes (or on EOF) every answer takes its default, Y, which keeps
 # today's all-services behavior. A saved choice is reused silently so a
-# `dotfiles-update` rerun never re-prompts.
+# later rerun never re-prompts.
 echo ""
 echo "--- Agent services ---"
 if [ "$ASSUME_YES" != "1" ] && [ "$SERVICES_FLAG_SET" != "1" ] && [ -z "${DOTFILES_SERVICES:-}" ] \
@@ -782,7 +782,7 @@ fi
 echo ""
 echo "--- Installing system packages ---"
 MISSING_PKGS=""
-# tmux backs the opt-in `cct` launcher (.tmux.conf is linked in section 7).
+# tmux backs rc-start (.tmux.conf is linked in section 7).
 for cmd in gh git curl jq tmux; do
   command -v "$cmd" &>/dev/null || MISSING_PKGS="$MISSING_PKGS $cmd"
 done
@@ -1962,7 +1962,7 @@ else
   echo "  -> Shared scripts linked ($_tree_links entries)"
 fi
 
-# Persist the checkout's parent dev dir so launchers and dotfiles-update always
+# Persist the checkout's parent dev dir so launchers always
 # find <dev-dir>/dotfiles, even when DOTFILES_DEV_DIR points companion repos
 # elsewhere (#701).
 if [ "${DRY_RUN:-0}" = "1" ]; then
@@ -2327,7 +2327,7 @@ else
   echo "  -> .bash_profile linked (login shells now source .bashrc)"
 fi
 
-# tmux config for the opt-in `cct` launcher (all platforms; tmux itself is
+# tmux config for rc-start and hand-run sessions (all platforms; tmux itself is
 # installed in section 1). Symlinked so edits sync with the repo.
 link_file "$DOTFILES_DIR/.tmux.conf" "$HOME_DIR/.tmux.conf"
 echo "  -> .tmux.conf linked"

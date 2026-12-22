@@ -34,13 +34,7 @@ machine that doesn't run Claude, copy just `wsl-helpers.ps1` and skip
 | `ccprojects` | cc-functions | List available projects (from WSL) |
 | `ccupdate` | cc-functions | Refresh the local copy from the WSL source |
 
-None of these panes survive closing the Windows Terminal tab or window. For a
-session that should, run `cct <project>` inside any pane instead of `cc`: it
-wraps the same launch in a named tmux session you can detach from (`Ctrl-b d`)
-and reattach to later with the same command. Inside tmux, hold Shift while
-drag-selecting to let Windows Terminal copy natively; tmux owns the mouse
-otherwise. `cct` is defined in `.bash_aliases` — see
-[CLAUDE-GUIDE](../CLAUDE-GUIDE.md#shell-commands).
+None of these panes survive closing the Windows Terminal tab or window.
 
 ## Install
 
@@ -52,7 +46,7 @@ copies. Open a new PowerShell window (5.1 or 7 — both work) and `wsl6` /
 `ccgrid` are ready.
 
 > **Missed the prompt or installed before this split?** Just run
-> `dotfiles-update` from WSL — it pulls the latest and re-runs setup. The
+> `git -C ~/dev/dotfiles pull && ~/dev/dotfiles/setup.sh` from WSL. The
 > PowerShell prompt fires again and both files are installed/refreshed in both
 > PS profiles.
 
@@ -111,7 +105,7 @@ be defined.
 
 After dotfiles updates, run `ccupdate` in PowerShell to refresh the local copy
 of `cc-functions.ps1` (then `. $PROFILE` to reload). For `wsl-helpers.ps1`,
-re-run `setup.sh` (or `dotfiles-update` from WSL).
+re-run `setup.sh` (from WSL: `git -C ~/dev/dotfiles pull && ~/dev/dotfiles/setup.sh`).
 
 ## Overrides
 
@@ -143,7 +137,7 @@ Two things differ from the WSL setup:
 
 Install the skill into the Windows root by copying the maintained bundle from
 the WSL checkout (Windows symlinks into `\\wsl.localhost` are unreliable), and
-re-run the copy after `dotfiles-update`:
+re-run the copy after `git -C ~/dev/dotfiles pull`:
 
 ```powershell
 $src = "\\wsl.localhost\Ubuntu\home\<you>\dev\dotfiles\agents\skills\claude-operator"
