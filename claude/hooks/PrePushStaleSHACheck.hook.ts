@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
  * PrePushStaleSHACheck.hook.ts — PreToolUse Bash guardrail that warns when
  * `git push` is about to obsolete an in-flight Codex (or other reviewer)
