@@ -200,6 +200,24 @@ def document_fixture():
         yield repo, home, run
 
 
+class RemovedHarvestTests(unittest.TestCase):
+    REMOVED = (
+        "hooks/PreMergeCodexHarvest.hook.sh",
+        "scripts/harvest-codex-comments.sh",
+        "scripts/fleet-codex-review.sh",
+    )
+
+    def test_launch_heal_removes_links_of_the_removed_harvest(self):
+        with fixture("claude") as (repo, home, run):
+            for name in self.REMOVED:
+                link_to(home / ".claude" / name, repo / "claude" / name)
+            self.assertEqual(run().returncode, 1)
+            result = run("--heal")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for name in self.REMOVED:
+                self.assertFalse((home / ".claude" / name).is_symlink(), name)
+
+
 class RemovedAgentTests(unittest.TestCase):
     REMOVED = (
         "code-simplifier dependency-doctor growth-strategist launch-operator package-scout "

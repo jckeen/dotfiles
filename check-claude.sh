@@ -91,6 +91,12 @@ heal_retired_link() {
   heal_retired_skill_link "$@"
   HEAL="$requested"
 }
+# The Codex comment harvest, removed 2026-12-22. Leftover links would fail the
+# launch check.
+for retired in hooks/PreMergeCodexHarvest.hook.sh scripts/harvest-codex-comments.sh \
+  scripts/fleet-codex-review.sh; do
+  heal_retired_link "$CLAUDE_DST/$retired" "$CLAUDE_SRC/$retired" "$CLAUDE_SRC/$retired"
+done
 # Agents removed 2026-12-22. Their leftover links would fail the launch check.
 for retired in code-simplifier dependency-doctor growth-strategist launch-operator package-scout \
   perf-accessibility product-strategist repo-scout sme-evals sme-mods \

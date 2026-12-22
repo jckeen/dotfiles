@@ -57,26 +57,17 @@ names the required lane.
 
 ## Codex bot threads before merge
 
-A repo running the `codex-review` workflow also runs a GitHub Codex bot. It
-reviews a PR when it opens, and the workflow posts one `@codex review` request
-for each later head it has not reviewed. Its findings arrive as review threads, often after the
-local gate has approved. Where the ruleset is enforced, each thread must be
-resolved before the PR can merge, and the `codex-findings` label marks PRs that
-still have one. Before merging, or when a PR stalls on that label:
+The GitHub Codex bot may review a PR when it opens. Its findings arrive as
+review threads, and nothing blocks the merge on them or files an issue for them
+later, so read them before merging. Where the repo runs the `codex-findings`
+workflow, that label marks PRs that still have an open thread:
 
 ```
 ~/.claude/scripts/codex-threads.sh list --pr N
 ~/.claude/scripts/codex-threads.sh resolve --thread ID --reply "Fixed in <sha>: ..."
 ```
 
-Fix the real findings and push them together. In a repo running that
-workflow the push gets an automatic `@codex review` request, so don't post one
-by hand for a new head. The one time a manual request is right is when the
-workflow's pending status says so (`Codex review ended without completing;
-comment @codex review to retry`): the workflow requests once per head and does
-not retry a failed or cancelled review on its own. The workflow skips a
-docs-only diff that touches no instruction surface, and such a PR passes at
-once with no bot review to wait for. Reply with where each was fixed, or with
+Fix the real findings and push them together. Reply with where each was fixed, or with
 why it is moot, then resolve. Never resolve a thread without a reply.
 
 ## Handoff payload

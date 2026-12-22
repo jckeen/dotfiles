@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # hook-guards.test.sh — command parsing in the PreToolUse Bash hooks the public
-# settings template enables (#681): conventional-commit.sh, worktree-guard.sh
-# and PreMergeCodexHarvest.hook.sh. Each case feeds the REAL hook a tool-call
-# JSON and asserts allow (no output) or deny / harvester invocation.
+# settings template enables (#681): conventional-commit.sh and
+# worktree-guard.sh. Each case feeds the REAL hook a tool-call JSON and asserts
+# allow (no output) or deny.
 #   - conventional-commit: extraction without `grep -P` (a shim on PATH rejects
 #     -P, as macOS grep does), and a message that cannot be extracted fails
 #     closed.
@@ -13,10 +13,6 @@
 #     quoted options and quoted separators cannot hide a `switch`, a plain
 #     `git worktree …` and a `--` pathspec stay allowed (#695), and a linked
 #     worktree is never guarded.
-#   - PreMergeCodexHarvest: only a command that STARTS with the merge command
-#     (after VAR=value assignments) runs the harvester; a search, an echo or
-#     quoted text does not, and compound/construct merges are a documented
-#     miss.
 # Run directly; exit 1 on any failure.
 set -uo pipefail
 
@@ -207,71 +203,6 @@ unset TIMEFORMAT
 [ -z "$(wg 'git switch -c feature' "$T/linked")" ] \
   && ok "worktree-guard: linked worktree still allowed after the latency cases" \
   || fail "worktree-guard blocked a branch op inside a linked worktree"
-
-# ── PreMergeCodexHarvest.hook.sh: anchored match ─────────────────────────
-mkdir -p "$T/hm/.claude/scripts"
-cat > "$T/hm/.claude/scripts/harvest-codex-comments.sh" <<EOF
-#!/bin/sh
-printf '%s\n' "\$*" >> "$T/harvest-calls"
-EOF
-chmod +x "$T/hm/.claude/scripts/harvest-codex-comments.sh"
-pm() { : > "$T/harvest-calls"; input "$1" "$T" | HOME="$T/hm" "$HOOKS/PreMergeCodexHarvest.hook.sh" >/dev/null 2>&1; cat "$T/harvest-calls"; }
-
-MERGE="gh pr"" merge"
-[ -z "$(pm "rg -n '$MERGE' .")" ] \
-  && ok "pre-merge: a search for the merge command text does not run the harvester" \
-  || fail "pre-merge: harvester ran on a mere mention"
-[ -z "$(pm "echo $MERGE 5")" ] \
-  && ok "pre-merge: an echo of the merge command does not run the harvester" \
-  || fail "pre-merge: harvester ran on an echo"
-grep -q -- '--pr 5' <<<"$(pm "$MERGE 5 --squash")" \
-  && ok "pre-merge: an executed merge of PR 5 runs the harvester for PR 5" \
-  || fail "pre-merge: executed merge did not run the harvester"
-grep -q -- '--pr 7' <<<"$(pm "GH_REPO=a/b $MERGE 7")" \
-  && ok "pre-merge: env assignments before the merge are allowed" \
-  || fail "pre-merge: env-prefixed merge not recognised"
-grep -q -- '--pr 9' <<<"$(pm "$MERGE 9 --auto")" \
-  && ok "pre-merge: an --auto merge runs the harvester" \
-  || fail "pre-merge: --auto merge did not run the harvester"
-[ -z "$(pm "NOTE=\"x $MERGE 5\"")" ] \
-  && ok "pre-merge: a quoted assignment value holding the merge text does not run the harvester" \
-  || fail "pre-merge: quoted assignment value ran the harvester"
-[ -z "$(pm "NOTE=<<EOF
-$MERGE 5
-EOF")" ] \
-  && ok "pre-merge: merge text inside a heredoc after an assignment does not run the harvester" \
-  || fail "pre-merge: heredoc-held merge text ran the harvester"
-[ -z "$(pm "NOTE=;: $MERGE 5")" ] \
-  && ok "pre-merge: an assignment value holding a shell operator does not run the harvester" \
-  || fail "pre-merge: operator in an assignment value ran the harvester"
-grep -q -- '--pr 6' <<<"$(pm "GH_REPO=org/repo-name.x GH_HOST=github.com $MERGE 6")" \
-  && ok "pre-merge: plain-word assignments before the merge are still recognised" \
-  || fail "pre-merge: plain-word assignment prefix no longer recognised"
-# Quoted text can never trigger it: there is no splitting at all.
-[ -z "$(pm "printf \"%s\\n\" \"\$HOME; $MERGE 5\"")" ] \
-  && ok "pre-merge: merge text inside a quoted printf argument does not run the harvester" \
-  || fail "pre-merge: quoted merge text ran the harvester"
-# Deliberate trade-off (hook header): a merge in a compound command or inside
-# another construct is not recognised — the close-time workflow harvests
-# every PR anyway, while a false trigger files a junk issue.
-[ -z "$(pm "cd x && $MERGE 9 --auto")" ] \
-  && ok "pre-merge: a compound-command merge is left to the close-time harvest (documented)" \
-  || fail "pre-merge: compound handling changed; update the hook header and this test"
-[ -z "$(pm "out=\$($MERGE 3 --squash)")" ] \
-  && ok "pre-merge: a merge inside \$(…) is left to the close-time harvest (documented)" \
-  || fail "pre-merge: construct handling changed; update the hook header and this test"
-
-# The public template (#681) gates this hook with "if": "Bash(gh pr merge*)".
-# The hook's own anchored match must never fire where that filter would not:
-# it only accepts commands that START with the merge command (after plain
-# VAR=value words), which is a subset of what the filter admits.
-EXAMPLE="$REPO_ROOT/claude/settings.example.json"
-if [ -f "$EXAMPLE" ]; then
-  pm_if="$(jq -r '.hooks.PreToolUse[] | .hooks[] | select(.command | contains("PreMergeCodexHarvest")) | .if // empty' "$EXAMPLE")"
-  [ "$pm_if" = "Bash($MERGE*)" ] \
-    && ok "pre-merge: the template's if-filter is Bash($MERGE*), matching the hook's anchor" \
-    || fail "pre-merge: template if-filter is '$pm_if', not Bash($MERGE*)"
-fi
 
 echo ""
 echo "hook-guards: $pass passed, $failed failed"
