@@ -301,8 +301,7 @@ gate_codex_changed_paths() {
   printf '%s' "${records%$'\t'}"
 }
 
-# One policy for the Codex guard and the harvester's instruction-surface
-# label. Accept one TSV field per line from either caller.
+# The Codex self-review guard's policy. Accepts one TSV field per line.
 # Keep prompt names explicit so unrelated scripts and agent notes stay clear.
 gate_codex_instruction_surface() {
   local pattern
@@ -687,10 +686,8 @@ gate_verify_agy_model() {
 }
 
 # ─── Filed-issue dedup by location ─────────────────────────────
-# Two feeds file GitHub issues out of Codex output: this gate's low findings
-# and harvest-codex-comments.sh's PR-bot comments. Both must answer the same
-# question before writing — "is this already tracked?" — so the fetch lives
-# here and both share one mechanism.
+# The gate files its findings as GitHub issues only with --file-issues, and must
+# first answer "is this already tracked?".
 #
 # Codex paraphrases finding titles between runs, so a title-keyed dedup filed
 # ONE fixture finding as sixteen issues. The stable key is the FILE the finding

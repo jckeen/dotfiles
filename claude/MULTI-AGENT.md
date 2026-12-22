@@ -75,10 +75,9 @@ is not proof of completed review; report tier/no-diff exemptions separately.
   schemas/migrations, or auth/security/gate boundaries); use single-agent
   planning for smaller changes. Pre-build planning scope never exempts a change
   from required post-build gate, specialist, or cross-family security reviews.
-- **Post-build escalation & non-blocking harvest:** re-run affected checks and
-  required reviews after every fix. Because a green `codex-review` check only
-  indicates review completion, verify that all blocking review threads are
-  resolved too. If P0/P1 blockers or unapproved required reviews remain
+- **Post-build escalation:** re-run affected checks and
+  required reviews after every fix, and verify that all blocking review threads
+  are resolved too. If P0/P1 blockers or unapproved required reviews remain
   unresolved after 2 fix rounds, stop as blocked and escalate to the operator
   rather than merging; once required reviews, blocking threads, and CI checks
   are clear, list optional P2/P3 polish in the pull request, file no issues
@@ -195,8 +194,7 @@ situation — the denial *is* the answer, and the work routes to the operator.
 An agent that finds such a change necessary does not prepare a branch it cannot
 push. It files (or updates) an issue labelled `instruction-surface` carrying the
 exact wording or a patch beside the handoff note that passes `git apply --check`
-against `main`, plus the verification commands, and moves on. The harvester
-applies the label itself when a bot finding's path matches the guard regex.
+against `main`, plus the verification commands, and moves on.
 
 The operator drains that label in one pass — weekly, or when reading the next
 handoff: apply the queued patches on one branch, run the required gate once with

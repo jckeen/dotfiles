@@ -91,6 +91,12 @@ heal_retired_link() {
   heal_retired_skill_link "$@"
   HEAL="$requested"
 }
+# The Codex comment harvest, removed 2026-12-22. Leftover links would fail the
+# launch check.
+for retired in hooks/PreMergeCodexHarvest.hook.sh scripts/harvest-codex-comments.sh \
+  scripts/fleet-codex-review.sh; do
+  heal_retired_link "$CLAUDE_DST/$retired" "$CLAUDE_SRC/$retired" "$CLAUDE_SRC/$retired"
+done
 heal_retired_link "$CLAUDE_DST/skills/fable-mode/SKILL.md" \
   "$CLAUDE_SRC/skills/fable-mode/SKILL.md" "$CLAUDE_SRC/skills/fable-mode"
 # The standalone document has no bundle; restoring its source cancels retirement.

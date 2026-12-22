@@ -677,8 +677,7 @@ else
   fail "statusline suite failed (output above)"
 fi
 # Command parsing in the PreToolUse Bash hooks (worktree-guard,
-# conventional-commit, PreMergeCodexHarvest) rides here too, so the existing
-# CI step covers it.
+# conventional-commit) rides here too, so the existing CI step covers it.
 if "$REPO_ROOT/claude/scripts/tests/hook-guards.test.sh"; then
   ok "hook-guards suite passed"
 else

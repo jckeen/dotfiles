@@ -20,12 +20,11 @@ live source of truth; close them via PRs and the milestone reflects status.
 The 2026-10-19/20 backlog burn-down shipped every change an agent could land on
 its own, and the operator pass then landed the three groups the repo's own
 rules keep in the operator lane: gate machinery, instruction surfaces, and
-`.github/` workflows. What is left on the
+`.github/` workflows. The last
+step on the
 [Operator pass — 2026-10](https://github.com/jckeen/dotfiles/milestone/2)
-milestone is the step that was waiting on them:
-
-- **Enforce the `codex-review` ruleset** (#615): run the canary checklist on a
-  live pull request, then apply the ruleset here and across the fleet.
+milestone, enforcing a `codex-review` ruleset (#615), was dropped on 2026-12-22
+together with that workflow.
 
 Follow-ups that need no operator review are ordinary open issues; the
 [issue list](https://github.com/jckeen/dotfiles/issues) is the tracker.

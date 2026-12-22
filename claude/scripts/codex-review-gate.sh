@@ -1502,7 +1502,7 @@ if [[ "$N_LOW" -gt 0 ]]; then
         continue
       fi
       # File via REST (POST repos/{owner}/{repo}/issues), the same transport
-      # as the prefetch and as harvest-codex-comments.sh: `gh issue create`
+      # as the prefetch: `gh issue create`
       # is GraphQL-backed, which egress-restricted sandboxes block, and it
       # would file under gh's implicit repository rather than the one the
       # dedup index was built from.

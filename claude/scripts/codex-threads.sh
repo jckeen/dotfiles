@@ -2,9 +2,9 @@
 # codex-threads.sh — list and close out the GitHub Codex bot's
 # (chatgpt-codex-connector[bot]) unresolved PR review threads.
 #
-# The `codex-review` ruleset (fleet-codex-review.sh) requires every review
-# thread to be resolved before merge, so an agent shipping a PR has to answer
-# each bot thread: fix it and say where, or say why it is moot. This is the
+# Nothing blocks a merge on an open thread or files an issue for it later, so
+# an agent shipping a PR answers each bot thread before merging: fix it and say
+# where, or say why it is moot. This is the
 # tool for both halves. It never resolves a thread without posting a reply
 # first, so the reason stays on the PR next to the finding.
 #
