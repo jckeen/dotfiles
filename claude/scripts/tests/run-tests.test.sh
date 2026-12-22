@@ -331,8 +331,7 @@ want "--changed selects the suite whose test file changed" 0 \
 want_absent "--changed skips untouched suites" 'gamma'
 rm -rf "$R"
 
-# A suite may reuse another's fixtures (workflow-shipping-rewrites.test.py
-# imports workflow-shipping.test.py), so a changed test file selects the suites
+# A suite may reuse another's fixtures, so a changed test file selects the suites
 # that reference it too — otherwise a failure confined to the importing suite
 # escapes the run.
 new_repo
@@ -363,7 +362,7 @@ want "--changed maps a changed subject script to its suite" 0 \
 want_absent "--changed does not select unrelated suites for a subject" 'gamma'
 rm -rf "$R"
 
-# A shared library is reached through its callers: no suite mentions gate-lib.sh
+# A shared library is reached through its callers: a suite need not mention it
 # directly, so the name scan follows non-test scripts too. Here alpha reaches
 # helper.sh only via tool.sh, and gamma is unrelated.
 new_repo
@@ -569,8 +568,7 @@ rm -rf "$R"
 
 # ── Bytecode caches ───────────────────────────────────────────────────
 # A suite that imports a script writes __pycache__ beside it. Under
-# agents/skills that directory is an instruction surface, and the review gate
-# that just ran these suites then refuses its own receipt (#581). The runner
+# agents/skills that directory is an instruction surface (#581). The runner
 # exports PYTHONDONTWRITEBYTECODE so no suite leaves a cache behind.
 new_repo
 mkdir -p "$R/agents/skills/demo/scripts"

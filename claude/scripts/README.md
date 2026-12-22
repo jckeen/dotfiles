@@ -31,8 +31,8 @@ runs on bash 3.2.
 
 Every suite in `tests/` is wired into `.github/workflows/ci.yml`, where the
 `checks` context is an aggregator over four parallel shards
-(`checks (receipts|gates|runtime|checkers)`) grouped so the four slowest suites
-never queue behind each other (#472). Locally, `run-tests.sh` runs the same
+(`checks (receipts|gates|runtime|checkers)`) grouped so slow suites do not queue
+behind each other (#472). Locally, `run-tests.sh` runs the same
 enumeration — `run-tests.sh --list`, `run-tests.sh <name>…`, or
 `run-tests.sh --changed`.
 Beyond the per-script suites named in the table above:

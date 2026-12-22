@@ -1,9 +1,4 @@
-# Property-test dependency for the pure-logic Python tools.
-# Installed by the `property tests` step in .github/workflows/ci.yml; the two
-# *.property.test.py suites import Hypothesis unconditionally and fail loudly
-# rather than skipping when it is absent.
-#
-# 6.168.0 requires Python >= 3.10. The `checks` job runs on ubuntu-latest, so
-# that floor is met there; the suites' own source stays 3.9-compatible like the
-# rest of claude/scripts (no match, no runtime X | Y unions).
+# Dependency of any *.property.test.py suite. There is none now; run-tests.sh
+# still supports the naming and points here. A new one needs a CI step that
+# installs this file. 6.168.0 requires Python >= 3.10.
 hypothesis==6.168.0

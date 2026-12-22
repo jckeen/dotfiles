@@ -85,10 +85,9 @@ symlink_enumerate() {
     printf '%s\t%s\t%s\t\n' "$f" "$claude_dst/agents/$name" "agents/$name"
   done
 
-  # 5. Scripts (*.sh, executable), Python helpers and JSON data (plain). Gate
-  # scripts resolve sibling files via plain dirname (no readlink -f), so a
-  # schema not linked beside the script symlink is invisible to it —
-  # codex-review-gate.sh degraded open for exactly this reason.
+  # 5. Scripts (*.sh, executable), Python helpers and JSON data (plain).
+  # Scripts resolve sibling files via plain dirname (no readlink -f), so a file
+  # not linked beside the script symlink is invisible to it.
   for f in "$claude_src/scripts/"*.sh; do
     [ -f "$f" ] || continue
     name="$(basename "$f")"

@@ -201,7 +201,7 @@ assert mod.expand_rule("read_file(~/.ssh/)", "/home/user") == "read_file(/home/u
 assert mod.expand_rule("write_file(~/.claude/foo)", "/home/user") == "write_file(/home/user/.claude/foo)"
 assert mod.expand_rule("write_file(~)", "/home/user") == "write_file(/home/user)"
 assert mod.expand_rule("write_file(~root/bar)", "/home/user") == "write_file(~root/bar)"
-assert mod.expand_rule("command(~/.claude/scripts/codex-review-gate.sh)", "/home/user") == "command(/home/user/.claude/scripts/codex-review-gate.sh)"
+assert mod.expand_rule("command(~/.claude/scripts/run-tests.sh)", "/home/user") == "command(/home/user/.claude/scripts/run-tests.sh)"
 assert mod.expand_rule("command(~/bin/run)", "/home/user") == "command(/home/user/bin/run)"
 assert mod.expand_rule("command(rm -rf ~/*)", "/home/user") == "command(rm -rf ~/*)"
 PY
@@ -345,7 +345,7 @@ cat > "$OVERLAY" <<'EOF'
       "command(git push)",
       "command(git -C)",
       "command(gh pr merge)",
-      "command(~/.claude/scripts/codex-review-gate.sh)",
+      "command(~/.claude/scripts/run-tests.sh)",
       "mcp(playwright/browser_snapshot)"
     ]
   },
@@ -375,7 +375,7 @@ assert 'command(git push)' in perms['allow']
 assert 'command(git -C)' in perms['allow']
 assert 'command(gh pr merge)' in perms['allow']
 assert 'mcp(playwright/browser_snapshot)' in perms['allow']
-assert f"command({os.environ['HOME']}/.claude/scripts/codex-review-gate.sh)" in perms['allow']
+assert f"command({os.environ['HOME']}/.claude/scripts/run-tests.sh)" in perms['allow']
 assert 'command(git -C)' not in perms['ask']
 assert 'command(gh pr merge)' not in perms['ask']
 assert 'command(bunx)' not in perms['ask']

@@ -200,7 +200,7 @@ HOME="$H" "$SETUP" --repair > "$OUT" 2>&1
 check "--repair does not touch a deselected service's config or credentials" \
   '[ "$(snapshot "$H/.gemini")" = "$gem_before" ]'
 check "--repair skips Claude-only links when Claude is deselected" \
-  '[ ! -e "$H/.claude/CLAUDE.md" ] && [ -L "$H/.claude/scripts/codex-review-gate.sh" ]'
+  '[ ! -e "$H/.claude/CLAUDE.md" ] && [ -L "$H/.claude/scripts/run-tests.sh" ]'
 
 # ── --repair counts a migration that archived changed content (#638) ──
 # A legacy per-file skill dir whose content changes under the migration is

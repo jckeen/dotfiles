@@ -309,10 +309,9 @@ function main(): void {
     'hooks',
   );
 
-  // 3) scripts/*.{sh,json,py} — gate scripts resolve sibling data files (JSON
-  //    schemas, receipt helpers) via plain dirname, so a file not linked
-  //    beside the script is invisible to it and the gate degrades open (issue
-  //    #271; mirrors lib-symlinks.sh's scripts category).
+  // 3) scripts/*.{sh,json,py} — scripts resolve sibling files (JSON data,
+  //    Python helpers) via plain dirname, so a file not linked beside the
+  //    script is invisible to it (issue #271; mirrors lib-symlinks.sh's scripts category).
   linkDir(
     join(CLAUDE_SRC, 'scripts'),
     join(CLAUDE_DST, 'scripts'),

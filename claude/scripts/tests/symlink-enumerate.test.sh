@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # symlink-enumerate.test.sh — fixture tests for lib-symlinks.sh's
 # symlink_enumerate. The scripts/ category: *.sh must be linked executable,
-# *.json data files (gate schemas) must be linked plain, and docs must not be
-# linked. Regression for the codex-review-gate.sh fail-open: the gate resolves
-# its schema via plain dirname beside the script SYMLINK, so an unenumerated
-# scripts/*.json is invisible to it at runtime. The skills/ category (issue
-# #592): one directory link per bundle, legacy per-file layout migration, and
+# *.json data files must be linked plain, and docs must not be linked. A script
+# resolves its data file via plain dirname beside the script SYMLINK, so an
+# unenumerated scripts/*.json is invisible to it at runtime. The skills/
+# category (issue #592): one directory link per bundle, legacy per-file layout migration, and
 # SymlinkRepair.hook.ts producing the same shape.
 set -uo pipefail
 
@@ -39,23 +38,23 @@ FIX="$(mktemp -d)"
 trap 'rm -rf "$FIX"' EXIT
 mkdir -p "$FIX/claude/scripts"
 : >"$FIX/claude/nolink.txt"
-printf '#!/usr/bin/env bash\n' >"$FIX/claude/scripts/gate.sh"
-printf '{}\n' >"$FIX/claude/scripts/gate-schema.json"
-printf '#!/usr/bin/env python3\n' >"$FIX/claude/scripts/review-receipt.py"
+printf '#!/usr/bin/env bash\n' >"$FIX/claude/scripts/tool.sh"
+printf '{}\n' >"$FIX/claude/scripts/tool-data.json"
+printf '#!/usr/bin/env python3\n' >"$FIX/claude/scripts/helper.py"
 printf '# docs\n' >"$FIX/claude/scripts/README.md"
 
 out="$(symlink_enumerate "$FIX/claude" "$HOME/.claude")"
 
-# gate.sh linked with the executable flag
-awk -F'\t' '$3 == "scripts/gate.sh" && $4 == "executable" { found = 1 } END { exit !found }' <<<"$out"
+# tool.sh linked with the executable flag
+awk -F'\t' '$3 == "scripts/tool.sh" && $4 == "executable" { found = 1 } END { exit !found }' <<<"$out"
 check "scripts/*.sh enumerated executable" $((1 - $?))
 
-# gate-schema.json linked, WITHOUT the executable flag
-awk -F'\t' '$3 == "scripts/gate-schema.json" && $4 == "" { found = 1 } END { exit !found }' <<<"$out"
-check "scripts/*.json enumerated plain (gate schema reachable at runtime)" $((1 - $?))
+# tool-data.json linked, WITHOUT the executable flag
+awk -F'\t' '$3 == "scripts/tool-data.json" && $4 == "" { found = 1 } END { exit !found }' <<<"$out"
+check "scripts/*.json enumerated plain (data file reachable at runtime)" $((1 - $?))
 
-awk -F'\t' '$3 == "scripts/review-receipt.py" && $4 == "" { found = 1 } END { exit !found }' <<<"$out"
-check "scripts/*.py enumerated plain (receipt helper reachable at runtime)" $((1 - $?))
+awk -F'\t' '$3 == "scripts/helper.py" && $4 == "" { found = 1 } END { exit !found }' <<<"$out"
+check "scripts/*.py enumerated plain (helper reachable at runtime)" $((1 - $?))
 
 # README.md under scripts/ must not be linked
 ! grep -q "scripts/README\.md" <<<"$out"
@@ -291,12 +290,12 @@ SHIM
   HOME="$H" DOTFILES_DIR="$FIX" bun "$HOOK" >/dev/null 2>&1
   check "SymlinkRepair exits 0 when ~/.claude/scripts is missing" $((1 - $?))
   ok=0
-  [ "$(readlink "$H/.claude/scripts/gate.sh")" = "$FIX/claude/scripts/gate.sh" ] \
-    && [ "$(readlink "$H/.claude/scripts/gate-schema.json")" = "$FIX/claude/scripts/gate-schema.json" ] \
+  [ "$(readlink "$H/.claude/scripts/tool.sh")" = "$FIX/claude/scripts/tool.sh" ] \
+    && [ "$(readlink "$H/.claude/scripts/tool-data.json")" = "$FIX/claude/scripts/tool-data.json" ] \
     && [ ! -e "$H/.claude/scripts/README.md" ] && ok=1
   check "SymlinkRepair creates ~/.claude/scripts and links into it" "$ok"
   ok=0
-  [ "$(readlink "$H/.claude/scripts/review-receipt.py")" = "$FIX/claude/scripts/review-receipt.py" ] && ok=1
+  [ "$(readlink "$H/.claude/scripts/helper.py")" = "$FIX/claude/scripts/helper.py" ] && ok=1
   check "SymlinkRepair links scripts/*.py (matches symlink_enumerate)" "$ok"
 
   # No ~/.claude at all: the top-level pass runs first, so the config root
@@ -325,7 +324,7 @@ SHIM
     rc=$?
     chmod 755 "$H/.claude/scripts"
     ok=0
-    [ "$rc" -eq 0 ] && grep -q 'scripts/gate.sh' <<<"$hook_out" \
+    [ "$rc" -eq 0 ] && grep -q 'scripts/tool.sh' <<<"$hook_out" \
       && [ "$(readlink "$H/.claude/skills/demo")" = "$SK" ] && ok=1
     check "SymlinkRepair records an unlinkable entry as skipped and continues" "$ok"
   fi

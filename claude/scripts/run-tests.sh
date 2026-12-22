@@ -2,10 +2,7 @@
 # run-tests.sh — discover and run this repo's own test suites.
 #
 # dotfiles has no package.json / pyproject.toml, so nothing could answer the
-# question "run this repo's tests" (#490): review-and-push.sh printed "no test
-# framework detected — skipping" and shipped on a receipt that attested to no
-# test run. This is that answer, and `.review-test` at the repo root points the
-# wrapper at it.
+# question "run this repo's tests" (#490). This is that answer.
 #
 # The suite list is the same enumeration check-tests-wired.sh asserts is wired
 # into CI: claude/scripts/tests/*.test.sh and *.test.py. A suite's NAME is its
@@ -31,8 +28,8 @@
 set -uo pipefail
 
 # No suite may leave a bytecode cache behind. A suite that imports a skill's
-# script writes __pycache__ under agents/skills, an instruction surface, and the
-# review gate that ran these suites then refuses its own receipt (#581).
+# script writes __pycache__ under agents/skills, an instruction surface
+# (#581).
 export PYTHONDONTWRITEBYTECODE=1
 
 # shellcheck source=claude/scripts/checker-lib.sh
@@ -140,7 +137,6 @@ add_selected() {
 #   2. some suite's source mentions its basename, or its stem names a suite
 #      (claude/scripts/check-doc-truth.sh -> the doc-truth suite).
 # Rule 2 follows names TRANSITIVELY, to a FIXPOINT rather than to a depth limit:
-# no suite mentions gate-lib.sh, it is reached through codex-review-gate.sh, and
 # the installer suites reach the root lib-symlinks.sh only through setup.sh — so
 # a scan that stopped early would drop a genuinely affected suite while still
 # finding enough others that the widening fallback never fired. The visited set
@@ -197,8 +193,7 @@ seed_for_path() {
   base="$(basename "$path")"
 
   # A changed test file selects its own suite — and still seeds the walk, because
-  # a suite may IMPORT another's (workflow-shipping-rewrites.test.py reuses
-  # workflow-shipping.test.py's fixtures) and selecting only the changed file
+  # a suite may IMPORT another's fixtures, and selecting only the changed file
   # would let failures confined to the importing suite escape the run. A test
   # path that names no discovered suite is unmappable, not "mappable to
   # nothing": a branch that DELETES or RENAMES a suite while touching another
