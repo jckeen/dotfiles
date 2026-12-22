@@ -147,9 +147,9 @@ wrap-up does not depend on the user remembering each step:
    evidence, not only a model label. `review-gates` covers gate mechanics.
 4. Any subsequent artifact edit invalidates approval. Repeat affected
    verification and final review, including required cross-family review.
-   For authorized delivery (`/commit-push-pr` if available), require the
-   shipping gate after the last commit and check its private receipt
-   immediately before push. Gate exit 0 alone does not prove review completed;
+   A push needs only the secret scan. When the user asked for a review gate or
+   the change is high-risk, run it after the last commit and check its private
+   receipt before merging. Gate exit 0 alone does not prove review completed;
    report exemptions as such.
 5. `/handoff` if the session is ending, then `/session-retro` on success.
 
