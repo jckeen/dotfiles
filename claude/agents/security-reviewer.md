@@ -16,8 +16,8 @@ plugin is actually enabled, and settings files cannot tell you that reliably
 (local, managed, and session-level settings all override the project file).
 So: skip that pass only when the delegation prompt states that soundcheck is
 active for this project; otherwise do a quick pattern pass yourself before the
-in-context checks below. Dependency CVEs and outdated packages are
-`dependency-doctor`'s job either way.
+in-context checks below. Dependency CVEs and outdated packages are out of
+scope either way.
 
 ## What to check
 

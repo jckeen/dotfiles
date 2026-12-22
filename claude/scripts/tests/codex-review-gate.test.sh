@@ -367,7 +367,7 @@ for path in "${prompt_paths[@]}"; do
 done
 
 new_repo
-for path in claude/scripts/common.sh.bak other/common.sh claude/agents/notes/repo-scout.md \
+for path in claude/scripts/common.sh.bak other/common.sh claude/agents/notes/qa-lead.md \
             claude/agents/.hidden.md claude/AgentPack.md.bak antigravity/notes.md \
             claude/agentpack-meta.json.old claude/MULTI-AGENT.md.bak claude/notes/MULTI-AGENT.md \
             agents/canonical/notes.md agents/notes/canon.md other/agentpack-meta.json; do
