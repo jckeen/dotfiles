@@ -23,17 +23,19 @@ Review the uncommitted working-tree changes and require the tool to actually run
 ```
 
 Other invocations:
-- `"$GATE"` — review the committed delta vs the base branch (falls back to the working tree if there's no committed delta). This is what a pre-push gate should use. If the base branch cannot be resolved, the gate fails closed (exit 2) rather than reviewing the wrong diff — pass an existing ref with `--base`, or `--uncommitted` to review only the working tree.
+- `"$GATE"` — review the committed delta vs the base branch (falls back to the working tree if there's no committed delta). Use this for a branch you have already committed. If the base branch cannot be resolved, the gate fails closed (exit 2) rather than reviewing the wrong diff — pass an existing ref with `--base`, or `--uncommitted` to review only the working tree.
 - `"$GATE" --base <ref>` — review the committed delta against a specific base.
 
 Then print the script's output verbatim to the user, and lead with the gate result:
-- **Exit 0** — clean, or only P3+ nits (which are printed). Safe to push.
-- **Exit 2** — local validation failed, blocking P0–P2 findings, an unresolvable base ref, or review output that couldn't be parsed as findings or a whole-verdict LGTB. Do NOT push; surface the findings (or the cause) and offer to fix them.
-- **Exit 3** — the gate was `--require`d but `agy` couldn't run (missing, not authenticated, timed out) or the diff was too large to review in one pass. Report that Antigravity couldn't review and fall back to a Codex review or a manual pass.
+- **Exit 0** — clean, or only P3+ nits (which are printed).
+- **Exit 2** — local validation failed, blocking P0–P2 findings, an unresolvable base ref, or review output that couldn't be parsed as findings or a whole-verdict LGTB. Surface the findings (or the cause) and offer to fix them before merging.
+- **Exit 3** — the gate was `--require`d but `agy` couldn't run (missing, not authenticated, timed out) or the diff was too large to review in one pass. Report that Antigravity couldn't review and, if a review is still wanted, fall back to a Codex review or a manual pass.
+
+A `git push` does not need this review: the pre-push hook runs only the secret scan. Run it when the user asks for a review or the change is high-risk.
 
 ## Notes
 
-- Starting this review retires any other lane's receipt for the same artifact (#480): one artifact holds at most one receipt, and the newest started review owns it. On a Codex-required diff, run this advisory opinion **before** the Codex gate, or expect to re-run the Codex gate afterwards.
+- Starting this review retires any other lane's receipt for the same artifact (#480): one artifact holds at most one receipt, and the newest started review owns it. When a high-risk diff also gets a Codex review, run this advisory opinion **before** the Codex gate, or expect to re-run the Codex gate afterwards.
 - The gate runs local `tsc --noEmit` / lint first, filters lockfiles and assets out of the diff, and skips diffs over 500 lines to conserve plan quota (degrades open).
 - Size limits, both of which degrade rather than review part of a change: `ANTIGRAVITY_GATE_MAX_LINES` (default 500) and `ANTIGRAVITY_GATE_MAX_BYTES` (default 185000, `0` disables). The byte cap is the measured `agy` print-mode input window: only about 185 KB of a single user message reaches the model, and the rest is dropped with no truncation notice, so a bigger prompt would certify a slice of the diff as a review of the whole. Split the change instead of raising the cap.
 - `ANTIGRAVITY_GATE_TIMEOUT` (default 360) is a whole number of seconds; it sets `agy --print-timeout` and an outer ceiling 30s above it. `0` disables both, matching what GNU `timeout` documents for a zero duration.

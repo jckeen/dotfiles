@@ -79,9 +79,10 @@ Plan → Build → Verify → Simplify → Review → Log → Handoff
 > and fragments are folded into `CHANGELOG.md` by hand at release time — see
 > [`claude/scripts/README.md`](claude/scripts/README.md).
 
-> **Codex review gate:** `commit-push-pr` runs a local Codex review
+> **Codex review gate:** when you ask for a review, or the change is
+> high-risk, `commit-push-pr` runs a local Codex review
 > (`codex-review-gate.sh` → `codex exec --output-schema`, structured JSON over
-> a gate-computed, injection-fenced diff) between staging and commit. It
+> a gate-computed, injection-fenced diff) after the last commit. It
 > **fails on critical/high/medium findings** and prints low ones; add
 > `--file-issues` to post those to GitHub. `git push` itself does not require
 > a review: the pre-push hook runs only the secret scan. The reviewer maps every path that
