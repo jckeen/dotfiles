@@ -3,6 +3,10 @@
 - **Status:** Accepted
 - **Date:** 2026-06-12
 
+> **Amended 2026-12-22** — Claude's `/drift-sweep` skill was removed because it
+> had no use in 90 days. Codex keeps its copy in `agents/skills/drift-sweep`. The
+> contract and `check-doc-truth.sh` stand.
+
 ## Context
 
 A reconciliation audit in operator-commons found 62 drifted doc items and six

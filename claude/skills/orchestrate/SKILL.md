@@ -1,157 +1,162 @@
 ---
 name: orchestrate
-description: Maximum-effort, full-lifecycle execution that plans, delegates bounded work, verifies independently, and closes the loop with docs, review and handoff. Use when the user says 'orchestrate', 'go all-in', 'max effort', 'throw everything at it', or wants a big task carried end to end with independent verification.
+description: The one command for building a change end to end — understand, plan, branch, build, test, review once, changelog, PR, handoff — sized to the task. Use when the user says 'orchestrate', 'go all-in', 'max effort', 'fix issue N', 'build this end to end', 'plan this out first', 'start a new project' or 'scaffold a repo', or wants work carried from request to open pull request. Not for questions, one-line edits, or reviewing or shipping work that is already finished.
 argument-hint: >-
-  [time budget e.g. 10m] [task]
+  [plan] [time budget e.g. 10m] [task or issue number]
 ---
 
-# Orchestrate (Maximum-Effort Mode)
+# Orchestrate: build a change end to end
 
-The user wants the task carried end to end with independent verification. Use
-the techniques below where they fit the task. Maximum effort means removing
-uncertainty, not multiplying ceremony: skip what the task does not need.
+Carry the task from request to a verified pull request: $ARGUMENTS
 
-Wrap-up checklist: see Close the Loop at the end; re-read it before declaring done.
+Re-read "Before you call it done" at the end before you report.
 
-## Plan First
+## Size it first
 
-- **Check the skills list first.** Invoke a listed process or domain skill when
-  it adds a real constraint or capability; skills come and go between sessions,
-  so match against what is listed now rather than a remembered name.
-- Decompose before executing. For 2+ independent areas, write a short plan of
-  workstreams, owners, and the files each may touch (use `/decompose` if it is
-  available) so the user can review it.
-- Write atomic, independently-verifiable acceptance criteria up front, then hold
-  the work to them.
-- If a time budget is given (e.g., `/orchestrate 10m`), use it to scope depth
-  and how wide to parallelize.
-- For a plan or review longer than about a hundred lines that a person will
-  read, offer an HTML page instead of terminal Markdown.
+Say the size in one line, then run the steps that size needs.
 
-## Parallelization
+| Size | Looks like | Steps |
+|---|---|---|
+| Small | One place to change, obvious approach | 1, 3 to 7, 8 |
+| Normal | Several files, one area | All, one agent |
+| Large | Independent areas, a new design, or a risk surface | All, with a written plan, parallel agents and independent review |
 
-Parallelize where workstreams are independent; it saves wall-clock time, and
-concurrent edits to shared files cause conflicts.
+A risk surface is auth, secrets, payments, destructive operations, schemas or a
+public trust boundary. It is Large whatever its line count.
 
-- **Worktree isolation** — For any task touching 2+ independent areas of code,
-  spawn agents with `isolation: "worktree"` so they work on isolated copies. Each
-  agent gets its own branch. Merge results after.
-- **Fork mode** — `subagent_type: "fork"` inherits the whole conversation:
-  use it for a side task needing full context, never for unbiased review,
-  which needs a fresh one. A subagent's result may arrive as a later message
-  instead of as the call's result; when it does, carry on with other work
-  rather than waiting.
-- **Named teammates** — Agent teams cost several times the tokens of a
-  single session, so prefer plain subagents unless workstreams must talk to each
-  other. When they must, spawn named teammates (Agent `name:`) and coordinate
-  with SendMessage; there is no TeamCreate step. Teams need
-  `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` set; without it, or without
-  SendMessage, launch unnamed subagents in one parallel batch.
-- **Batch operations** — Under ~10 similar files, one agent with clear,
-  repeatable instructions over the list. Above that, one agent per item in a
-  workflow, so no single context declares done at item 35 of 50.
-- **Launch independent agents in one message** — staggered launches serialize
-  work that could overlap.
-- **Reports land in a file** — a teammate's idle notification carries its
-  final answer, but long reports are truncated in delivery. Have every agent
-  also write its full report to a scratchpad file and name the path; a closing
-  SendMessage is good practice, not the only channel.
+- `/orchestrate plan TASK` stops after step 2 and shows the plan.
+- A time budget (`/orchestrate 10m TASK`) sets depth and how wide to go
+  parallel. Hitting it is a report, not a retry.
+- An issue number means: read it with `gh issue view N` and link it in the PR.
 
-## Model And Effort Routing
+## 1. Understand
 
-A subagent that names no model inherits the session's, and its price. Set
-`model` on the Agent call (or `model`/`effort` in an agent definition):
+- Read the request or issue, the code it touches and the nearby tests. Send
+  broad searches to a subagent so they do not fill this context.
+- Check the skills list, and use a listed skill when it adds a real constraint.
+- Ask only when the goal is unclear or a needed fact is missing. Otherwise state
+  your assumption and go on.
 
-- Lookup, search, and log- or test-output-reading agents: `haiku` or `sonnet`.
-- Agents that write code: `haiku` for a tightly scoped fix, `sonnet` for
-  multi-file or repeatedly failing work. Orchestration, review and judgment
-  calls stay on the session's model.
-- Honor the model the user names for the session; absent one, the routing
-  above applies.
-- Raise effort before changing model; use high effort for review, security,
-  and edge-case work.
-- When the session runs above `opus`, escalate a subagent to the session's
-  model only after `opus` has failed twice on the same problem. On an `opus`
-  session, `opus` already is the top tier.
+## 2. Plan (Normal and Large)
 
-## Capability Selection
+- Write acceptance criteria that each pass or fail on their own: "a sign-in
+  with a bad password returns 401", not "auth works". Hold the work to them.
+- Name the one fact or approach that would make this better than a rote pass,
+  and do that thing.
+- Large work also gets the parts, the files each may touch, what must land
+  first, and the open questions. Get an independent design critique before
+  building across module boundaries, or on schemas, migrations, auth or gates.
+- Stop for the user's answer when they asked for a plan, the goal is ambiguous,
+  or the step cannot be undone. Otherwise show the plan and continue.
+- A plan longer than about a hundred lines that a person will read is easier as
+  an HTML page than as terminal Markdown.
 
-- **Research** — For unknowns, use deep research or parallel search agents.
-- **Specialized agents** — Use a matching `subagent_type` or a tailored prompt.
-- **Multiple perspectives / competing hypotheses** — For design decisions, spin
-  up differing viewpoints; for debugging, one agent per theory.
-- **Writer/reviewer split** — A separate fresh-context agent reviews the work.
-- **Workflows** — For one step over many items (10+ files, every route, a
-  ticket backlog), adversarial verification, or run-until-dry discovery, a
-  dynamic workflow fits, and it needs the user's explicit opt-in: the
-  `ultracode` keyword, "use a workflow" in their words, or `/effort ultracode`
-  they set themselves (it also lifts the subagent limit and the first-launch
-  approval, so never set it for them). When a task fits, say what the workflow
-  would do and roughly cost, and run it after the yes; the keyword is ignored
-  in `-p` and scheduled prompts. Prefer `pipeline()` over barrier
-  `parallel()`. Run a slice first; workflows cost meaningfully more tokens and
-  take no mid-run input. Keep orchestration itself in the session: it needs
-  approval breaks, commits, and pushes.
-- **Waiting and loops** — `Monitor` for streams (logs, file changes);
-  `run_in_background` Bash for one long command, never a polling loop. `/loop PROMPT` with a written stop condition to
-  watch something external until done (CI, review, deploy). `/goal CONDITION …
-  or stop after N turns` for "keep going until" (a session-scoped Stop hook
-  judged by a small model). A command Stop hook only for a mechanically
-  checkable gate, honoring `stop_hook_active` and the block cap
-  (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`, default 8). `/schedule` when it must run
-  without this machine.
-- **Caps before launch** — set hard caps (turns, time, items) before a loop or
-  workflow starts; hitting a cap is a report, not a retry. The decision layer
-  lives in the `autonomous-run` skill.
-- **/code-review** for correctness; **/security-review** for auth, RLS,
-  payments, or data handling.
+## 3. Branch
 
-## Execution Quality
+Work on a branch off the default branch, in a worktree when another session or
+agent may be using the checkout. Never build on the default branch.
 
-- **Name the bar, then clear it** — before starting, state the single most useful
-  thing that would make this better than a rote pass (a fact to verify instead of
-  assert, an earlier artifact to build on, an approach worth trying). Do that
-  thing. Before finishing, re-read what you produced and confirm you did. If the
-  task is genuinely trivial, say so and skip.
-- **Vertical slice first** — For greenfield work, build one end-to-end slice
-  before parallelizing.
-- **Verify with tools** — Never claim done without evidence. Screenshots, test
-  output, diffs.
-- **Check every result in a parallel batch** — one error among successes is easy
-  to skim past, and a missed failed Edit surfaces later as a mysterious CI
-  failure. Scan the batch for errors before moving on.
-- **Name the failure mode when delegating** — a subagent verifies what you name,
-  so name the *specific destructive failure* to check (e.g. "run `--dry-run`
-  against a throwaway HOME and diff the target"), not just "verify it works."
-- **Delegation template** — every delegated prompt carries Role; Goal (an
-  observable outcome); Scope (files it may touch, what not to change); Context
-  it must not rediscover; for verification, the Claim to disprove and exact
-  repro; Done-when (binary criteria); Report (where to write it, what evidence).
-- **TDD for bugs** — Reproduce with a failing test first, then fix.
+For a new project, start with a README, a `.gitignore` and a source folder, use
+`/init` for `CLAUDE.md`, and make the first commit. Ask before creating a
+GitHub repo.
 
-## Close the Loop
+## 4. Build
 
-Run these in order when the work is done, skipping what does not apply, so the
-wrap-up does not depend on the user remembering each step:
+- A bug starts with a failing test that reproduces it.
+- New work starts with one slice that runs end to end, then grows.
+- Make the smallest change that meets the criteria. Leave unrelated code alone.
 
-1. Simplify the changed code without changing behavior (`/simplify` if
-   available), then complete intended documentation and the changelog entry
-   (the branch's `changelog.d/` fragment where the repo keeps one),
-   and regenerate generated files.
-2. Re-run affected tests and drive the real change end-to-end.
-3. Review the final artifact with `/code-review` and a read-only coach pass
-   (the `review` skill if available). For auth, secrets, payments, destructive
-   operations, schema changes, or public trust boundaries, require
-   `/security-review` from a different model family than the implementer. A
-   fresh context alone is not a different family; record actual reviewer
-   evidence, not only a model label. `review-gates` covers gate mechanics.
-4. Any subsequent artifact edit invalidates approval. Repeat affected
-   verification and final review, including required cross-family review.
-   For authorized delivery (`/commit-push-pr` if available), require the
-   shipping gate after the last commit and check its private receipt
-   immediately before push. Gate exit 0 alone does not prove review completed;
-   report exemptions as such.
-5. `/handoff` if the session is ending, then `/session-retro` on success.
+**Parallel agents** pay off only for independent parts:
 
-For verification or rescue work, require a claim to disprove and an exact repro
-command or deterministic flow before assigning review.
+- Finish and commit what the parts share (a type, a migration) first.
+- Give agents that edit code `isolation: "worktree"` so they work on isolated
+  copies, launch them in one message, and merge the results after. Those
+  worktrees start from the remote default branch unless `worktree.baseRef` is
+  `head`, so when the parts depend on this branch, tell each agent to run
+  `git merge --ff-only TASK-BRANCH` first and to commit its work at the end.
+- Every brief says: the goal as something observable, the files it may touch and
+  what not to change, the context it must not rediscover (paths, signatures,
+  patterns), how to tell it is done, and the file to write its report to. For
+  verification or rescue work, add the claim to disprove and an exact repro
+  command.
+- Name the specific failure to check for ("run `--dry-run` against a throwaway
+  HOME and diff it"), not "verify it works".
+- Set `model` on the call, or it inherits this session's price: `haiku` or
+  `sonnet` for searching and reading logs, `haiku` for a tightly scoped fix,
+  `sonnet` for multi-file work. Planning, review and judgment stay on the
+  session's model. Raise effort before changing model, and honor a model the
+  user names.
+- Plain subagents are the default. Named teammates cost several times more and
+  are for parts that must talk to each other.
+- One step repeated over many items (10 or more files, every route, a backlog)
+  suits a dynamic workflow. It needs the user's explicit opt-in, so say what it
+  would do and roughly cost, and wait for the yes. Try a slice first.
+- To wait, use Monitor for streams and a background command for one long job.
+  Set a cap before any loop; the `autonomous-run` skill has the rules.
+
+## 5. Test
+
+Run the affected tests, lint and type checks, then use the change the way a user
+would. Never claim done without evidence: test output, a screenshot, a diff.
+Check every result in a parallel batch, since one failure among successes is
+easy to miss.
+
+## 6. Review once
+
+Review the finished change once, not after every edit. Write the docs,
+generated files and changelog entry from step 7 first. For a risk surface, also
+commit locally after `/simplify` and before `/security-review` or a gate: they
+read committed changes, so uncommitted work looks like an empty diff. Commit a
+fix before reviewing it again.
+
+1. `/simplify` when the change is more than a few lines. It edits the code, so
+   run it first and repeat the affected tests.
+2. `/code-review` for bugs. Skip it for docs-only and trivial changes.
+3. `/security-review` for a risk surface, plus a reviewer from a different model
+   family than the one that built it: the Codex or Antigravity gate where
+   installed. Record who actually reviewed; a fresh context or a model label is
+   not proof of a different family. If none is available, open the PR as a
+   draft, say that review is missing, and do not merge.
+
+Fix what is real and re-run the affected tests. After fixing a P0 or P1, or on a
+risk surface, review the fix too. If blockers remain after two rounds, stop and
+report. List optional polish in the PR and do not loop on it.
+
+A push needs only the secret scan. The Codex or Antigravity gate runs when the
+user asks or the change is a risk surface; the `review-gates` skill, if
+available, has the mechanics.
+
+## 7. Changelog, commit, PR
+
+- Update the docs the change makes wrong, regenerate generated files, and write
+  the changelog entry. Where the repo keeps `changelog.d/`, that is
+  `changelog.d/BRANCH-SLUG.md` (each `/` becomes `-`): a
+  `## YYYY-MM-DD — type: summary` heading, then `- ` bullets, with no code
+  fences, HTML comments or `<` placeholders. Run
+  `claude/scripts/assemble-changelog.sh --check` if the repo has it. Otherwise
+  add the entry to `CHANGELOG.md`.
+- Typing `/orchestrate TASK`, or asking for an issue to be fixed or a PR, is the
+  request to commit, push and open the PR. If this skill loaded any other way
+  and no standing order covers it, stop here with the change ready and ask.
+- Stage files by name, never `git add -A`, and never secrets or runtime state.
+  Use a `type: description` subject.
+- Push the branch once and run `gh pr create`. The body says what changed, why,
+  how it was tested and which review ran, or that none did. Repeat the keyword
+  for each issue ("Closes #1, closes #2"), because GitHub closes only the first
+  number in a list.
+- Watch CI to a result and fix failures. Merge or enable auto-merge only with
+  the user's permission or a standing order. Never force-push, bypass hooks or
+  push to the default branch.
+
+## 8. Hand off
+
+- Remove the task's worktree only after its work has landed and you have
+  permission; otherwise say where it is and who owns it.
+- `/handoff`, if available, when the session is ending or work is unfinished.
+
+## Before you call it done
+
+- Each acceptance criterion is met, with the evidence that shows it.
+- Tests, review and CI have results, and anything you could not run is named.
+- Docs and changelog match what shipped.
+- The report starts with the outcome, then says what the user needs to do.

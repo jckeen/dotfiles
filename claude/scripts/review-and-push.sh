@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# review-and-push.sh — Review overnight changes, then push if safe
+# review-and-push.sh — Review committed changes, then push if safe
 # Routes the committed delta to the required review lane and validates the
 # resulting receipt immediately before push.
 #
@@ -55,8 +55,6 @@
 #   3  the gate that ran last could not run (its own exit 3, passed through)
 #   4  approved but not pushed: end of input at the confirmation prompt (no
 #      terminal, /dev/null or Ctrl-D) and no --auto-push (#628)
-#
-# Run this in the morning after overnight.sh finishes.
 
 # Preserve path bytes while removing only each command's output terminator.
 SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}" && printf .)" || exit 1

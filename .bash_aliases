@@ -34,10 +34,6 @@ _launcher_reloaded() {
   source "$_BASH_ALIASES_PATH"
 }
 
-# Claude Code aliases
-alias claude-server='claude remote-control --spawn worktree'
-alias claude-rc='claude --remote-control'
-
 # Detect dev directory — reads from ~/.claude/dev-dir (written by setup.sh).
 # Memoized: this is called on nearly every cc/cx/agy/gh invocation, so cache the
 # value after the first read instead of forking `cat` each time.
@@ -631,7 +627,7 @@ _dev_dir_stub_gitdir() {
 
 # ~/.bash_aliases, hooks and skills are symlinks into the primary dotfiles
 # checkout, so whatever branch is checked out there IS the live shell config.
-# Feature work belongs in a worktree (wt-claude); the primary stays on main.
+# Feature work belongs in a git worktree; the primary stays on main.
 _dotfiles_branch_check() {
   local repo="$1/dotfiles" branch
   [ -e "$repo/.git" ] || return 0
@@ -814,77 +810,6 @@ cc() {
 
   # Reset tab color on exit
   printf '\033]9;9;\033\\' 2>/dev/null
-}
-
-# Run cc inside a named, detachable tmux session so the Claude process outlives
-# a closed Windows Terminal tab/window or a dropped SSH hop. Remote Control
-# goes offline within seconds of the local process exiting, so this is what
-# keeps a claude.ai/code or mobile session reachable after the terminal is
-# gone. Opt-in: plain cc and wsl6 never touch tmux.
-# Usage: cct                — session named after the current dir
-#        cct <project>      — session named <project>, cc cds into it
-#        cct <project> -c   — any further args pass straight to cc
-# An existing session of that name is attached, not recreated; detach with
-# Ctrl-b d, list with `tmux ls`. The login shell sources this file, so cc's
-# preflight runs unchanged.
-cct() {
-  if ! command -v tmux >/dev/null 2>&1; then
-    echo "cct: tmux not installed — run dotfiles-update (setup.sh installs it)" >&2
-    return 1
-  fi
-  if [ -n "${TMUX:-}" ]; then
-    echo "cct: already inside tmux — use cc here, or detach first (Ctrl-b d)" >&2
-    return 1
-  fi
-  # A server that is already running keeps the config it started with, so
-  # re-source the managed one before attaching or adding a session (#643).
-  # list-sessions, not info: info fails when every session is detached.
-  if [ -f "$HOME/.tmux.conf" ] && tmux list-sessions >/dev/null 2>&1; then
-    tmux source-file "$HOME/.tmux.conf" \
-      || echo "cct: could not reload ~/.tmux.conf into the running tmux server" >&2
-  fi
-  local name dir
-  if [ -n "${1:-}" ] && [ -d "$(_dev_dir)/$1" ]; then
-    name="$1"
-    dir="$(_dev_dir)/$1"
-  else
-    name="$(basename "$PWD")"
-    dir="$PWD"
-  fi
-  # tmux rejects '.' and ':' in session names (they're target separators).
-  # The rewrite is lossy (.next and _next both become _next), so each session
-  # records its project dir in CCT_DIR and a same-named session for a
-  # different dir gets a numeric suffix instead of being attached by mistake.
-  name="${name//[^A-Za-z0-9_-]/_}"
-  local base="$name" n=2
-  while tmux has-session -t "=$name" 2>/dev/null; do
-    [ "$(tmux show-environment -t "=$name" CCT_DIR 2>/dev/null)" = "CCT_DIR=$dir" ] && break
-    name="${base}-$n"
-    n=$((n + 1))
-  done
-
-  if tmux has-session -t "=$name" 2>/dev/null; then
-    echo "cct: attaching to existing session '$name'" >&2
-    tmux attach-session -t "=$name"
-    return
-  fi
-
-  # Keep one login shell so its startup cannot move the working directory
-  # again after cc exits. Private values travel as argv; only a fixed command
-  # referring to those parameters enters the interactive shell's history.
-  local launch_shell="${SHELL:-/bin/bash}" arg
-  local -a launch_args=()
-  # tmux splits commands at terminal semicolons, or removes one backslash
-  # immediately before them. Add that backslash even when one is present.
-  for arg in -d -s "$name" -c "$PWD" -e "CCT_DIR=$dir" \
-    "$launch_shell" -lis -- "$PWD" "$@"; do
-    case "$arg" in *';') arg="${arg%;}\\;" ;; esac
-    launch_args+=("$arg")
-  done
-  tmux new-session "${launch_args[@]}" || return 1
-  tmux send-keys -t "=$name:" \
-    'if cd -- "$1"; then shift; cc "$@"; fi; set --' Enter || return 1
-  tmux attach-session -t "=$name"
 }
 
 # cc on a second Claude account (work), so its subscription usage is separate
@@ -1238,24 +1163,6 @@ agy() {
   command agy "${mode_args[@]}" "${rc_args[@]}" "$@"
 }
 
-codex-update() {
-  codex update
-}
-
-# Update dotfiles: pull latest and re-run setup
-dotfiles-update() {
-  local dotfiles_dir
-  dotfiles_dir="$(_dev_dir)/dotfiles"
-  if [ ! -d "$dotfiles_dir/.git" ]; then
-    echo "Dotfiles repo not found at $dotfiles_dir"
-    return 1
-  fi
-  echo "Pulling latest dotfiles..."
-  git -C "$dotfiles_dir" pull --ff-only || { echo "Pull failed — resolve manually."; return 1; }
-  echo "Re-running setup..."
-  bash "$dotfiles_dir/setup.sh"
-}
-
 # ─── gh wrapper: auto-bootstrap auto-hygiene on new repos ────────────
 # Wraps `gh repo create` and `gh repo clone` so the canonical 8 auto-hygiene
 # settings (delete-branch-on-merge, allow-auto-merge, squash-only, etc.) are
@@ -1304,39 +1211,6 @@ gh() {
   esac
 }
 
-# ─── Git worktree shortcuts (Boris's #1 productivity tip) ────────────
-# Quick jump to worktrees: za, zb, zc, zd, ze
-# Create them with: git worktree add ../project-a -b feature-a
-alias za='cd ../$(basename "$PWD")-a 2>/dev/null || echo "Worktree -a not found. Create with: git worktree add ../$(basename "$PWD")-a -b branch-name"'
-alias zb='cd ../$(basename "$PWD")-b 2>/dev/null || echo "Worktree -b not found. Create with: git worktree add ../$(basename "$PWD")-b -b branch-name"'
-alias zc='cd ../$(basename "$PWD")-c 2>/dev/null || echo "Worktree -c not found. Create with: git worktree add ../$(basename "$PWD")-c -b branch-name"'
-alias zd='cd ../$(basename "$PWD")-d 2>/dev/null || echo "Worktree -d not found. Create with: git worktree add ../$(basename "$PWD")-d -b branch-name"'
-alias ze='cd ../$(basename "$PWD")-e 2>/dev/null || echo "Worktree -e not found. Create with: git worktree add ../$(basename "$PWD")-e -b branch-name"'
-alias z0='cd "$(git rev-parse --show-toplevel 2>/dev/null)" || echo "Not in a git repo"'
-
-# Worktree management
-alias gwl='git worktree list'
-alias gwa='git worktree add'
-alias gwr='git worktree remove'
-
-# Quick Claude in a new worktree (uses cc for full sync + tab color)
-wt-claude() {
-  local name="${1:?Usage: wt-claude <name> [branch]}"
-  local branch="${2:-$name}"
-  local base
-  base="$(git rev-parse --show-toplevel)"
-  local wt_path="${base}-${name}"
-  if [ ! -d "$wt_path" ]; then
-    git worktree add "$wt_path" -b "$branch" 2>/dev/null || git worktree add "$wt_path" "$branch"
-  fi
-  echo "Starting Claude in worktree: $wt_path"
-  (cd "$wt_path" && cc)
-}
-
-# ─── Multi-session: Windows Terminal integration ───────────────────
-# These commands let you spin up Claude sessions in new panes/tabs
-# without leaving your current terminal. Requires Windows Terminal (wt.exe).
-
 # List available projects in your dev directory
 projects() {
   local dev_dir
@@ -1345,124 +1219,6 @@ projects() {
   for repo in "$dev_dir"/*/; do
     [ -d "$repo/.git" ] && printf "  %s\n" "$(basename "$repo")"
   done
-}
-
-# Reject project names that aren't a plain slug before they reach wt.exe/wsl.exe
-# — mirrors the PowerShell helper's Test-SafeProjectName. Blocks path traversal
-# (../) and shell-metacharacter names even though the value is passed as a
-# positional arg.
-_valid_project_name() {
-  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
-}
-
-# Open project in a new split pane
-# Usage: cc-pane <project>        (vertical split, default)
-#        cc-pane <project> -H     (horizontal split)
-cc-pane() {
-  if ! command -v wt.exe &>/dev/null; then
-    echo "wt.exe not found — requires Windows Terminal on WSL"
-    return 1
-  fi
-  local project="$1"
-  local split_flag="${2:--V}"
-  if [ -z "$project" ]; then
-    echo "Usage: cc-pane <project> [-H|-V]"
-    echo ""
-    projects
-    return 1
-  fi
-  if ! _valid_project_name "$project"; then
-    echo "Invalid project name: $project"
-    return 1
-  fi
-  local dev_dir
-  dev_dir="$(_dev_dir)"
-  if [ ! -d "$dev_dir/$project" ]; then
-    echo "Project not found: $dev_dir/$project"
-    echo ""
-    projects
-    return 1
-  fi
-  wt.exe -w 0 sp "$split_flag" -- wsl.exe bash -ic 'cc "$1"' _ "$project"
-}
-
-# Open project in a new Windows Terminal tab
-cc-tab() {
-  if ! command -v wt.exe &>/dev/null; then
-    echo "wt.exe not found — requires Windows Terminal on WSL"
-    return 1
-  fi
-  local project="$1"
-  if [ -z "$project" ]; then
-    echo "Usage: cc-tab <project>"
-    echo ""
-    projects
-    return 1
-  fi
-  if ! _valid_project_name "$project"; then
-    echo "Invalid project name: $project"
-    return 1
-  fi
-  local dev_dir
-  dev_dir="$(_dev_dir)"
-  if [ ! -d "$dev_dir/$project" ]; then
-    echo "Project not found: $dev_dir/$project"
-    echo ""
-    projects
-    return 1
-  fi
-  wt.exe -w 0 nt -- wsl.exe bash -ic 'cc "$1"' _ "$project"
-}
-
-# Open multiple projects, each in its own tab
-# Usage: cc-multi dotfiles beacon stringer
-cc-multi() {
-  if [ $# -eq 0 ]; then
-    echo "Usage: cc-multi <project1> <project2> ..."
-    echo ""
-    projects
-    return 1
-  fi
-  for project in "$@"; do
-    cc-tab "$project"
-  done
-}
-
-# Show active Claude sessions and their working directories.
-# pgrep -x matches the claude binary by exact process name — the old
-# "node.*claude" pattern matched plugin broker processes (paths containing
-# .claude/) instead of the actual sessions now that claude ships native.
-sessions() {
-  local found=0
-  while IFS= read -r pid; do
-    local cwd
-    cwd=$(readlink -f "/proc/$pid/cwd" 2>/dev/null) || continue
-    if [ $found -eq 0 ]; then
-      echo "Active Claude sessions:"
-      echo "────────────────────────────────────────"
-      found=1
-    fi
-    printf "  PID %-7s  %s\n" "$pid" "$cwd"
-  done < <(pgrep -x claude 2>/dev/null)
-  [ $found -eq 0 ] && echo "No active Claude sessions"
-}
-
-# Claude session spend summary. Data: one tiny TSV per session under
-# ~/.claude/ledger/ (date, project, cost USD, minutes), written by
-# statusline.sh as sessions run. `ledger` shows per-day/project totals;
-# `ledger --prune` drops entries older than 90 days.
-ledger() {
-  local dir="$HOME/.claude/ledger"
-  [ -d "$dir" ] && compgen -G "$dir/*.tsv" >/dev/null || { echo "No ledger data yet — it accrues as sessions run."; return 0; }
-  if [ "${1:-}" = "--prune" ]; then
-    find "$dir" -name '*.tsv' -mtime +90 -delete
-    echo "Pruned ledger entries older than 90 days."
-    return 0
-  fi
-  awk -F'\t' '{ key = $1 "  " $2; cost[key] += $3; mins[key] += $4 }
-    END { for (k in cost) printf "  %s  $%.2f  (%d min)\n", k, cost[k], mins[k] }' \
-    "$dir"/*.tsv | sort
-  awk -F'\t' '{ total += $3 } END { printf "  ─────\n  Total: $%.2f across %d sessions\n", total, NR }' "$dir"/*.tsv
 }
 
 # WSL: open URLs in Windows Chrome

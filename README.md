@@ -23,14 +23,14 @@ After setup, you don't have to remember much. Open a terminal and:
 
 - **`cc` / `cx` / `agy`** — the three launchers share project selection, fast-forward-only repo sync, and runtime health checks. `cc` safely publishes approved Claude memory paths; `cx` reapplies portable Codex defaults and reconnects opted-in Remote Control; `agy` launches the Gemini-powered Antigravity CLI. Ordinary checkouts fast-forward; linked worktrees are fetched, never pulled. Repository and Claude memory sync failures warn and continue with local state. Required runtime health checks still stop the launch on failure; a dangling memory link under `~/.claude/projects` is only a warning.
 - **A live status line** — model name, context-bar (green/yellow/red), git branch, lines added/removed, session cost in USD. You always know how warm your context is, what branch you're on, and what the session has cost — without asking.
-- **22 slash commands** that cover the whole loop — `/kickoff` (new project), `/review` (quality + security), `/simplify` (de-engineer), `/fix-issue` (GitHub issue end-to-end), `/handoff` (clean session transition), `/changelog`, `/log-error`, `/commit-push-pr`, `/claude-server`, `/decompose`, `/orchestrate` (full-lifecycle max-effort mode), `/autonomous-run` (pick the loop primitive, stop condition and cap for unattended work), `/branch-hygiene`, `/jj` (jujutsu driver), `/session-retro` (improve your own skills), `/drift-sweep` (doc-contract bootstrap + drift audit), `/antigravity-review` (Gemini second-opinion review gate), `/review-gates` (which review lane a change needs, handoff payload, verdict persistence), `/stacked-prs` (GitHub stacked pull request mechanics), `/ci-cost` (what hosted CI may spend). Type the verb, get the workflow.
+- **10 slash commands**, led by `/orchestrate`, which takes a change from request to pull request: understand, plan, branch, build, test, review once, changelog, PR. Beside it: `/handoff` (clean session transition), `/autonomous-run` (pick the loop primitive, stop condition and cap for unattended work), `/session-retro` (improve your own skills), `/antigravity-review` (Gemini second-opinion review), `/review-gates` (which review lane a change needs, handoff payload, verdict persistence), `/auth-boundary` (auth checklist for a new entry point), `/stacked-prs` (GitHub stacked pull request mechanics), `/ci-cost` (what hosted CI may spend) and `/vercel-logs` (untruncated Vercel logs).
 - **A 12-agent pack** — reviewers (`qa-lead`, `security-reviewer`, `frontend-architect`, `backend-architect`, `schema-reviewer`, `test-architect`, and more) and four `sme-*` subject-matter experts you delegate questions about Claude Code tooling newer than the model's training. Each runs in its own isolated context and reports back without polluting your main session. Two-phase orchestration (Architecture → Launch) for serious reviews.
 - **Safety hooks that can't be forgotten** — auto-format on edit (prettier, black, rustfmt, gofmt), conventional-commit enforcement, push notifications when Claude is waiting on you, and a `StripProjectPermissions` hook that prevents per-project permission creep from overriding your global allowlist.
-- **Multi-session tooling** — open 3, 5, or 8 Claude sessions across different projects in a single Windows Terminal window via `cc-pane`/`cc-tab`/`cc-multi` (bash) or `ccgrid`/`cctab`/`ccpane` (PowerShell). Each session gets the full `cc` treatment — repo sync, tab colors, health check.
+- **Multi-session tooling** — open 3, 5, or 8 Claude sessions across different projects in a single Windows Terminal window via `ccgrid`/`cctab`/`ccpane` (PowerShell). Each session gets the full `cc` treatment — repo sync, tab colors, health check.
 - **Agent-neutral helpers** — `wsl6` opens a 3×2 grid of plain WSL shells (no Claude/Codex coupling) for ad-hoc multi-shell work.
 - **Auto-hygiene** — a daily systemd timer cleans stale branches across every repo in `~/dev/`, surfaces drift at every Claude/Codex session start, and bootstraps the canonical 8 GitHub auto-merge settings on every newly-created or cloned repo.
 - **Public-safe Codex parity** — portable workflows live once under `agents/skills/` and are exposed to Codex, Claude where applicable, and Antigravity. Codex selects them with `/skills` or `$skill-name` (for example `$orchestrate`); Claude keeps its `/skill-name` syntax. `agents/skill-coverage.tsv` and CI require every workflow to be explicitly shared or runtime-specific, so a new Claude skill cannot silently disappear from the other-agent layer. Codex auth, sessions, sqlite state, and live `config.toml` stay local.
-- **Cross-platform symlink hygiene** — `setup.sh` is idempotent and runs the same on macOS and WSL. Edit `~/.claude/agents/foo.md` and the change is in your repo automatically (it's a symlink). `dotfiles-update` keeps everything in sync with one command.
+- **Cross-platform symlink hygiene** — `setup.sh` is idempotent and runs the same on macOS and WSL. Edit `~/.claude/agents/foo.md` and the change is in your repo automatically (it's a symlink). `git -C ~/dev/dotfiles pull && ~/dev/dotfiles/setup.sh` keeps everything in sync.
 
 > **Why this exists:** Claude Code and Codex are powerful but the defaults aren't tuned for serious daily work — context bloats, sessions vanish without handoffs, branches pile up, agent reviews are ad-hoc, and you re-discover the same gotchas every project. This repo encodes the "second-day knowledge" that makes the tools actually compound. If you're going to spend hundreds of hours in these CLIs, spend the first 10 minutes setting up properly.
 
@@ -170,7 +170,7 @@ choice.
   `~/.config/dotfiles/services`), a machine-local file outside the repo holding
   one line like `services=claude,codex`. A real run writes it; `--dry-run`
   only says it would.
-- **Reruns** (including `dotfiles-update`) reuse the saved selection without
+- **Reruns** reuse the saved selection without
   asking. To add a service later, rerun with `--select-services` or a longer
   `--services` list.
 - **Existing installs (migration):** with no saved selection, setup manages all
@@ -200,7 +200,7 @@ checkout by default. Set `DOTFILES_DEV_DIR` to an absolute path to redirect
 those companion lookups per run (as the test suites do so a throwaway-`HOME`
 run never reaches the real repos, #701) without changing `~/.claude/dev-dir`
 (which always records the installed `dotfiles` checkout's parent for launchers
-and `dotfiles-update`). Note that `claude/CLAUDE.md`'s static
+and `setup.sh` reruns). Note that `claude/CLAUDE.md`'s static
 `@~/dev/claude-memory/CLAUDE.md` import is not redirected by `DOTFILES_DEV_DIR`
 yet (tracked in #801), so keep live `claude-memory` at `~/dev/claude-memory`
 if you rely on that import.
@@ -210,7 +210,7 @@ if you rely on that import.
 ```
 
 The launchers run their health checker with `--heal --strict`. Healing creates
-missing managed links and removes only exact obsolete `fable-mode` skill links
+missing managed links and removes only exact links to retired skills
 and the retired Claude `FABLE.md` link when their original source is gone.
 It preserves custom files, unexpected
 targets, restored bundles, and symlinked ancestors. Running a checker without
@@ -232,14 +232,13 @@ After setup, run these to see what you've got:
 cc                    # pulls all your repos, then launches Claude
 cx                    # pulls repos, reconnects enabled Remote Control, launches Codex
 agy                   # pulls repos, checks Antigravity config, launches Gemini/Antigravity
-dotfiles-update       # pull latest dotfiles + re-run setup (idempotent — safe anytime)
 projects              # list everything under ~/dev/
-sessions              # show active Claude sessions and their cwds
+git -C ~/dev/dotfiles pull && ~/dev/dotfiles/setup.sh   # update dotfiles (idempotent, safe anytime)
 ```
 
 Once inside Claude:
-- Type `/review` to run a code quality check on your last few commits
-- Type `/simplify` after writing code to remove unnecessary complexity
+- Type `/orchestrate` with what you want built, or an issue number
+- Type `/code-review` to check your current changes for bugs
 - Ask "Run the qa-lead agent on this project" to spawn an isolated review
 - Watch the status line — it shows context %, git branch, cost, and lines changed
 
@@ -253,7 +252,7 @@ Once inside Claude:
 | `cctab dotfiles stringer` | One tab per project, each running `cc <project>` inside WSL |
 | `ccpane dotfiles` | Splits the current Windows Terminal window with `cc dotfiles` |
 
-These are auto-installed by `setup.sh` on WSL (it asks "Install into your PowerShell profile(s)? [Y/n]" — answer Y). The installer wires both PS 5.1 and PS 7 profiles, so the helpers work in whichever you prefer. **If you missed the prompt or installed before this fix, just run `dotfiles-update` from WSL.** Manual install, distro/dev-dir overrides, and more: [docs/WINDOWS.md](docs/WINDOWS.md).
+These are auto-installed by `setup.sh` on WSL (it asks "Install into your PowerShell profile(s)? [Y/n]" — answer Y). The installer wires both PS 5.1 and PS 7 profiles, so the helpers work in whichever you prefer. **If you missed the prompt or installed before this fix, just run `git -C ~/dev/dotfiles pull && ~/dev/dotfiles/setup.sh` from WSL.** Manual install, distro/dev-dir overrides, and more: [docs/WINDOWS.md](docs/WINDOWS.md).
 
 ---
 
@@ -272,7 +271,7 @@ These are auto-installed by `setup.sh` on WSL (it asks "Install into your PowerS
 | `git` | Version control | Homebrew / apt |
 | `node` | Node.js LTS | Homebrew / NodeSource |
 | `jq` | JSON processing (used by hooks) | Homebrew / apt |
-| `tmux` | Detachable sessions for the opt-in `cct` launcher | Homebrew / apt |
+| `tmux` | Detachable sessions for `rc-start` | Homebrew / apt |
 | `claude` | Claude Code CLI | SHA-256-pinned official native installer |
 | `codex` | OpenAI Codex CLI | npm |
 | `agy` | Google Antigravity CLI (Gemini agent runtime) | SHA-256-pinned official installer; release payload checksum-verified by the vendor installer |
@@ -304,7 +303,7 @@ Public Claude config pieces are **symlinked** from this repo to `~/.claude/`, so
 | **Plugin manifest** | `claude/plugins.txt` | Read by `setup.sh` (§3b) and `sync-plugins.sh` to auto-install plugins (`plugin@marketplace`, one per line) at **user scope**; a `--scope project` or `--scope local` install belongs to that checkout and never satisfies a manifest entry; deliberately not symlinked (listed in `claude/nolink.txt`) |
 | **Skills** | `claude/skills/*/` | Claude slash commands (see below); each skill directory is one symlink at `~/.claude/skills/<name>`, so supporting files (`references/`, `scripts/`, `assets/`, `.claude-plugin/`) deploy with it |
 | **Subagents** | `claude/agents/*.md` | 12 specialized agents (reviewers and subject-matter experts) |
-| **Shell aliases** | `.bash_aliases` | `cc`, `pull-all`, worktree shortcuts; launchers re-source this file when it changed since the shell started |
+| **Shell aliases** | `.bash_aliases` | `cc`, `pull-all`, `projects`; launchers re-source this file when it changed since the shell started |
 | **Codex guidance** | `codex/AGENTS.md` | Public-safe global Codex working rules (generated from `agents/canon/` per ADR-0007) |
 | **Cloud-agent brief** | `AGENTS.md` (repo root) | The short working contract an agent reads from the checkout itself when it has no session history — a Claude Code or Codex cloud session (generated from `agents/canon/` per ADR-0007) |
 | **Shared agent skills** | `agents/skills/*/SKILL.md` | Agent-neutral workflows, directory-linked into Codex's documented `~/.agents/skills/` user scope (with legacy `~/.codex/skills/` links retained for older clients) |
@@ -347,14 +346,10 @@ templates, and the golden rules. What follows is the short version.
 |---------|-------------|
 | `cc [project]` | Sync repos + memory, health check, heal plugin drift, launch Claude |
 | `cx [project]` | Same ergonomics for Codex; reuses a listening shared server when Remote Control is enabled and otherwise launches locally; optional [user service](codex/README.md#automatic-startup-on-linux-and-wsl) handles automatic startup |
-| `cc-multi <p1> <p2> …` | Multiple projects, one Windows Terminal tab each, fully synced |
-| `cct [project]` | `cc` inside a named tmux session, so the process and its Remote Control link survive a closed terminal |
 | `rc-start [--hold]` | Starts `claude remote-control` in a detached tmux session `rc` (with bun on its PATH), from `~/dev` (`RC_START_DIR` overrides). The session ends when Remote Control exits (logged to `~/.local/state/rc-start.log`), so running it again restarts it. `--hold` blocks, so the `wsl.exe` of a Windows boot task keeps WSL running |
-| `dotfiles-update` | Pull latest dotfiles + re-run setup (idempotent — safe anytime) |
 | `/handoff` | Capture session state before `/clear` or stopping |
-| `/orchestrate` | Full-lifecycle max-effort mode — worktrees, parallel agents |
+| `/orchestrate TASK` | Build a change end to end, or `/orchestrate fix issue N` |
 | `/autonomous-run` | Unattended or looping work — picks `/loop`, `/goal`, a workflow or `/schedule`, sets the stop condition and cap |
-| `/fix-issue N` | GitHub issue end-to-end: investigate → test → fix → PR |
 
 Most other slash commands **auto-invoke** when their triggers match — you
 rarely type them. Full table: [CLAUDE-GUIDE](CLAUDE-GUIDE.md#slash-commands).
@@ -362,24 +357,22 @@ rarely type them. Full table: [CLAUDE-GUIDE](CLAUDE-GUIDE.md#slash-commands).
 ### The loop
 
 ```
-Plan → Build → Verify → Simplify → Review → Log → Handoff
+Understand → Plan → Branch → Build → Test → Review once → Changelog, PR → Handoff
 ```
 
-Each step is a mode or slash command — see
+`/orchestrate` runs all of it and skips what a small change does not need; see
 [CLAUDE-GUIDE → The Workflow](CLAUDE-GUIDE.md#the-workflow), including the
 Codex review gate you can run on demand.
 
 ### Going wider
 
-- **Worktrees & multi-session** — `za`–`ze`/`z0` jump between worktrees,
-  `wt-claude <name>` spawns Claude in a fresh one, `cc-pane`/`cc-tab`/`cc-multi`
-  fan out across Windows Terminal (from inside Claude: `! cc-pane <project>`).
-  Tables in [CLAUDE-GUIDE](CLAUDE-GUIDE.md#worktrees--multi-session); the
-  PowerShell side (`wsl6`, `ccgrid`, `cctab`, `ccpane`, manual install, distro
-  overrides) lives in [docs/WINDOWS.md](docs/WINDOWS.md).
+- **Multi-session** — `wsl6`, `ccgrid`, `cctab` and `ccpane` fan out across
+  Windows Terminal from PowerShell. Table in
+  [CLAUDE-GUIDE](CLAUDE-GUIDE.md#worktrees--multi-session); manual install and
+  distro overrides live in [docs/WINDOWS.md](docs/WINDOWS.md).
 - **The 12-agent pack** — spawn by name ("Use the qa-lead agent on
   this feature"), in groups, or as a two-phase full review (Architecture →
-  Launch). `/review` and `/simplify` use them automatically.
+  Launch).
   Roster and orchestration: [`claude/AgentPack.md`](claude/AgentPack.md).
 - **Safety hooks** — run automatically, can't be forgotten like CLAUDE.md
   rules: conventional-commit enforcement, project-gated format-on-edit,

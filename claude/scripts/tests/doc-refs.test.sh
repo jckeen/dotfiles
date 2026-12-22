@@ -125,14 +125,10 @@ check "link inside inline code span is ignored" 0 "doc-refs: OK"
 echo "---"
 echo "$pass passed, $failed failed"
 
-# The CHANGELOG conflict resolver's suite rides on this one (#561): CI runs this
+# The changelog-fragment checker's suite (#626) rides on this one: CI runs this
 # file, and check-tests-wired.sh counts one level of transitivity, so no
 # separate workflow step is needed. The path is spelled repo-relative because
 # that string is what the wiring check searches for.
-resolver_rc=0
-PYTHONDONTWRITEBYTECODE=1 \
-  python3 "$SCRIPT_DIR/../../../claude/scripts/tests/resolve-changelog.test.py" || resolver_rc=$?
-# The changelog-fragment checker's suite (#626) rides here the same way.
 assembler_rc=0
 bash "$SCRIPT_DIR/../../../claude/scripts/tests/assemble-changelog.test.sh" || assembler_rc=$?
 # ...and the checkout's own fragments must be well-formed, so a malformed one
@@ -140,4 +136,4 @@ bash "$SCRIPT_DIR/../../../claude/scripts/tests/assemble-changelog.test.sh" || a
 # diff, which this job does not have; ci.yml's doc-truth job enforces it in
 # its "Changelog fragments (PR scope)" step.)
 "$SCRIPT_DIR/../assemble-changelog.sh" --check --root "$SCRIPT_DIR/../../.." || assembler_rc=$?
-[ "$failed" -eq 0 ] && [ "$resolver_rc" -eq 0 ] && [ "$assembler_rc" -eq 0 ]
+[ "$failed" -eq 0 ] && [ "$assembler_rc" -eq 0 ]

@@ -2,23 +2,19 @@
 antigravity-review	claude-only	Claude wrapper around the Antigravity companion gate.
 auth-boundary	claude-only	On-demand checklist behind the auth rule in Claude's instruction file; Codex and Antigravity carry no auth section to point at it.
 autonomous-run	claude-only	Decision layer over Claude Code loop primitives (/loop, /goal, Workflow, Monitor, /schedule); Codex and Antigravity have no equivalents.
-branch-hygiene	shared
-changelog	shared
+branch-hygiene	agent-only	Unused on the Claude side; its scripts run from the daily hygiene timer.
+changelog	agent-only	Folded into Claude's orchestrate skill (step 7).
 claude-operator	agent-only	Drives Claude Code as the implementer from another agent; a Claude-side copy would be recursive self-delegation.
-claude-server	claude-only	Starts Claude Code remote control rather than a portable agent workflow.
-commit-push-pr	shared
-decompose	shared
-drift-sweep	shared
-fix-issue	shared
+commit-push-pr	agent-only	Folded into Claude's orchestrate skill (step 7).
+decompose	agent-only	Folded into Claude's orchestrate skill (step 2).
+drift-sweep	agent-only	Unused on the Claude side; check-doc-truth.sh enforces the doc contract in CI.
+fix-issue	agent-only	Folded into Claude's orchestrate skill.
 handoff	shared
-jj	claude-only	Claude's current Jujutsu driver contains Claude-specific interaction guidance.
-kickoff	claude-only	The current scaffold writes Claude-specific project surfaces.
-log-error	claude-only	The current ERRORS.md workflow conflicts with the shared GitHub-only tracker contract.
 orchestrate	shared
 repo-health	agent-only	Claude reads the repo directly for the equivalent read-only briefing.
-review	shared
+review	agent-only	Claude uses its built-in /code-review from orchestrate.
 session-retro	shared
-simplify	shared
+simplify	agent-only	Claude uses its built-in /simplify from orchestrate.
 ci-cost	claude-only	On-demand detail behind the short CI rule in Claude's instruction file; Codex and Antigravity carry the full block from agents/canon/CANON.md.
 stacked-prs	claude-only	On-demand detail behind the short stacking rule in Claude's instruction file; Codex and Antigravity carry the full block from agents/canon/CANON.md.
 review-gates	claude-only	On-demand detail for the Claude conductor (which lane a change needs, receipt check, exit-code fallback). Codex and Antigravity keep their own multi-agent teamwork rules in codex/AGENTS.md and antigravity/GEMINI.md and run the gate scripts directly.
