@@ -503,8 +503,7 @@ the private repo exists. When that repo provides `bootstrap.sh`, setup runs it
 and `cx` reapplies it after repository sync. The bootstrap merges only the
 explicit keys in `config.defaults.toml`; it never copies or symlinks the whole
 live config, so machine-specific project trust and integrations remain local.
-`check-codex.sh` audits those nested links and warns when private/generated
-Codex files exist so you remember they are local-only.
+`check-codex.sh` audits those nested links.
 
 </details>
 

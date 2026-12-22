@@ -1,5 +1,5 @@
 #!/bin/bash
-# Verify public-safe Codex dotfiles and warn about private/generated state.
+# Verify public-safe Codex dotfiles.
 # Run from anywhere: ~/dev/dotfiles/check-codex.sh
 
 set +e
@@ -209,27 +209,7 @@ else
     red "UNSAFE  config.toml is a symlink -> $target"
     red "        Live Codex config stores machine-specific trust entries; keep it local."
     ERRORS=$((ERRORS + 1))
-  elif [ -f "$CODEX_DST/config.toml" ]; then
-    echo "LOCAL   config.toml is local, as expected"
-  else
-    echo "LOCAL   config.toml is absent; Codex will create it when needed"
   fi
-
-  echo ""
-  echo "Checking private/generated Codex state..."
-  warn_if_present "$CODEX_DST/auth.json" "auth.json"
-  warn_if_present "$CODEX_DST/history.jsonl" "history.jsonl"
-  warn_if_present "$CODEX_DST/log" "log/"
-  warn_if_present "$CODEX_DST/sessions" "sessions/"
-  warn_if_present "$CODEX_DST/shell_snapshots" "shell_snapshots/"
-  warn_if_present "$CODEX_DST/memories" "memories/"
-  warn_if_present "$CODEX_DST/cache" "cache/"
-  warn_if_present "$CODEX_DST/.tmp" ".tmp/"
-  warn_if_present "$CODEX_DST/tmp" "tmp/"
-  for f in "$CODEX_DST"/logs_*.sqlite* "$CODEX_DST"/state_*.sqlite*; do
-    [ -e "$f" ] || continue
-    warn_if_present "$f" "$(basename "$f")"
-  done
 
   echo ""
   echo "Checking for orphaned managed symlinks..."
@@ -303,7 +283,7 @@ if [ $ERRORS -eq 0 ]; then
     green "All good. Codex public config is in sync."
   else
     yellow "$WARNINGS warning(s) found."
-    echo "Warnings are actionable config issues. LOCAL runtime state lines are informational."
+    echo "Warnings are actionable config issues."
     [ "$STRICT" -eq 1 ] && exit 1
   fi
   [ $FIXED -gt 0 ] && green "Cleaned up $FIXED item(s)."

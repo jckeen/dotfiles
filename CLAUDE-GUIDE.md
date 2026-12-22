@@ -148,8 +148,8 @@ Claude Code. A one-line fix needs none of this: just ask for it.
 | `pull-all` | Fast-forward pull on every ordinary checkout in dev dir; linked worktrees fetch only. Nonzero when any repo fails, with the repo name and first git error per line |
 | `sync-memory` | Commit and push pending memory changes; nonzero when publication is refused (no upstream, non-memory paths in the commit, a credential-like file name such as `*oauth*.md` — the abort names the file — push failure). Inside `cc` that refusal is a warning, not a launch blocker |
 | `check-claude` | Verify all Claude config symlinks are healthy (read-only), and warn on hook-wiring drift. `cc` runs `--heal` on **every** launch (incl. `--resume`/`--continue`) to auto-create missing links (an old per-file skill directory is moved whole into `~/.claude/.migrated-skill-dirs/`, never deleted; any archived entry that is not only old links, such as content that changed mid-migration, is reported as `KEPT` every run, and an entry is safe to delete by hand only if `check-claude` does not flag it); ambiguous states stay report-only. A self-link nested inside a source skill bundle (`claude/skills/<name>/<name>`) is reported as `SELFLINK`; `--fix` removes it. A missing CLI tool the config prefers (`CLI_STACK_TOOLS` in `lib-checks.sh`) prints an advisory `TOOL` warning that does not fail the check |
-| `check-codex` | Verify public-safe Codex symlinks; warn about private/generated state |
-| `check-antigravity.sh` | Verify public-safe Antigravity symlinks (`~/.gemini/config/`); warn about private/generated state |
+| `check-codex` | Verify public-safe Codex symlinks |
+| `check-antigravity.sh` | Verify public-safe Antigravity symlinks (`~/.gemini/config/`) |
 | `git -C ~/dev/dotfiles pull && ~/dev/dotfiles/setup.sh` | Pull latest dotfiles and re-run setup |
 | `ccw [cc args]` | `cc` on a second (work) Claude account: separate login and usage, shared settings, skills, plugins, memory and transcripts. See [A second account](#a-second-account-ccw) |
 | `projects` | List projects in the dev dir |
