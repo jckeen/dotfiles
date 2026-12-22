@@ -1220,7 +1220,7 @@ else
   fi
 fi
 
-# ─── 2b. Bun (required by *.hook.ts files — #!/usr/bin/env bun) ───────
+# ─── 2b. Bun (required by the *.hook.ts files) ────────────────────────
 # StripProjectPermissions.hook.ts and any future TypeScript hooks run via
 # bun at SessionStart. Missing bun = `cc` fails on first launch with a
 # confusing "bun: not found" error.

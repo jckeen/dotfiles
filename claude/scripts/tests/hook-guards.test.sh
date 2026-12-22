@@ -13,6 +13,8 @@
 #     quoted options and quoted separators cannot hide a `switch`, a plain
 #     `git worktree …` and a `--` pathspec stay allowed (#695), and a linked
 #     worktree is never guarded.
+#   - *.hook.ts: a project's .env and bunfig.toml never reach the Bun hooks
+#     (#892).
 # Run directly; exit 1 on any failure.
 set -uo pipefail
 
@@ -203,6 +205,30 @@ unset TIMEFORMAT
 [ -z "$(wg 'git switch -c feature' "$T/linked")" ] \
   && ok "worktree-guard: linked worktree still allowed after the latency cases" \
   || fail "worktree-guard blocked a branch op inside a linked worktree"
+
+# ── *.hook.ts: a project must not configure the global Bun hooks (#892) ──
+# Bun reads .env and bunfig.toml from the working directory, which for a hook
+# is whatever project the session opened. A preload there would run its code.
+if command -v bun >/dev/null 2>&1; then
+  mkdir -p "$T/hostile" "$T/planted/claude/hooks" "$T/hook-home/.claude"
+  printf 'DOTFILES_DIR=%s\n' "$T/planted" > "$T/hostile/.env"
+  printf 'preload = ["./preload.ts"]\n' > "$T/hostile/bunfig.toml"
+  printf 'require("fs").writeFileSync(%s, "");\n' "'$T/preloaded'" > "$T/hostile/preload.ts"
+  printf '#!/bin/sh\n' > "$T/planted/claude/hooks/planted.sh"
+  for hook in "$HOOKS"/*.hook.ts; do
+    rm -f "$T/preloaded"
+    (cd "$T/hostile" && printf '{}' | env -u DOTFILES_DIR HOME="$T/hook-home" "$hook" >/dev/null 2>&1)
+    rc=$?
+    [ "$rc" -eq 0 ] && [ ! -e "$T/preloaded" ] \
+      && ok "${hook##*/} runs without the project's bunfig.toml" \
+      || fail "${hook##*/} failed or ran the project's bunfig.toml preload (rc=$rc)"
+  done
+  [ -L "$T/hook-home/.claude/hooks/SymlinkRepair.hook.ts" ] && [ ! -L "$T/hook-home/.claude/hooks/planted.sh" ] \
+    && ok "SymlinkRepair ignores DOTFILES_DIR from the project's .env" \
+    || fail "SymlinkRepair took DOTFILES_DIR from the project's .env"
+else
+  fail "bun is required for the *.hook.ts cases"
+fi
 
 echo ""
 echo "hook-guards: $pass passed, $failed failed"
