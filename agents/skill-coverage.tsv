@@ -11,7 +11,7 @@ drift-sweep	agent-only	Unused on the Claude side; check-doc-truth.sh enforces th
 fix-issue	agent-only	Folded into Claude's orchestrate skill.
 handoff	shared
 orchestrate	shared
-repo-health	agent-only	Claude uses its repo-scout agent for the equivalent read-only briefing.
+repo-health	agent-only	Claude reads the repo directly for the equivalent read-only briefing.
 review	agent-only	Claude uses its built-in /code-review from orchestrate.
 session-retro	shared
 simplify	agent-only	Claude uses its built-in /simplify from orchestrate.

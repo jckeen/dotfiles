@@ -4,7 +4,7 @@
 
 **📖 Browsable docs:** everything in this repo is also published as a searchable site at **[jckeen.github.io/dotfiles](https://jckeen.github.io/dotfiles/)** — rebuilt on every push to `main`.
 
-A one-command setup that gets you from a blank machine to a coordinated Claude Code, Codex, and Gemini-powered Antigravity environment with sane defaults, safety hooks, multi-session tooling, and a 25-agent pack of code reviewers and subject-matter experts. Built for **macOS** and **Windows (via WSL2 + Ubuntu)**, with Linux supported as a side effect.
+A one-command setup that gets you from a blank machine to a coordinated Claude Code, Codex, and Gemini-powered Antigravity environment with sane defaults, safety hooks, multi-session tooling, and a 12-agent pack of code reviewers and subject-matter experts. Built for **macOS** and **Windows (via WSL2 + Ubuntu)**, with Linux supported as a side effect.
 
 This is opinionated — it's how *I* (and now hopefully you) switch between Claude Code, Codex, and Antigravity day-to-day. Clone it, run `./setup.sh`, and skip months of trial-and-error.
 
@@ -24,7 +24,7 @@ After setup, you don't have to remember much. Open a terminal and:
 - **`cc` / `cx` / `agy`** — the three launchers share project selection, fast-forward-only repo sync, and runtime health checks. `cc` safely publishes approved Claude memory paths; `cx` reapplies portable Codex defaults and reconnects opted-in Remote Control; `agy` launches the Gemini-powered Antigravity CLI. Ordinary checkouts fast-forward; linked worktrees are fetched, never pulled. Repository and Claude memory sync failures warn and continue with local state. Required runtime health checks still stop the launch on failure; a dangling memory link under `~/.claude/projects` is only a warning.
 - **A live status line** — model name, context-bar (green/yellow/red), git branch, lines added/removed, session cost in USD. You always know how warm your context is, what branch you're on, and what the session has cost — without asking.
 - **10 slash commands**, led by `/orchestrate`, which takes a change from request to pull request: understand, plan, branch, build, test, review once, changelog, PR. Beside it: `/handoff` (clean session transition), `/autonomous-run` (pick the loop primitive, stop condition and cap for unattended work), `/session-retro` (improve your own skills), `/antigravity-review` (Gemini second-opinion review), `/review-gates` (which review lane a change needs, handoff payload, verdict persistence), `/auth-boundary` (auth checklist for a new entry point), `/stacked-prs` (GitHub stacked pull request mechanics), `/ci-cost` (what hosted CI may spend) and `/vercel-logs` (untruncated Vercel logs).
-- **A 25-agent pack** — reviewers (`qa-lead`, `security-reviewer`, `frontend-architect`, `backend-architect`, `ux-reviewer`, `growth-strategist`, `trust-safety`, `perf-accessibility`, and more), utility agents, and six `sme-*` subject-matter experts you delegate questions about Claude Code tooling newer than the model's training. Each runs in its own isolated context and reports back without polluting your main session. Three-phase orchestration (Product → Architecture → Launch) for serious reviews.
+- **A 12-agent pack** — reviewers (`qa-lead`, `security-reviewer`, `frontend-architect`, `backend-architect`, `schema-reviewer`, `test-architect`, and more) and four `sme-*` subject-matter experts you delegate questions about Claude Code tooling newer than the model's training. Each runs in its own isolated context and reports back without polluting your main session. Two-phase orchestration (Architecture → Launch) for serious reviews.
 - **Safety hooks that can't be forgotten** — auto-format on edit (prettier, black, rustfmt, gofmt), conventional-commit enforcement, push notifications when Claude is waiting on you, and a `StripProjectPermissions` hook that prevents per-project permission creep from overriding your global allowlist.
 - **Multi-session tooling** — open 3, 5, or 8 Claude sessions across different projects in a single Windows Terminal window via `ccgrid`/`cctab`/`ccpane` (PowerShell). Each session gets the full `cc` treatment — repo sync, tab colors, health check.
 - **Agent-neutral helpers** — `wsl6` opens a 3×2 grid of plain WSL shells (no Claude/Codex coupling) for ad-hoc multi-shell work.
@@ -293,7 +293,7 @@ Public Claude config pieces are **symlinked** from this repo to `~/.claude/`, so
 | **Claude instructions** | `claude/CLAUDE.md` | Global rules Claude follows in every session (symlinked into `~/.claude/CLAUDE.md`; generated from `agents/canon/` per ADR-0007 — edit the sources, not the file) |
 | **Settings** | `~/dev/claude-memory/settings.json` | Private permissions, MCP servers, plugins (symlinked into `~/.claude/` by claude-memory's `bootstrap.sh`) |
 | **Settings template** | `claude/settings.example.json` | Public `hooks` + `statusLine` registrations; `setup.sh` copies it to `~/.claude/settings.json` when neither that file nor `claude-memory` exists (never symlinked, never overwrites). The hooks it omits are listed in `claude/settings-optout.txt`; a full private setup adds `"CHECK_HOOKS_REQUIRE_ALL": "1"` to its settings `env` to require every hook |
-| **Agent Pack** | `claude/AgentPack.md` | 25-agent pack: review orchestra plus subject-matter experts (loaded on-demand, not symlinked) |
+| **Agent Pack** | `claude/AgentPack.md` | 12-agent pack: review orchestra plus subject-matter experts (loaded on-demand, not symlinked) |
 | **Status line** | `claude/statusline.sh` | Shows model, context %, git branch, lines changed, session cost |
 | **Commit hook** | `claude/hooks/conventional-commit.sh` | Enforces `type: description` commit message format |
 | **Format hook** | `claude/hooks/format-on-edit.sh` | Auto-formats files after edits (prettier, black, rustfmt, gofmt) |
@@ -302,7 +302,7 @@ Public Claude config pieces are **symlinked** from this repo to `~/.claude/`, so
 | **Other hooks** | `claude/hooks/*` | Worktree guard, symlink repair, plugin/hygiene drift, stale-SHA warning, handoff reminder, pre-merge Codex harvest — full wired-state table in [CLAUDE-GUIDE → Hooks](CLAUDE-GUIDE.md#hooks) |
 | **Plugin manifest** | `claude/plugins.txt` | Read by `setup.sh` (§3b) and `sync-plugins.sh` to auto-install plugins (`plugin@marketplace`, one per line) at **user scope**; a `--scope project` or `--scope local` install belongs to that checkout and never satisfies a manifest entry; deliberately not symlinked (listed in `claude/nolink.txt`) |
 | **Skills** | `claude/skills/*/` | Claude slash commands (see below); each skill directory is one symlink at `~/.claude/skills/<name>`, so supporting files (`references/`, `scripts/`, `assets/`, `.claude-plugin/`) deploy with it |
-| **Subagents** | `claude/agents/*.md` | 25 specialized agents (reviewers, utilities, subject-matter experts) |
+| **Subagents** | `claude/agents/*.md` | 12 specialized agents (reviewers and subject-matter experts) |
 | **Shell aliases** | `.bash_aliases` | `cc`, `pull-all`, `projects`; launchers re-source this file when it changed since the shell started |
 | **Codex guidance** | `codex/AGENTS.md` | Public-safe global Codex working rules (generated from `agents/canon/` per ADR-0007) |
 | **Cloud-agent brief** | `AGENTS.md` (repo root) | The short working contract an agent reads from the checkout itself when it has no session history — a Claude Code or Codex cloud session (generated from `agents/canon/` per ADR-0007) |
@@ -370,9 +370,9 @@ Codex review gate you can run on demand.
   Windows Terminal from PowerShell. Table in
   [CLAUDE-GUIDE](CLAUDE-GUIDE.md#worktrees--multi-session); manual install and
   distro overrides live in [docs/WINDOWS.md](docs/WINDOWS.md).
-- **The 25-agent pack** — spawn by name ("Use the qa-lead agent on
-  this feature"), in groups, or as a three-phase full review (Product →
-  Architecture → Launch).
+- **The 12-agent pack** — spawn by name ("Use the qa-lead agent on
+  this feature"), in groups, or as a two-phase full review (Architecture →
+  Launch).
   Roster and orchestration: [`claude/AgentPack.md`](claude/AgentPack.md).
 - **Safety hooks** — run automatically, can't be forgotten like CLAUDE.md
   rules: conventional-commit enforcement, project-gated format-on-edit,
