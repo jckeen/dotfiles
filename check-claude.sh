@@ -42,7 +42,7 @@ TOOL_NOTES=0
 # Flags:
 #   --fix    auto-clean orphaned symlinks and stale backups (existing behavior)
 #   --heal   auto-create MISSING links and retire exact historical FABLE document
-#            and fable-mode skill links. Creating a link requires an absent
+#            and retired skill links. Creating a link requires an absent
 #            destination, so it clobbers nothing and the source is guaranteed
 #            present (callers only iterate existing source files). Ambiguous states (NOT LINKED regular
 #            file, WRONG target, unknown orphan) stay report-only, since those can be
@@ -95,6 +95,13 @@ heal_retired_link "$CLAUDE_DST/skills/fable-mode/SKILL.md" \
   "$CLAUDE_SRC/skills/fable-mode/SKILL.md" "$CLAUDE_SRC/skills/fable-mode"
 # The standalone document has no bundle; restoring its source cancels retirement.
 heal_retired_link "$CLAUDE_DST/FABLE.md" "$CLAUDE_SRC/FABLE.md" "$CLAUDE_SRC/FABLE.md"
+# Skills removed 2026-12-22 (their use moved to orchestrate or a built-in). Each
+# was one directory link, which would otherwise fail the launch check.
+for retired in branch-hygiene changelog claude-server commit-push-pr decompose drift-sweep \
+  fix-issue jj kickoff log-error review simplify; do
+  heal_retired_link "$CLAUDE_DST/skills/$retired" "$CLAUDE_SRC/skills/$retired" \
+    "$CLAUDE_SRC/skills/$retired"
+done
 
 # Every enumerated link below sits under one of these roots, so a symlinked
 # root still disables healing for the whole audit that follows.

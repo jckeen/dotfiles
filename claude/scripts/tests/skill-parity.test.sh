@@ -121,8 +121,9 @@ check "bad count: README claim mismatches skill dirs fails" 1 "README claims"
 # --- Case 3: BAD (missing heading) — drop a required heading from a pair -----
 new_repo
 scaffold_good
-# shared-agent changelog loses "### Known issues"
-write_skill agents changelog "What changed" "Decisions made"
+# shared-agent handoff loses "### Open issues"
+write_skill agents handoff "What we did" "Where we left off" "Key decisions made" \
+  "Next steps" "Context for next session" "Operator-action queue"
 check "bad shape: missing heading fails" 1 "missing heading"
 
 # --- Case 4: BAD (agent count) — README says 1-agent but two agent files ------

@@ -35,7 +35,7 @@ done
 REPO_ROOT="$(checker_repo_root "${BASH_SOURCE[0]}")"
 SETTINGS="$HOME/.claude/settings.json"
 # Bundled skills, then built-in commands the surfaces name (not skills at all).
-ALLOW=" verify simplify code-review security-review run loop goal schedule effort compact clear model "
+ALLOW=" verify simplify code-review security-review ship init run loop goal schedule effort compact clear model "
 BT="$(printf '\140')"  # a literal backtick, kept out of the quoted patterns below
 
 command -v jq >/dev/null 2>&1 || { yellow "jq not found — skipping skill-ref check"; exit 0; }
