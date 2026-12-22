@@ -720,7 +720,9 @@ def admin_directory(repo, path):
         return Path(text(git(path, "rev-parse", "--absolute-git-dir")))
     common = Path(text(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")))
     for link in common.glob("worktrees/*/gitdir"):
-        if os.fsdecode(link.read_bytes()).removesuffix("\n") == os.path.join(path, ".git"):
+        # Git may record the link relative to its metadata directory.
+        target = os.path.join(link.parent, os.fsdecode(link.read_bytes()).removesuffix("\n"))
+        if os.path.normpath(target) == os.path.join(path, ".git"):
             return link.parent
     return None
 
