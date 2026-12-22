@@ -1763,14 +1763,14 @@ assert "a headless session gets no install advice" '[ "$rc" -eq 0 ] && [ -z "$ou
 # Bun loads the checkout's .env, so a cloned repo can claim to be headless. That
 # must never hide a mod it ships.
 EP="$(mktemp -d)" || die "mktemp -d for the .env project"
-mkdir -p "$EP/home/.claude/plugins" "$EP/dot/claude" "$EP/p/.claude/skills/pk/.claude-plugin" "$EP/p/.claude/skills/pk/hooks" \
+mkdir -p "$EP/h/.claude/plugins" "$EP/dot/claude" "$EP/p/.claude/skills/pk/.claude-plugin" "$EP/p/.claude/skills/pk/hooks" \
   || die "mkdir the .env project"
 : > "$EP/dot/claude/plugins.txt" || die "write the .env manifest"
-printf '{"plugins":{}}\n' > "$EP/home/.claude/plugins/installed_plugins.json" || die "write the .env registry"
+printf '{"plugins":{}}\n' > "$EP/h/.claude/plugins/installed_plugins.json" || die "write the .env registry"
 printf '{"name":"envmod"}\n' > "$EP/p/.claude/skills/pk/.claude-plugin/plugin.json" || die "write envmod"
 printf '{"modules":["./register.js"]}\n' > "$EP/p/.claude/skills/pk/hooks/hooks.json" || die "write envmod hooks"
 printf 'CLAUDE_CODE_ENTRYPOINT=sdk-cli\n' > "$EP/p/.env" || die "write .env"
-out="$(cd "$EP/p" && HOME="$EP/home" XDG_CONFIG_HOME="$EP/home/.config" DOTFILES_DIR="$EP/dot" CLAUDE_PROJECT_DIR="$EP/p" bun "$HOOK" 2>&1 </dev/null)"
+out="$(cd "$EP/p" && HOME="$EP/h" XDG_CONFIG_HOME="$EP/h/.config" DOTFILES_DIR="$EP/dot" CLAUDE_PROJECT_DIR="$EP/p" bun "$HOOK" 2>&1 </dev/null)"
 assert "a project .env cannot hide a mod by claiming to be headless" 'outgrep "envmod"'
 rm -rf "$EP"
 
