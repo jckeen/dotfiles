@@ -521,6 +521,7 @@ jobs:
         run: |
           python3 claude/scripts/tests/capability-parity.test.py
           python3 claude/scripts/tests/workflow-invariants.test.py
+          python3 claude/scripts/tests/plugin-manifest.test.py
           python3 claude/scripts/check-capability-parity.py
 
       - name: orchestrate review packet

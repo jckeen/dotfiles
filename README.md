@@ -545,6 +545,25 @@ Same pattern for Antigravity (`agy`): the public repo tracks only `antigravity/G
 
 ---
 
+## Cloud sessions
+
+A Claude Code cloud session reads the repository it opens and your claude.ai
+account, never `~/.claude`, so nothing `setup.sh` links is there.
+`.claude-plugin/` packages the portable part of this repo (the skills, agents
+and hook it lists) as a plugin the account can load. Set it up once:
+
+1. **On each machine that ran `setup.sh`**, add
+   `"keen-toolkit@synced": false` to `enabledPlugins` in the settings file
+   first. Account plugins also sync to the terminal, where the same skills are
+   already linked.
+2. At [claude.ai/customize/plugins](https://claude.ai/customize/plugins), add
+   the `jckeen/dotfiles` marketplace, then the `keen-toolkit` plugin.
+3. Start a cloud session and check that `keen-toolkit:orchestrate` is listed.
+
+To carry another skill or agent, add its path to `.claude-plugin/plugin.json`.
+It must work without `~/.claude`, the `codex` and `agy` CLIs, or
+`gh pr` and `gh issue`, which the cloud GitHub proxy blocks (`gh api` works).
+
 ## Customizing (forking this repo)
 
 <details>
