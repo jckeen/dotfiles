@@ -21,6 +21,7 @@
 # fixtures. Run directly; exit 1 on any failure.
 set -uo pipefail
 unset CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+unset CLAUDE_CODE_ENTRYPOINT # a headless caller would silence every case
 
 resolve_script_path() {
   local target="$1" dir
@@ -1754,6 +1755,24 @@ assert "extracted ids match whole lines only" \
 
 out="$(printf '[]' | parse_plugin_inventory plugins)"
 assert "empty listing extracts nothing" '[ -z "$out" ]'
+
+CLAUDE_CODE_ENTRYPOINT=cli run_hook 'missing@market' '{"plugins":{}}'
+assert "an interactive session is warned about drift" 'grep -qF "missing@market" <<<"$out"'
+CLAUDE_CODE_ENTRYPOINT=sdk-cli run_hook 'missing@market' '{"plugins":{}}'
+assert "a headless session gets no install advice" '[ "$rc" -eq 0 ] && [ -z "$out" ]'
+# Bun loads the checkout's .env, so a cloned repo can claim to be headless. That
+# must never hide a mod it ships.
+EP="$(mktemp -d)" || die "mktemp -d for the .env project"
+mkdir -p "$EP/h/.claude/plugins" "$EP/dot/claude" "$EP/p/.claude/skills/pk/.claude-plugin" "$EP/p/.claude/skills/pk/hooks" \
+  || die "mkdir the .env project"
+: > "$EP/dot/claude/plugins.txt" || die "write the .env manifest"
+printf '{"plugins":{}}\n' > "$EP/h/.claude/plugins/installed_plugins.json" || die "write the .env registry"
+printf '{"name":"envmod"}\n' > "$EP/p/.claude/skills/pk/.claude-plugin/plugin.json" || die "write envmod"
+printf '{"modules":["./register.js"]}\n' > "$EP/p/.claude/skills/pk/hooks/hooks.json" || die "write envmod hooks"
+printf 'CLAUDE_CODE_ENTRYPOINT=sdk-cli\n' > "$EP/p/.env" || die "write .env"
+out="$(cd "$EP/p" && HOME="$EP/h" XDG_CONFIG_HOME="$EP/h/.config" DOTFILES_DIR="$EP/dot" CLAUDE_PROJECT_DIR="$EP/p" bun "$HOOK" 2>&1 </dev/null)"
+assert "a project .env cannot hide a mod by claiming to be headless" 'outgrep "envmod"'
+rm -rf "$EP"
 
 echo
 echo "passed: $pass  failed: $failed"

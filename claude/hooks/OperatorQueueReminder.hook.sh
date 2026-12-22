@@ -109,6 +109,13 @@
 
 set -uo pipefail
 
+# Nobody reads operator reminders in a headless run (claude -p, the Agent SDK),
+# and automated reviewers start hundreds of them. The --refresh, --find and
+# --scope modes are commands, so they still run there.
+if [ "$#" -eq 0 ]; then
+  case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) exit 0 ;; esac
+fi
+
 LEGACY="$HOME/.claude/operator-queue.md"
 ISSUE_REPO="${OPERATOR_QUEUE_REPO:-github.com/jckeen/claude-memory}"
 # The host is always explicit, so the cache key is exactly what gh queries

@@ -6,6 +6,7 @@
 # date otherwise; and that neither a proposal's text nor an undated filename
 # reaches the output (#741). Run directly; exit 1 on any failure.
 set -uo pipefail
+unset CLAUDE_CODE_ENTRYPOINT # a headless caller would silence every case
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOK="$SCRIPT_DIR/../../hooks/RetroProposalsReminder.hook.sh"
@@ -70,6 +71,13 @@ if [ "$out" = "1 retro proposal unread (newest 2026-11-02): /session-retro --rev
   ok "RETRO_PROPOSALS_DIR points the hook at another directory"
 else
   fail "RETRO_PROPOSALS_DIR ignored (out='$out')"
+fi
+
+out="$(HOME="$T" CLAUDE_CODE_ENTRYPOINT=sdk-cli RETRO_PROPOSALS_DIR="$T/elsewhere" bash "$HOOK" < /dev/null 2>&1)"
+if [ -z "$out" ]; then
+  ok "a headless session gets no reminder"
+else
+  fail "a headless session was reminded (out='$out')"
 fi
 
 echo

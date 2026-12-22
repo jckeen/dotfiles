@@ -20,6 +20,10 @@
 
 set -uo pipefail
 
+# Nobody reads operator reminders in a headless run (claude -p, the Agent SDK),
+# and automated reviewers start hundreds of them.
+case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) exit 0 ;; esac
+
 PROPOSALS_DIR="${RETRO_PROPOSALS_DIR:-$HOME/.claude/retro-proposals}"
 MARKER="$PROPOSALS_DIR/.last-reviewed"
 

@@ -15,6 +15,7 @@
 # cleans up interrupted refreshes' temporaries, and prints status only
 # (#652). Run directly; exit 1 on any failure.
 set -uo pipefail
+unset CLAUDE_CODE_ENTRYPOINT # a headless caller would silence every case
 
 resolve_script_path() {
   local target="$1" dir
@@ -1071,6 +1072,16 @@ run_issues FAKE_GH_JSON="$ISSUES" -- --scope extra
 assert "--scope: an extra argument exits 2" "[ $rc -eq 2 ]"
 run_issues FAKE_GH_JSON="$ISSUES" -- find dot-issue
 assert "a mode typed without dashes exits 2 too" "[ $rc -eq 2 ] && outgrep 'usage:'"
+
+QH="$(mktemp -d)"; mkdir -p "$QH/.claude"
+printf '## headless-item\n- added: 2026-01-01\n- project: demo\n- deadline: 2026-01-02\n- action: do it\n' > "$QH/.claude/operator-queue.md"
+out="$(cd "$QH" && HOME="$QH" CLAUDE_CODE_ENTRYPOINT=cli bash "$HOOK" </dev/null 2>&1)"
+assert "an interactive session sees the queue" "outgrep 'headless-item'"
+out="$(cd "$QH" && HOME="$QH" CLAUDE_CODE_ENTRYPOINT=sdk-cli bash "$HOOK" </dev/null 2>&1)"; rc=$?
+assert "a headless session gets no reminder" "[ $rc -eq 0 ] && [ -z \"\$out\" ]"
+out="$(cd "$QH" && HOME="$QH" CLAUDE_CODE_ENTRYPOINT=sdk-cli bash "$HOOK" --fnd x </dev/null 2>&1)"; rc=$?
+assert "a headless caller still reaches the command modes" "[ $rc -eq 2 ] && outgrep 'usage:'"
+rm -rf "$QH"
 
 rm -rf "$FAKEBIN" "$GH_CONFIG_DIR"
 echo ""
