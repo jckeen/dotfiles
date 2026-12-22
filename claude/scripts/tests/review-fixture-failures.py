@@ -26,8 +26,8 @@ POINTS = (
 )
 
 
-def required_tool(name):
-    executable = shutil.which(name)
+def required_tool(name, path=None):
+    executable = shutil.which(name, path=path)
     if not executable:
         raise RuntimeError(f"required fixture utility missing: {name}")
     # Multicall utilities select their command from the invocation basename.
@@ -101,7 +101,10 @@ def make_probe(parent, bash):
             "PROBE_ROOT": str(roots),
             "PROBE_STATE": str(state),
             "PROBE_MKDIR": required_tool("mkdir"),
-            "PROBE_RM": required_tool("rm"),
+            # Claude Code puts an rm wrapper first on PATH that runs the next rm on
+            # PATH. Under the private PATH that is the recorder itself, so take rm
+            # from the system's standard utility path instead.
+            "PROBE_RM": required_tool("rm", path=os.confstr("CS_PATH")),
         },
     )
 

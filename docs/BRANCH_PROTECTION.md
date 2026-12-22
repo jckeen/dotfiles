@@ -12,7 +12,7 @@ changes; this example is not evidence that every setting is enabled.
 1. Require a pull request before merging
 2. Require **1 approving review**
 3. Require status checks to pass: `shellcheck`, `tsc`, `python-lint`, `doc-truth`,
-   `checks`, `agentpack-generated`, and the two `smoke-install` matrix jobs
+   `checks`, `agentpack-generated`, `secret-scan`, and the two `smoke-install` matrix jobs
    (`setup.sh syntax + --help (ubuntu-latest)` and
    `setup.sh syntax + --help (macos-latest)`)
 4. Require branches to be up to date before merging
@@ -38,6 +38,7 @@ cat > /tmp/main-protection.json <<'JSON'
       "doc-truth",
       "checks",
       "agentpack-generated",
+      "secret-scan",
       "setup.sh syntax + --help (ubuntu-latest)",
       "setup.sh syntax + --help (macos-latest)"
     ]
@@ -94,7 +95,7 @@ Target output for this configuration:
 ```json
 {
   "reviews": 1,
-  "checks": ["shellcheck", "tsc", "python-lint", "doc-truth", "checks", "agentpack-generated", "setup.sh syntax + --help (ubuntu-latest)", "setup.sh syntax + --help (macos-latest)"],
+  "checks": ["shellcheck", "tsc", "python-lint", "doc-truth", "checks", "agentpack-generated", "secret-scan", "setup.sh syntax + --help (ubuntu-latest)", "setup.sh syntax + --help (macos-latest)"],
   "signed": true,
   "force_push": false,
   "admins": true
@@ -107,7 +108,8 @@ any differences before changing the live rule.
 ## Notes
 
 - The status-check contexts must match the **job names**: `shellcheck`, `tsc`,
-  `python-lint`, `doc-truth`, `checks`, and `agentpack-generated` live in
+  `python-lint`, `doc-truth`, `checks`, `agentpack-generated`, and
+  `secret-scan` live in
   `.github/workflows/ci.yml`;
   the two `setup.sh syntax + --help (...)` contexts are the matrix jobs of
   `.github/workflows/smoke-install.yml`. If you rename a job, update both this
@@ -138,9 +140,11 @@ any differences before changing the live rule.
   per leg rather than one for the set, so the aggregator is what keeps a single
   required name. Do **not** require the individual shard contexts: their names
   change whenever the grouping is rebalanced.
-- `secret-scan` and `commit-format` run on every PR. This example does not
-  require their contexts; consult the live protection rule before calling a
-  check advisory.
+- `secret-scan` (gitleaks) is required: a push needs no review, so this is the
+  check that stops a committed secret from merging. Its job has no `if:`
+  condition and `ci.yml` has no `paths:` filter, so it reports on every PR.
+- `commit-format` runs on every PR but this example does not require it;
+  consult the live protection rule before calling a check advisory.
 - `required_signatures: true` rejects unsigned commits at the server. Configure
   `git config --global commit.gpgsign true` and `gpg.format ssh` (or GPG) on
   every machine that pushes to `main`.
