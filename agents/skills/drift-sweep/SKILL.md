@@ -6,8 +6,9 @@ description: Bootstrap or audit a repository documentation contract, classify Ma
 # Drift Sweep
 
 Work in the current repository. Read ADR 0005 in the dotfiles repository when
-available. Use bootstrap mode when `.doc-contract` is absent and sweep mode when
-it exists.
+available; the worktree and branch step below supersedes its "prune ghost
+worktrees and 0-unique-commit branches" line. Use bootstrap mode when
+`.doc-contract` is absent and sweep mode when it exists.
 
 The contract format is `LIVING|GENERATED|SOURCE|HISTORICAL <glob>` with first
 match winning, plus optional `BANNED[:TIER,TIER] <regex>` guards.
@@ -45,10 +46,17 @@ match winning, plus optional `BANNED[:TIER,TIER] <regex>` guards.
    issue state.
 3. Compare documented migration or schema high-water marks against canonical
    migration directories.
-4. Inspect stale PRs and ghost worktrees. Do not delete branches or worktrees
-   with unique or unintegrated work.
-5. Fix verified drift in one small documentation change, or report `clean` when
-   nothing is stale.
+4. Report stale PRs with their review and CI state.
+5. Inventory worktrees and branches, read-only: `git worktree list --porcelain`
+   for ghost (prunable) worktrees, and `git for-each-ref refs/heads/` for local
+   branches, since a branch with no worktree does not appear in the worktree
+   list. The sweep deletes no branch or worktree and recommends no deletion
+   command. A local default ref or `git branch --merged` output can be stale and
+   is never permission to delete; whether and how to clean up is the operator's
+   separate decision.
+6. Fix verified drift in one small documentation change. The closing summary
+   always lists the worktrees and branches from step 5; when no doc drifted, say
+   `clean` for the drift result inside it.
 
 ## Guardrails
 
@@ -56,5 +64,6 @@ match winning, plus optional `BANNED[:TIER,TIER] <regex>` guards.
 - Never create another tracker file to replace a stale tracker.
 - Never hardcode an unstable count, SHA, version, or host in prose when CI
   cannot assert it.
-- Treat issue creation, branch deletion, and publication according to the
-  repository's authorization rules; do not infer broader external authority.
+- Never delete a branch or worktree as part of a sweep.
+- Treat issue creation and publication according to the repository's
+  authorization rules; do not infer broader external authority.
