@@ -80,11 +80,12 @@ is not proof of completed review; report tier/no-diff exemptions separately.
   resolved too. If P0/P1 blockers or unapproved required reviews remain
   unresolved after 2 fix rounds, stop as blocked and escalate to the operator
   rather than merging; once required reviews, blocking threads, and CI checks
-  are clear, run `harvest-codex-comments.sh` to file optional P2/P3 polish as
-  follow-up issues and merge.
-- **Synchronous verification:** never end a turn while a test suite or review
-  gate runs in the background; execute verification commands synchronously in
-  the foreground and commit/push or write a blocker handoff before stopping.
+  are clear, list optional P2/P3 polish in the pull request, file no issues
+  for it, and merge.
+- **Verification ownership:** never finish with a test suite or review gate
+  unresolved. Run checks in the foreground; one that needs longer than 10
+  minutes may run in the background if you wait for its result. Then commit/push
+  or write a blocker handoff before stopping.
 
 ## Proportionality: gate tiers (#212) and review lanes (ADR-0008)
 
