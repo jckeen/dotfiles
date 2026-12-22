@@ -4,7 +4,7 @@
 # `bash "$HOME/.claude/statusline.sh"`, which on macOS is system bash 3.2, so
 # the script must hold to the 3.2 floor (no readarray/mapfile, no printf
 # %(…)T). Feeds a fixed status JSON from inside a throwaway git repo and
-# asserts both lines and the ledger row, under:
+# asserts both lines, under:
 #   - the default bash,
 #   - `bash --posix`,
 #   - $STATUSLINE_BASH3 when set (e.g. a bash 3.2.57 build; skipped cleanly
@@ -52,12 +52,6 @@ render() {
     fail "$label: rc=$rc output/stderr wrong"
     sed 's/^/      | out: /' <<<"$out"
     sed 's/^/      | err: /' "$T/err"
-  fi
-  if grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}	proj	0\.5	2$' "$T/hm/.claude/ledger/sess-1.tsv" 2>/dev/null; then
-    ok "$label: writes the dated ledger row"
-  else
-    fail "$label: ledger row missing or malformed"
-    sed 's/^/      | ledger: /' "$T/hm/.claude/ledger/sess-1.tsv" 2>/dev/null
   fi
 }
 

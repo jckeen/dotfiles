@@ -26,15 +26,11 @@ cc                       # Recommended: sync repos + memory, health check, launc
 claude                   # Start new session directly
 claude --continue        # Resume most recent
 claude --resume          # Pick from recent sessions
-claude-server            # Isolated worktree + remote access
-cct [project]            # cc inside a named tmux session — survives a closed terminal
 ccw [project]            # cc on a second (work) Claude account — separate usage, same setup
 ```
 
 Remote access is always on. Connect from anywhere at `claude.ai/code`.
-It only stays online while the local `claude` process is running, so for a
-session you want reachable after closing the terminal, start it with `cct`
-and detach (`Ctrl-b d`); `cct <project>` again reattaches.
+It only stays online while the local `claude` process is running.
 
 ### A second account (`ccw`)
 
@@ -154,33 +150,20 @@ Claude Code. A one-line fix needs none of this: just ask for it.
 | `check-claude` | Verify all Claude config symlinks are healthy (read-only), and warn on hook-wiring drift. `cc` runs `--heal` on **every** launch (incl. `--resume`/`--continue`) to auto-create missing links (an old per-file skill directory is moved whole into `~/.claude/.migrated-skill-dirs/`, never deleted; any archived entry that is not only old links, such as content that changed mid-migration, is reported as `KEPT` every run, and an entry is safe to delete by hand only if `check-claude` does not flag it); ambiguous states stay report-only. A self-link nested inside a source skill bundle (`claude/skills/<name>/<name>`) is reported as `SELFLINK`; `--fix` removes it. A missing CLI tool the config prefers (`CLI_STACK_TOOLS` in `lib-checks.sh`) prints an advisory `TOOL` warning that does not fail the check |
 | `check-codex` | Verify public-safe Codex symlinks; warn about private/generated state |
 | `check-antigravity.sh` | Verify public-safe Antigravity symlinks (`~/.gemini/config/`); warn about private/generated state |
-| `dotfiles-update` | Pull latest dotfiles and re-run setup.sh |
-| `claude-server` | Spawn isolated worktree + remote control session |
-| `cct [project]` | `cc` inside a named tmux session (attaches if it already exists). A tmux server that is already running gets `~/.tmux.conf` re-sourced first, as `setup.sh` also does, so config edits reach it. Keeps the process, and its Remote Control link, alive after the terminal closes. Opt-in; `cc` and `wsl6` stay tmux-free |
+| `git -C ~/dev/dotfiles pull && ~/dev/dotfiles/setup.sh` | Pull latest dotfiles and re-run setup |
 | `ccw [cc args]` | `cc` on a second (work) Claude account: separate login and usage, shared settings, skills, plugins, memory and transcripts. See [A second account](#a-second-account-ccw) |
-| `wt-claude <name>` | Create a worktree and launch Claude in it |
 | `projects` | List projects in the dev dir |
-| `sessions` | Show active Claude sessions and their working dirs |
-| `ledger` | Session spend by day/project (data written by the status line); `--prune` drops >90-day entries |
 
 ### Worktrees & multi-session
 
 | Command | What it does |
 |---------|-------------|
-| `za` … `ze` / `z0` | Jump to worktree `-a`…`-e` / back to the main worktree |
-| `gwl` / `gwa` / `gwr` | `git worktree` list / add / remove |
-| `cc-pane <project> [-H]` | Open project in a new Windows Terminal split pane (vertical default) |
-| `cc-tab <project>` | Open project in a new tab |
-| `cc-multi <p1> <p2> …` | One tab per project, each fully `cc`-synced |
 | `wsl6`, `ccgrid`, `cctab`, `ccpane` | PowerShell-side launchers — see [docs/WINDOWS.md](docs/WINDOWS.md) |
-
-> From inside a Claude session: `! cc-pane <project>` opens another project
-> alongside without leaving Claude.
 
 > **The primary dotfiles checkout stays on `main`.** `~/.bash_aliases`, hooks,
 > skills and agents are symlinks into `~/dev/dotfiles`, so whatever branch is
 > checked out there is the live shell config for every new shell. Do dotfiles
-> branch work in a worktree (`wt-claude <name>` from `~/dev/dotfiles`); the
+> branch work in a `git worktree` of `~/dev/dotfiles`; the
 > `cc`/`cx`/`agy` preflight warns while the primary is off `main`.
 
 ---
@@ -216,7 +199,7 @@ is present but not registered — the drift that once left every hook inert.
 | `format-on-edit.sh` | PostToolUse (`Edit\|Write`) | ✅ | Auto-formats edited files — **project-gated**: runs a formatter only where the project opts in (local prettier, or a black/rustfmt/gofmt config). No global fallback, so docs and non-configured repos are never reformatted |
 | `HandoffReminder.hook.sh` | SessionStart | ✅ | Surfaces a recent handoff note for the current project into context at session start |
 | `RetroProposalsReminder.hook.sh` | SessionStart | ✅ | Prints one status line when `~/.claude/retro-proposals/` holds proposals newer than its `.last-reviewed` marker (count and newest date, never the proposal text); `/session-retro --review` walks them and touches the marker. Silent otherwise |
-| `OperatorQueueReminder.hook.sh` | SessionStart | ✅ | Prints open operator items with age, deadline-first, past-due flagged. Source: `~/.claude/operator-queue.md` (the legacy USER ACTION file; the handoff skills file new items as issues) until its first lines carry the historical banner, then open `operator-action` issues found by one GitHub search over the private home repo `OPERATOR_QUEUE_REPO` (default `github.com/jckeen/claude-memory`) plus every repo of the `OPERATOR_QUEUE_OWNERS` accounts (default in the hook header), counting only issues the operator wrote in private repos. Each item lives in the private repo it concerns; the home repo holds only items for public repos or several repos. Each heading names its repo (`<slug> (<repo>#<n>)`). Rendered from a cache that a detached `--refresh` renews when it is over 10 min old (no network time at SessionStart; an old or failed cache is named in the header); `claude/scripts/migrate-operator-queue.sh` moved the file's items into the home repo (dry-run by default; it skips only an exact prior migration, a same-title issue with `operator-action` whose field lines are exactly the block's in order, and any other same-title issue is reported "needs manual merge: #N", never edited, and fails `--apply`). Only the session project's items (matched on any word of `project:` against the repo's main-checkout basename, so worktrees count; the cwd basename outside git) plus anything past due or due today print in full; every other project is one line, `<project>: N items (oldest Xd, next deadline YYYY-MM-DD)`, and a footer names the file. `OPERATOR_QUEUE_SHOW_ALL=1` prints everything; `OPERATOR_QUEUE_FILE` points it at another queue. Items whose newest `verified:`/`added:` date is >30 days old (or undated) get `[stale — re-verify]` and the header counts them; the output is status only (what the queue holds, its source, its freshness), never an instruction to act on an item; bounded by the item, action-length and queue-size caps in the hook header; silent when empty or absent |
+| `OperatorQueueReminder.hook.sh` | SessionStart | ✅ | Prints open operator items with age, deadline-first, past-due flagged. Source: `~/.claude/operator-queue.md` (the legacy USER ACTION file; the handoff skills file new items as issues) until its first lines carry the historical banner, then open `operator-action` issues found by one GitHub search over the private home repo `OPERATOR_QUEUE_REPO` (default `github.com/jckeen/claude-memory`) plus every repo of the `OPERATOR_QUEUE_OWNERS` accounts (default in the hook header), counting only issues the operator wrote in private repos. Each item lives in the private repo it concerns; the home repo holds only items for public repos or several repos. Each heading names its repo (`<slug> (<repo>#<n>)`). Rendered from a cache that a detached `--refresh` renews when it is over 10 min old (no network time at SessionStart; an old or failed cache is named in the header). Only the session project's items (matched on any word of `project:` against the repo's main-checkout basename, so worktrees count; the cwd basename outside git) plus anything past due or due today print in full; every other project is one line, `<project>: N items (oldest Xd, next deadline YYYY-MM-DD)`, and a footer names the file. `OPERATOR_QUEUE_SHOW_ALL=1` prints everything; `OPERATOR_QUEUE_FILE` points it at another queue. Items whose newest `verified:`/`added:` date is >30 days old (or undated) get `[stale — re-verify]` and the header counts them; the output is status only (what the queue holds, its source, its freshness), never an instruction to act on an item; bounded by the item, action-length and queue-size caps in the hook header; silent when empty or absent |
 | `ntfy-awaiting-input.sh` | PreToolUse (`AskUserQuestion`) | ✅ | Pushes an ntfy.sh notification when Claude asks a question (`NTFY_TOPIC` in settings env). Overlaps Claude Code's built-in push notifs — drop whichever proves noisier |
 | `PrePushStaleSHACheck.hook.ts` | PreToolUse (`Bash`) | ✅ | Warns on `git push` when a reviewer's last-reviewed SHA ≠ HEAD, as stdout JSON: `systemMessage` for you, `additionalContext` for Claude (exit-0 stderr reaches only the debug log, #593); the old PAI queue emission was removed 2026-06-10 |
 | `PreMergeCodexHarvest.hook.sh` | PreToolUse (`Bash` on `gh pr merge`) | ✅ | Harvests Codex review comments into the PR's consolidated issue before merge (only when the whole command starts with the merge, after `VAR=value` assignments: a search, an echo or quoted text never fires it. A merge inside a compound command, `$(…)` or `if …; then` is deliberately not recognised — the close-time workflow harvests every PR anyway, while a false trigger files a junk issue); under `--auto` the bot has not reviewed yet, so it notes that the close-time workflow (`harvest-codex-comments.yml`) will file the findings; reports through stdout JSON (`systemMessage` + `additionalContext`, #593); warn-only and always exits successfully |
@@ -255,19 +238,11 @@ Plugins relocated by `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_CACHE_DIR` or
 
 ## Autonomous Scripts
 
-Headless scripts for unattended Claude Code work. All live in `~/.claude/scripts/` (on PATH after setup).
+All live in `~/.claude/scripts/` (on PATH after setup).
 
 | Script | What it does | Example |
 |--------|-------------|--------|
-| `health-check.sh` | Read-only repo health audit | `health-check.sh ~/dev/stringer` |
-| `test-coverage.sh` | Write tests for uncovered code | `test-coverage.sh ~/dev/stringer --full-auto` |
-| `fix-issues.sh` | Auto-pick and fix GitHub issues | `fix-issues.sh ~/dev/stringer` |
-| `full-review.sh` | 3-phase agent pack review (12+ subagents) | `full-review.sh ~/dev/stringer` |
-| `overnight.sh` | Orchestrate all scripts across all repos | `overnight.sh --deep --full-auto` |
-| `review-and-push.sh` | Morning review of overnight changes | `review-and-push.sh ~/dev/stringer --auto-push` |
-
-All scripts use safety tiers from `common.sh` — each gets the minimum permissions needed.
-Known gaps in `overnight.sh` (phase mixing, exit 0 on failure) are tracked in #740.
+| `review-and-push.sh` | Run tests and the required review gate, then push | `review-and-push.sh ~/dev/stringer --auto-push` |
 
 **Also in `claude/scripts/`:** `sync-plugins.sh` — idempotently installs any plugins listed in `claude/plugins.txt` that are missing locally (skipping a deselected agent service's plugins) and uninstalls any named by a `# removed: <id>` line. Each `[per-project]` plugin it installs is then disabled at user scope (`claude plugin disable --scope user`, #720), since install enables it globally; `setup.sh` does the same. Auto-run by `cc` on every fresh launch (pre-exec, so installs apply to the session being started); a fast path exits silently when there's no drift. Also runnable manually, or follow the warning from `PluginDriftCheck.hook.ts` at session start. The manifest lives in the dotfiles repo and is the cross-machine source of truth.
 

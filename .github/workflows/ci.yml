@@ -548,27 +548,12 @@ jobs:
           claude/scripts/tests/check-tests-wired.test.sh
           claude/scripts/check-tests-wired.sh
 
-      # Self-test only: the checker is an advisory audit (its header lists
-      # what it cannot see), so its verdict on this repo gates nothing.
-      - name: ci-efficiency (self-test)
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
-        run: |
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user 'pyyaml>=6,<7'
-          claude/scripts/tests/ci-efficiency.test.sh
-
       # Self-test only: enumeration is pure (fixture tree in), no live
       # ~/.claude needed. Gate schemas and Python receipt helpers must be
       # linked beside their gate scripts.
       - name: symlink-enumerate (self-test)
         if: ${{ !cancelled() && matrix.shard == 'checkers' }}
         run: claude/scripts/tests/symlink-enumerate.test.sh
-
-      # Self-test only: the checker sweeps a live ~/.claude, which the CI
-      # runner doesn't have; the fixtures point it at throwaway CLAUDE_DIRs
-      # via CLAUDE_DIR (issue #231).
-      - name: deployed-orphans (self-test)
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
-        run: claude/scripts/tests/deployed-orphans.test.sh
 
       # Self-test only: two launchers healing at once must not nest a
       # self-link inside a skill bundle (#603); drives a fixture copy of
@@ -679,19 +664,11 @@ jobs:
         if: ${{ !cancelled() && matrix.shard == 'checkers' }}
         run: claude/scripts/tests/unlanded-work-reminder.test.sh
 
-      - name: overnight runner (self-test)
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
-        run: claude/scripts/tests/overnight.test.sh
-
       # SessionStart reminder for unread session-retro proposals (#741): the
       # marker rule, and that no proposal text or filename reaches the context.
       - name: retro-proposals reminder (self-test)
         if: ${{ !cancelled() && matrix.shard == 'checkers' }}
         run: claude/scripts/tests/retro-proposals-reminder.test.sh
-
-      - name: operator-queue migration (self-test)
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
-        run: claude/scripts/tests/migrate-operator-queue.test.sh
 
       # Drift is measured against user-scope installs only: a `--scope project`
       # plugin is the target project's, not the manifest's.

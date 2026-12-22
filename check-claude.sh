@@ -91,6 +91,13 @@ heal_retired_link() {
   heal_retired_skill_link "$@"
   HEAL="$requested"
 }
+# Scripts removed 2026-12-22. Their leftover links would fail the launch check.
+for retired in check-ci-efficiency.py check-deployed-orphans.sh fix-issues.sh full-review.sh \
+  health-check.sh migrate-operator-queue.sh overnight.sh resolve-changelog.py \
+  retire-stop-hook.py test-coverage.sh; do
+  heal_retired_link "$CLAUDE_DST/scripts/$retired" "$CLAUDE_SRC/scripts/$retired" \
+    "$CLAUDE_SRC/scripts/$retired"
+done
 heal_retired_link "$CLAUDE_DST/skills/fable-mode/SKILL.md" \
   "$CLAUDE_SRC/skills/fable-mode/SKILL.md" "$CLAUDE_SRC/skills/fable-mode"
 # The standalone document has no bundle; restoring its source cancels retirement.

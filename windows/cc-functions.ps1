@@ -1,7 +1,6 @@
 # cc-functions.ps1 — PowerShell launchers for Claude Code across multiple repos.
 #
-# Mirrors the bash cc-pane / cc-tab / cc-multi helpers, but callable directly
-# from PowerShell on Windows. Each pane/tab runs `cc <project>` inside WSL,
+# Callable directly from PowerShell on Windows. Each pane/tab runs `cc <project>` inside WSL,
 # which pulls the repo and launches Claude.
 #
 # Agent-neutral helpers (e.g. `wsl6`) live in `wsl-helpers.ps1` so they can be
