@@ -710,6 +710,21 @@ def detach_worktree_head(repo, admin, head):
     git(repo, "--git-dir=" + str(admin), "update-ref", "--no-deref", "HEAD", head)
 
 
+def admin_directory(repo, path):
+    """The Git metadata directory of a registered worktree, or None if unknown.
+
+    Git cannot run inside a worktree whose directory is gone, but its metadata
+    stays in the repository until it is pruned, so look it up there instead.
+    """
+    if os.path.isdir(path):
+        return Path(text(git(path, "rev-parse", "--absolute-git-dir")))
+    common = Path(text(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")))
+    for link in common.glob("worktrees/*/gitdir"):
+        if os.fsdecode(link.read_bytes()).removesuffix("\n") == os.path.join(path, ".git"):
+            return link.parent
+    return None
+
+
 def branch_holders(repo, branch):
     """Every worktree Git itself counts as holding this branch.
 
@@ -725,7 +740,10 @@ def branch_holders(repo, branch):
         if entry.get("branch") == branch:
             holders.append(entry["path"])
             continue
-        admin = Path(text(git(entry["path"], "rev-parse", "--absolute-git-dir")))
+        admin = admin_directory(repo, entry["path"])
+        if admin is None:
+            holders.append(entry["path"])  # Unknown state: keep the branch.
+            continue
         for state in ("rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"):
             try:
                 held = (admin / state).read_text().strip()
