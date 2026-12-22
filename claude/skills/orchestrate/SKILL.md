@@ -22,7 +22,8 @@ Say the size in one line, then run the steps that size needs.
 | Large | Independent areas, a new design, or a risk surface | All, with a written plan, parallel agents and independent review |
 
 A risk surface is auth, secrets, payments, destructive operations, schemas or a
-public trust boundary. It is Large whatever its line count.
+public trust boundary. A change of a few lines to one needs the review in
+step 6, not the full Large plan.
 
 - `/orchestrate plan TASK` stops after step 2 and shows the plan.
 - A time budget (`/orchestrate 10m TASK`) sets depth and how wide to go
@@ -105,26 +106,26 @@ easy to miss.
 
 Review the finished change once, not after every edit. Write the docs,
 generated files and changelog entry from step 7 first. For a risk surface, also
-commit locally after `/simplify` and before `/security-review` or a gate: they
-read committed changes, so uncommitted work looks like an empty diff. Commit a
-fix before reviewing it again.
+commit locally after `/simplify` and before the reviews in item 3: they read
+committed changes, so uncommitted work looks like an empty diff. Commit a fix
+before reviewing it again.
 
 1. `/simplify` when the change is more than a few lines. It edits the code, so
    run it first and repeat the affected tests.
 2. `/code-review` for bugs. Skip it for docs-only and trivial changes.
-3. `/security-review` for a risk surface, plus a reviewer from a different model
-   family than the one that built it: the Codex or Antigravity gate where
-   installed. Record who actually reviewed; a fresh context or a model label is
-   not proof of a different family. If none is available, open the PR as a
-   draft, say that review is missing, and do not merge.
+3. `/security-review` for a risk surface, plus an independent review from a
+   different model family than the one that built it, before merge. By default
+   that is `codex review --base origin/main` (use the PR's base branch). Its exit
+   code is not a verdict, so read the findings. Claude reviews work that Codex
+   built. Record who actually reviewed; a fresh context is not a different
+   family. If none is available, open the PR as a draft, say that review is
+   missing, and do not merge.
 
 Fix what is real and re-run the affected tests. After fixing a P0 or P1, or on a
 risk surface, review the fix too. If blockers remain after two rounds, stop and
 report. List optional polish in the PR and do not loop on it.
 
-A push needs only the secret scan. The Codex or Antigravity gate runs when the
-user asks or the change is a risk surface; the `review-gates` skill, if
-available, has the mechanics.
+A push needs only the secret scan, not a review.
 
 ## 7. Changelog, commit, PR
 
@@ -144,7 +145,10 @@ available, has the mechanics.
   how it was tested and which review ran, or that none did. Repeat the keyword
   for each issue ("Closes #1, closes #2"), because GitHub closes only the first
   number in a list.
-- Watch CI to a result and fix failures. Merge or enable auto-merge only with
+- Watch CI to a result and fix failures. Before merging, read the Codex bot's
+  threads with `~/.claude/scripts/codex-threads.sh list --pr N`, or with `gh`
+  where that script is not installed; nothing blocks the merge on them. Fix the real ones, and never resolve one without a reply.
+- Merge or enable auto-merge only with
   the user's permission or a standing order. Never force-push, bypass hooks or
   push to the default branch.
 

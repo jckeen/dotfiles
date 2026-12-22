@@ -23,7 +23,7 @@ After setup, you don't have to remember much. Open a terminal and:
 
 - **`cc` / `cx` / `agy`** — the three launchers share project selection, fast-forward-only repo sync, and runtime health checks. `cc` safely publishes approved Claude memory paths; `cx` reapplies portable Codex defaults and reconnects opted-in Remote Control; `agy` launches the Gemini-powered Antigravity CLI. Ordinary checkouts fast-forward; linked worktrees are fetched, never pulled. Repository and Claude memory sync failures warn and continue with local state. Required runtime health checks still stop the launch on failure; a dangling memory link under `~/.claude/projects` is only a warning.
 - **A live status line** — model name, context-bar (green/yellow/red), git branch, lines added/removed, session cost in USD. You always know how warm your context is, what branch you're on, and what the session has cost — without asking.
-- **10 slash commands**, led by `/orchestrate`, which takes a change from request to pull request: understand, plan, branch, build, test, review once, changelog, PR. Beside it: `/handoff` (clean session transition), `/autonomous-run` (pick the loop primitive, stop condition and cap for unattended work), `/session-retro` (improve your own skills), `/antigravity-review` (Gemini second-opinion review), `/review-gates` (which review lane a change needs, handoff payload, verdict persistence), `/auth-boundary` (auth checklist for a new entry point), `/stacked-prs` (GitHub stacked pull request mechanics), `/ci-cost` (what hosted CI may spend) and `/vercel-logs` (untruncated Vercel logs).
+- **8 slash commands**, led by `/orchestrate`, which takes a change from request to pull request: understand, plan, branch, build, test, review once, changelog, PR. Beside it: `/handoff` (clean session transition), `/autonomous-run` (pick the loop primitive, stop condition and cap for unattended work), `/session-retro` (improve your own skills), `/auth-boundary` (auth checklist for a new entry point), `/stacked-prs` (GitHub stacked pull request mechanics), `/ci-cost` (what hosted CI may spend) and `/vercel-logs` (untruncated Vercel logs).
 - **A 12-agent pack** — reviewers (`qa-lead`, `security-reviewer`, `frontend-architect`, `backend-architect`, `schema-reviewer`, `test-architect`, and more) and four `sme-*` subject-matter experts you delegate questions about Claude Code tooling newer than the model's training. Each runs in its own isolated context and reports back without polluting your main session. Two-phase orchestration (Architecture → Launch) for serious reviews.
 - **Safety hooks that can't be forgotten** — auto-format on edit (prettier, black, rustfmt, gofmt), conventional-commit enforcement, push notifications when Claude is waiting on you, and a `StripProjectPermissions` hook that prevents per-project permission creep from overriding your global allowlist.
 - **Multi-session tooling** — open 3, 5, or 8 Claude sessions across different projects in a single Windows Terminal window via `ccgrid`/`cctab`/`ccpane` (PowerShell). Each session gets the full `cc` treatment — repo sync, tab colors, health check.
@@ -184,7 +184,7 @@ Claude plugin), the post-setup audit and `--check`/`--repair`, and the
 completion hints. Deselecting never deletes anything: existing config,
 sessions, and credentials for that service stay where they are, and setup
 just stops managing them. The `~/.claude/scripts` tooling and `~/.claude/dev-dir`
-are shared by every launcher and review gate, so they are linked whichever
+are shared by every launcher, so they are linked whichever
 services you pick. The `cc`/`cx`/`agy` launchers are unchanged: running one
 still checks and heals its own runtime's links.
 
@@ -361,8 +361,8 @@ Understand → Plan → Branch → Build → Test → Review once → Changelog,
 ```
 
 `/orchestrate` runs all of it and skips what a small change does not need; see
-[CLAUDE-GUIDE → The Workflow](CLAUDE-GUIDE.md#the-workflow), including the
-Codex review gate you can run on demand.
+[CLAUDE-GUIDE → The Workflow](CLAUDE-GUIDE.md#the-workflow), including
+which review a change needs.
 
 ### Going wider
 

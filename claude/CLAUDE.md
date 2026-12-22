@@ -102,7 +102,13 @@ a rule and by review where it has none.
 - Do not finish with a check or gate unresolved. Run what fits in 10 minutes in
   the foreground; start longer ones in the background and wait for the result.
   Then land the work or write a blocker handoff.
-- Before running a gate, handing off or merging, load the `review-gates` skill.
+- Ordinary changes get `/code-review`. A risk surface (auth, payments, secrets,
+  migrations, destructive code) gets `/security-review` plus an independent
+  review from a different model family before merge: by default
+  `codex review --base origin/main`, whose exit code is not a verdict, so read
+  the findings. Claude reviews work that Codex built.
+- Before merging, read the Codex bot's review threads with
+  `~/.claude/scripts/codex-threads.sh list --pr N`.
 
 ## Git and CI
 - Commit or push only when asked or under a standing order. Force-push, rebase,

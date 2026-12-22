@@ -65,16 +65,6 @@
       "permissions": []
     },
     {
-      "id": "skill:antigravity-review",
-      "type": "skill",
-      "name": "antigravity-review",
-      "description": "Run an automated code review using your regular Antigravity subscription plan. Use when the user asks for a Gemini/Antigravity review, a second opinion on recent changes, or /antigravity-review. Reviews the working-tree diff for bug risks, boundary-condition errors, security issues, and over-engineering — the Gemini sibling of the Codex review gate.",
-      "path": "skills/antigravity-review",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
       "id": "skill:auth-boundary",
       "type": "skill",
       "name": "auth-boundary",
@@ -125,16 +115,6 @@
       "skill_format": "agent-skills"
     },
     {
-      "id": "skill:review-gates",
-      "type": "skill",
-      "name": "review-gates",
-      "description": "Multi-agent review-gate mechanics for repos shared with Codex and Antigravity — which gate lane a change requires, how to run and check a receipt, the handoff payload (claim to disprove + exact repro), review independence, and persisting verdicts. Use before running any review gate, before handing work to another agent, before merging, or when a gate refuses a receipt.",
-      "path": "skills/review-gates",
-      "risk_level": "low",
-      "permissions": [],
-      "skill_format": "agent-skills"
-    },
-    {
       "id": "skill:session-retro",
       "type": "skill",
       "name": "session-retro",
@@ -148,7 +128,7 @@
       "id": "skill:stacked-prs",
       "type": "skill",
       "name": "stacked-prs",
-      "description": "Mechanics for GitHub stacked pull requests (when to stack, publishing and merging layers, review receipts, force-push rules). Use before running any `gh stack` command, and before opening, rebasing, updating or merging a pull request that is based on another open pull request.",
+      "description": "Mechanics for GitHub stacked pull requests (when to stack, publishing and merging layers, when to review again, force-push rules). Use before running any `gh stack` command, and before opening, rebasing, updating or merging a pull request that is based on another open pull request.",
       "path": "skills/stacked-prs",
       "risk_level": "low",
       "permissions": [],

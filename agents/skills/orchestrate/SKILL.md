@@ -26,7 +26,8 @@ section for the current runtime and its actual tool surface.
    planning suffices for smaller changes; all required and requested post-build
    reviews still apply. Orchestrate
    when parallelism, independent verification, or a long integration path
-   improves quality or elapsed time.
+   improves quality or elapsed time. A change of a few lines to a risk surface
+   needs the review below, not the full Tier-3 plan.
 
 Do not create a plan or checklist file unless the repository explicitly uses
 one. GitHub issues remain the open-work tracker when project instructions say
@@ -81,7 +82,8 @@ explicit reviewed patch without altering the user's state.
    work while they run. Builder lanes run verification suites in
    the foreground; one that needs longer than 10 minutes may run in the
    background if the lane waits for its result. They commit or record a blocker
-   handoff before reporting, never with a test or gate unresolved.
+   handoff before reporting, never with a test or required review
+   unresolved.
 5. Inspect every returned artifact and command result. Treat agent reports as
    claims until the main agent verifies the integration state.
 6. Integrate in dependency order and run a focused check after each boundary.
@@ -145,7 +147,9 @@ repro and prefer observed behavior over votes.
 
 For authentication, authorization, secrets, payments, destructive operations,
 schema changes, or public trust boundaries, require a focused security review
-from a different model family than the implementer. Record evidence of the
+from a different model family than the implementer before merge. By default
+that is `codex review --base origin/main`; Claude reviews work that Codex
+built. Record evidence of the
 actual reviewer identity; a dispatch label alone does not prove it. A text-diff
 review does not establish browser or runtime behavior.
 
@@ -159,8 +163,7 @@ review does not establish browser or runtime behavior.
    the final diff and working tree for unrelated or generated state.
 4. For shipping, commit the final artifact and use `commit-push-pr`. A push
    needs only the secret scan. When the user asked for a review or the change is
-   high-risk, its gate is the final fresh-context review; validate the receipt
-   before merging.
+   high-risk, its review step is the final fresh-context review.
    For work that remains local, build the final review packet and review that
    artifact. Add required cross-family or specialist review for distinct risks;
    do not duplicate an ordinary final review of an unchanged artifact.
@@ -170,9 +173,8 @@ review does not establish browser or runtime behavior.
    and escalate to the operator rather than spinning an unbounded loop; once
    all required reviews, blocking threads, and CI checks are clear, list
    optional non-blocking P2/P3 polish in the pull request, file no issues for
-   it, and merge. Gate exit 0 alone does not
-   establish a completed review; distinguish successful reviews from explicit
-   exemptions.
+   it, and merge. A reviewer's exit code
+   is not a verdict; read its findings.
 6. Publish, comment, merge, or perform another outward-facing action only when
    the user's request or an applicable standing authorization covers it.
 7. Persist a durable handoff or issue/PR verdict when project instructions
@@ -189,8 +191,7 @@ confirmation, unattended storage, and application.
 
 Keep completed history in the changelog, continuation context in the handoff,
 and unresolved work in GitHub issues. Create no learning ledger, manual
-orchestration receipt, checklist, or memory file. Gate-generated private review
-receipts are shipping evidence, not an open-work tracker. If no durable
+orchestration receipt, checklist, or memory file. If no durable
 improvement is worth proposing, skip the retro instead of manufacturing one.
 
 Finish with the outcome, verification evidence, review verdict, and any

@@ -33,7 +33,7 @@ syntax.
 - Use the runtime's worktree isolation for editing agents when available.
 - Named teammates must report through the channel the current Claude runtime
   exposes; verify the result rather than relying on idle notifications.
-- Preserve the repository's existing Claude-specific review gates and hooks.
+- Preserve the repository's existing Claude-specific review steps and hooks.
 
 ## Antigravity Or Generic Runtimes
 

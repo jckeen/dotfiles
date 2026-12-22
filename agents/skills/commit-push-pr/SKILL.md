@@ -26,98 +26,37 @@ make a pull request.
    - `refactor: ...`
    - `test: ...`
    - `chore: ...`
-   Steps 6 to 9 apply only when the user asks for a review or the change is
-   high-risk as step 8 defines it. Otherwise push the current non-default
-   branch, setting upstream if needed, and go to step 10: `git push` itself
-   needs only the secret scan. Say in the PR body when no review ran.
-6. For other relevant runtime/frontend changes,
-   `~/.claude/scripts/antigravity-review-gate.sh` can add an advisory opinion.
-   Run it now, before the required gate in the next step, never after:
-   a review in either lane that reaches a verdict retires the other lane's
-   receipt for the same artifact (#480, #499), so an advisory run after the
-   required gate voids the receipt about to be pushed. Fix actionable
-   findings and repeat affected verification before continuing.
-7. Ask which lane the diff requires, then run **that** gate with `--require
-   --committed` **after the last commit, before the push**. Supply `--base <ref>`
-   when needed to identify the PR base. The gate reviews the committed delta and
-   records private evidence bound to that artifact.
-
-   ```bash
-   python3 ~/.claude/scripts/review-receipt.py lane --repo . --scope committed
-   ```
-
-   - `required_lane: antigravity` (ordinary tier-2 work) →
-     `~/.claude/scripts/antigravity-review-gate.sh --require --committed`.
-   - `required_lane: codex` (risk surfaces, or an unreadable classification) →
-     `~/.claude/scripts/codex-review-gate.sh --require --committed`. Never
-     downgradable: an Antigravity receipt cannot ship such a diff, and the gate
-     says so when it runs as the supplementary lane (ADR-0008).
-   - `required_lane: any` (tier-1 docs diff) → either gate; its tier valve mints
-     the exemption receipt without dispatching a reviewer.
-   - **Repos with untracked operator-local files** (such as `.claude/settings.json`
-     or `.env*`): pass `--clean-worktree` alongside `--committed` (`review-receipt.py lane --repo . --scope committed --clean-worktree`,
-     `~/.claude/scripts/codex-review-gate.sh --require --committed --clean-worktree`,
-     or `~/.claude/scripts/antigravity-review-gate.sh --require --committed --clean-worktree`).
-     The gate checks out pinned `HEAD` from raw Git objects into a trap-cleaned
-     detached worktree (rejecting inherited Git routing overrides and escaping
-     symlinks) so the reviewer never sees untracked local files while still
-     recording receipts, block markers, and retained reviews in the caller
-     repo's git-dir for `review-receipt.py check`.
-     `antigravity-review-gate.sh` runs Step 3 checks in a second disposable
-     detached worktree (preserving Git index/`HEAD` metadata) and degrades (exit
-     3 under `--require`, leaving Codex fallback intact) if committed
-     `package.json` dependencies are not materialized in `HEAD`. Live
-     installed gate/reviewer surfaces (including `CODEX_HOME`,
-     `CLAUDE_CONFIG_DIR`, `AGENTS.override.md`, nested skill links, and the
-     selected reviewer executable) resolving into the caller repo must still be
-     clean.
-   - An Antigravity gate that exits 3 could not run at all — rerun the diff
-     through the Codex gate. Exit 2 is a verdict; fix the findings instead.
-   - `review-and-push.sh` performs this whole selection itself.
-   - Blocking findings, unreadable output, or an unavailable reviewer stop
-     shipping. Fix in a follow-up commit and repeat affected verification and
-     final review. Do not treat a degraded run as approval.
-   - Exit 0 alone does not mean review completed. Distinguish a successful
-     review receipt from an explicit tier/no-diff exemption; record an
-     exemption as an exemption, never as a reviewer verdict.
-   - For the self-instruction guard, independently read the affected
-     instructions and route refutation through a different model family.
-     A scoped `CODEX_GATE_ALLOW_INSTRUCTION_DIFF=1` override may follow that
-     independent review; record the reason and evidence. Alternatively use
-     the Antigravity gate with `--require` and its receipt when it provides the
-     independent review. Never bypass hooks to evade the guard.
-8. Require a review from a different model family than the implementer for
-   authentication, authorization, secrets, payments, destructive operations,
-   schemas, or public trust boundaries. A fresh Codex reviewer of Codex work
-   supplies context independence only. Use a suitable separate-family reviewer
-   and verify its actual identity; an Antigravity dispatch label alone does
-   not prove the model used. A text-diff review is not runtime/browser
-   verification.
-9. Immediately before pushing, validate the artifact evidence:
-
-   ```bash
-   python3 ~/.claude/scripts/review-receipt.py check --repo . \
-     --head "$(git rev-parse HEAD)"
-   ```
-
-   No `--reviewer`: the receipt's own recorded classification decides which
-   lanes may ship this diff (ADR-0008), so naming a lane there could only
-   narrow the check, never satisfy a stronger requirement. Pass the same
-   `--base <ref>` if one was selected. A missing, stale,
-   mismatched, or below-requirement receipt blocks the push; only a checker-accepted current
-   exemption may replace completed review under the applicable gate policy.
-   Any subsequent artifact edit invalidates approval. Recommit intended edits,
-   rerun affected verification and required reviews, and recheck the receipt.
-   Push the current non-default branch, setting upstream if needed.10. Create a PR with `gh pr create`:
+6. Review when the user asks for one or the change is high-risk: authentication,
+   authorization, secrets, payments, destructive operations, schemas,
+   migrations, or public trust boundaries. Otherwise skip to step 7 and say in
+   the PR body when no review ran.
+   - A high-risk change needs a reviewer from a different model family than the
+     implementer before it merges. By default that is
+     `codex review --base origin/main` (use the PR's base branch). Claude
+     reviews work that Codex built; a fresh Codex reviewer of Codex work
+     supplies context independence only.
+   - Review the committed change. The reviewer's exit code is not a verdict, so
+     read the findings. A review that could not run is a missing review, not an
+     approval.
+   - Fix real findings in a follow-up commit and repeat affected verification.
+     After fixing a P0 or P1, review again.
+   - Record who actually reviewed. A model label alone does not prove which
+     model ran, and a text-diff review is not runtime/browser verification.
+7. Push the current non-default branch, setting upstream if needed.
+   `git push` itself needs only the secret scan.
+8. Create a PR with `gh pr create`:
    - title under 70 characters
    - body covering what changed, why, and how it was tested
    - issue links such as `Fixes #123` when applicable, with the keyword
      repeated for every issue the PR closes (`Closes #1, closes #2`): GitHub
      closes only the first number of a `Closes #1, #2` list
-11. Inspect `gh pr checks` and report pending or failed checks. Require
+9. Inspect `gh pr checks` and report pending or failed checks. Require
     the required CI checks, and any review that applied, to be green
     before enabling auto-merge (see ADR-0003).
-12. Enable auto-merge only when an applicable standing order explicitly grants
+10. Before merging, read the Codex bot's review threads with
+    `~/.claude/scripts/codex-threads.sh list --pr N`. Fix the real ones and
+    never resolve one without a reply.
+11. Enable auto-merge only when an applicable standing order explicitly grants
     that authority and the required review/CI conditions are satisfied.
     Otherwise return the PR URL and verification state without merging.
 

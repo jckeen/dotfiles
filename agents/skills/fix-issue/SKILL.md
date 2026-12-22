@@ -25,8 +25,8 @@ Use this workflow for GitHub issue numbers, issue URLs, or clear bug reports.
    - Then run the smallest useful existing test, lint, or typecheck command.
 6. If the user or an applicable standing order authorizes shipping:
    - Finish through `commit-push-pr`, including final verification. Its
-     review gate and receipt checks apply when the user asks for a review or
-     the change is high-risk.
+     review step applies when the user asks for a review or the change is
+     high-risk.
    - Include `Fixes #N` in the PR when applicable.
 
 ## Constraints

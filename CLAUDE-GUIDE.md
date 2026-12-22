@@ -81,22 +81,14 @@ Claude Code. A one-line fix needs none of this: just ask for it.
 > and fragments are folded into `CHANGELOG.md` by hand at release time — see
 > [`claude/scripts/README.md`](claude/scripts/README.md).
 
-> **Codex review gate:** when you ask for a review, or the change is
-> high-risk, Codex's `commit-push-pr` runs a local Codex review
-> (`codex-review-gate.sh` → `codex exec --output-schema`, structured JSON over
-> a gate-computed, injection-fenced diff) after the last commit. It
-> **fails on critical/high/medium findings** and prints low ones; add
-> `--file-issues` to post those to GitHub. `git push` itself does not require
-> a review: the pre-push hook runs only the secret scan. The reviewer maps every path that
-> depends on a changed contract and reports each place a defect occurs; a
-> review that says it did not examine the whole change is **not an approval**
-> (#787). Adversarial mode:
-> `--claim "<claim>" --repro "<cmd>"` makes the reviewer refute a specific
-> claim. Merging depends on **CI green**. If
-> Codex can't run it degrades open (won't wedge a push); set
-> `CODEX_GATE_REQUIRED=1` to hard-require it. Diffs touching the reviewer's
-> own instruction files (AGENTS*.md / codex/) fail closed toward the
-> Antigravity gate + human review.
+> **Review:** `/code-review` covers ordinary changes. A risk surface (auth,
+> payments, secrets, migrations, destructive code) gets `/security-review` plus
+> an independent review from a different model family before merge, by default
+> `codex review --base origin/main`. Its exit code is not a verdict, so read the
+> findings. Claude reviews work that Codex built. Review again after fixing a P0
+> or P1. `git push` does not require a review: the pre-push hook runs only the
+> secret scan, and merging depends on **CI green**. Before merging, read the
+> Codex bot's threads with `codex-threads.sh list --pr N`.
 
 ---
 
@@ -104,13 +96,11 @@ Claude Code. A one-line fix needs none of this: just ask for it.
 
 | Command | Use |
 |---------|-----|
-| `/antigravity-review` | Gemini second-opinion review gate (Antigravity) |
 | `/handoff` | Session transition |
 | `/orchestrate` | Build a change end to end: understand, plan, branch, build, test, review, PR, handoff |
 | `/autonomous-run` | Unattended or looping work: pick the primitive, write the stop condition and cap, define the report |
 | `/auth-boundary` | Auth checklist for a new entry point: auth by default, closed failure, host-bound credentials |
 | `/vercel-logs` | Read full Vercel runtime logs with the CLI flags that do not truncate or filter by branch |
-| `/review-gates` | Multi-agent review-gate mechanics: lane selection, handoff payload, verdict persistence |
 | `/ci-cost` | Hosted CI budget: one full suite per merge, when a job may be skipped |
 | `/stacked-prs` | `gh stack` mechanics: when to stack, publishing and merging layers, force-push rules |
 | `/session-retro` | Retro that proposes improvements to your skills (fires on "thanks", or run it) |
@@ -239,11 +229,7 @@ Plugins relocated by `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_CACHE_DIR` or
 
 All live in `~/.claude/scripts/` (on PATH after setup).
 
-| Script | What it does | Example |
-|--------|-------------|--------|
-| `review-and-push.sh` | Run tests and the required review gate, then push | `review-and-push.sh ~/dev/stringer --auto-push` |
-
-**Also in `claude/scripts/`:** `sync-plugins.sh` — idempotently installs any plugins listed in `claude/plugins.txt` that are missing locally (skipping a deselected agent service's plugins) and uninstalls any named by a `# removed: <id>` line. Each `[per-project]` plugin it installs is then disabled at user scope (`claude plugin disable --scope user`, #720), since install enables it globally; `setup.sh` does the same. Auto-run by `cc` on every fresh launch (pre-exec, so installs apply to the session being started); a fast path exits silently when there's no drift. Also runnable manually, or follow the warning from `PluginDriftCheck.hook.ts` at session start. The manifest lives in the dotfiles repo and is the cross-machine source of truth.
+`sync-plugins.sh` — idempotently installs any plugins listed in `claude/plugins.txt` that are missing locally (skipping a deselected agent service's plugins) and uninstalls any named by a `# removed: <id>` line. Each `[per-project]` plugin it installs is then disabled at user scope (`claude plugin disable --scope user`, #720), since install enables it globally; `setup.sh` does the same. Auto-run by `cc` on every fresh launch (pre-exec, so installs apply to the session being started); a fast path exits silently when there's no drift. Also runnable manually, or follow the warning from `PluginDriftCheck.hook.ts` at session start. The manifest lives in the dotfiles repo and is the cross-machine source of truth.
 
 ---
 

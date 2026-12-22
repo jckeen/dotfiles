@@ -117,8 +117,8 @@ heal_retired_link "$CLAUDE_DST/skills/fable-mode/SKILL.md" \
 heal_retired_link "$CLAUDE_DST/FABLE.md" "$CLAUDE_SRC/FABLE.md" "$CLAUDE_SRC/FABLE.md"
 # Skills removed 2026-12-22 (their use moved to orchestrate or a built-in).
 # Their leftover links would otherwise fail the launch check.
-for retired in branch-hygiene changelog claude-server commit-push-pr decompose drift-sweep \
-  fix-issue jj kickoff log-error review simplify; do
+for retired in antigravity-review branch-hygiene changelog claude-server commit-push-pr \
+  decompose drift-sweep fix-issue jj kickoff log-error review review-gates simplify; do
   heal_retired_link "$CLAUDE_DST/skills/$retired" "$CLAUDE_SRC/skills/$retired" \
     "$CLAUDE_SRC/skills/$retired"
   # Installs older than #592 linked each file inside a real directory.

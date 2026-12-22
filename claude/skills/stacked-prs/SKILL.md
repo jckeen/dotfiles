@@ -1,6 +1,6 @@
 ---
 name: stacked-prs
-description: Mechanics for GitHub stacked pull requests (when to stack, publishing and merging layers, review receipts, force-push rules). Use before running any `gh stack` command, and before opening, rebasing, updating or merging a pull request that is based on another open pull request.
+description: Mechanics for GitHub stacked pull requests (when to stack, publishing and merging layers, when to review again, force-push rules). Use before running any `gh stack` command, and before opening, rebasing, updating or merging a pull request that is based on another open pull request.
 ---
 
 # Stacked pull requests
@@ -39,8 +39,8 @@ unknown, ask.
 - `gh stack push`, `submit` and `sync` push every branch of the stack in one
   push.
 - Pushing needs no review. Where a layer does get one (on request, or a
-  high-risk change), check out that layer to run it: a review receipt covers
-  only the checked-out head.
+  high-risk change), check out that layer to run it: a review covers only
+  the checked-out head.
 - A rebase gives every layer above it a new head, so a layer that needs a review
   needs it again before it merges.
 
@@ -49,7 +49,7 @@ unknown, ask.
 - Merge a stack with `gh stack merge --yes`, not `gh pr merge`. Where the base
   has a merge queue, each layer becomes a queue entry with a build of its own.
 - Land the whole stack at once. When a lower layer lands alone, GitHub replaces
-  the commits of the layers above it, so a review receipt for an old head no
-  longer matches and any layer that needs a review needs it again.
+  the commits of the layers above it, so a review of an old head no longer
+  counts and any layer that needs a review needs it again.
 - After a lower layer has landed alone, do not run `gh stack sync`: once the
   layer has no unpushed commits, fetch and reset it to the remote head.

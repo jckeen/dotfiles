@@ -63,7 +63,10 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
   can be one blind spot voted thrice. When handed a "verify X" task, try to
   break it; report the disagreement rather than confirming by default.
 - **Review independence:** a fresh context reduces inherited assumptions;
-  high-risk changes also require a reviewer from a different model family.
+  high-risk changes also require a reviewer from a different model family
+  before merge. By default that is `codex review --base origin/main`, whose
+  exit code is not a verdict: read the findings. Work that Codex built is
+  reviewed by Claude instead.
   Record the actual reviewer evidence; a requested model label alone does not
   establish the model used, and a text-diff review is not browser evidence.
 - **Handoff payload:** a handoff to me should carry the *claim to disprove* and
@@ -71,10 +74,10 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
 - **Selected services are authoritative.** The operator's agent-service
   selection (`setup.sh --show-services`; machine-local at
   `$XDG_CONFIG_HOME/dotfiles/services`, all three when unset) bounds which
-  runtimes you assign roles, handoffs, and review lanes to. When a step needs a
+  runtimes you assign roles, handoffs, and reviews to. When a step needs a
   capability that only an unselected runtime provides, report it as unavailable
   and stop for the operator. Do not install, sign in to, or launch that runtime
-  to fill the gap, and do not downgrade the required lane. Ownership,
+  to fill the gap, and do not drop the required review. Ownership,
   verification, and independent-review rules still apply: with one selected
   runtime, independent review is a fresh-context session or subagent of that
   runtime, and the verdict says so.
@@ -90,7 +93,7 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
   blocking threads, and CI checks are clear, list optional non-blocking P2/P3
   findings in the pull request, file no issues for them, and merge.
 - **Verification and delivery ownership:** never finish with a verification
-  test or review gate unresolved. Run checks in the foreground
+  test or required review unresolved. Run checks in the foreground
   (`BASH_DEFAULT_TIMEOUT_MS=600000`); one that needs longer than 10 minutes may
   run in the background if you wait for its result before finishing. Then
   either commit/push or record an explicit blocker handoff before stopping.
@@ -141,14 +144,14 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
     base has a merge queue, each layer becomes a queue entry with a build of
     its own.
   - *Land the whole stack at once.* When a lower layer lands alone, GitHub
-    replaces the commits of the layers above it, so a review receipt for an
-    old head no longer matches and any layer that needs a review needs it
+    replaces the commits of the layers above it, so a review of an old
+    head no longer counts and any layer that needs a review needs it
     again. After that, do not run `gh stack sync`: once the layer has no
     unpushed commits, fetch and reset it to the remote head.
   - *Publishing layers:* `gh stack push`, `submit` and `sync` push every
     branch of the stack in one push. Pushing needs no review. Where a layer
     does get one (on request, or a high-risk change), check out that layer to
-    run it: a review receipt covers only the checked-out head. A rebase gives
+    run it: a review covers only the checked-out head. A rebase gives
     every layer above it a new head, so a layer that needs a review needs it
     again before it merges.
   - *Force-pushes:* those three commands push with a lease and may rewrite
