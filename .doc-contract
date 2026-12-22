@@ -25,6 +25,7 @@ SOURCE        agents/canon/fragments/*.md
 SOURCE        claude/AgentPack.md
 SOURCE        claude/MULTI-AGENT.md
 SOURCE        claude/agents/*.md
+SOURCE        claude/rules/*.md
 SOURCE        claude/skills/*/SKILL.md
 SOURCE        agents/skills/*/SKILL.md
 SOURCE        agents/skills/*/references/*.md

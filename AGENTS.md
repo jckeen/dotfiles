@@ -113,9 +113,9 @@ HTML comments.
 
 Do not change CI workflows, git hooks, or agent instruction surfaces: anything
 under `.github/` or `githooks/`, any `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`,
-and anything under `agents/canon/`, `claude/skills/`, `agents/skills/` or
-`antigravity/skills/`. Those changes need a human reviewer from the start, so
-raise an issue instead of opening a pull request.
+and anything under `agents/canon/`, `claude/rules/`, `claude/skills/`,
+`agents/skills/` or `antigravity/skills/`. Those changes need a human reviewer
+from the start, so raise an issue instead of opening a pull request.
 
 That is the cloud-agent rule. A local session under the operator's standing
 authorization may prepare such a change, but it lands only after the operator

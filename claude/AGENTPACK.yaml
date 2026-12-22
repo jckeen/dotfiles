@@ -255,6 +255,16 @@
       "skill_format": "agent-skills"
     },
     {
+      "id": "skill:stacked-prs",
+      "type": "skill",
+      "name": "stacked-prs",
+      "description": "Mechanics for GitHub stacked pull requests (when to stack, publishing and merging layers, review receipts, force-push rules). Use before running any `gh stack` command, and before opening, rebasing, updating or merging a pull request that is based on another open pull request.",
+      "path": "skills/stacked-prs",
+      "risk_level": "low",
+      "permissions": [],
+      "skill_format": "agent-skills"
+    },
+    {
       "id": "skill:vercel-logs",
       "type": "skill",
       "name": "vercel-logs",

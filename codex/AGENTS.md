@@ -91,12 +91,13 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
   required reviews after every fix. If blocking P0/P1 findings or unapproved
   required reviews remain unresolved after 2 fix rounds, stop as blocked and
   escalate to the operator rather than merging; once all required reviews,
-  blocking threads, and CI checks are clear, harvest optional non-blocking
-  P2/P3 follow-ups into issues via `harvest-codex-comments.sh` and merge.
-- **Synchronous verification and delivery ownership:** never end a turn while a
-  verification test or review gate runs in the background — execute checks in
-  the foreground (`BASH_DEFAULT_TIMEOUT_MS=600000`) and either commit/push or
-  record an explicit blocker handoff before stopping.
+  blocking threads, and CI checks are clear, list optional non-blocking P2/P3
+  findings in the pull request, file no issues for them, and merge.
+- **Verification and delivery ownership:** never finish with a verification
+  test or review gate unresolved. Run checks in the foreground
+  (`BASH_DEFAULT_TIMEOUT_MS=600000`); one that needs longer than 10 minutes may
+  run in the background if you wait for its result before finishing. Then
+  either commit/push or record an explicit blocker handoff before stopping.
 
 ## Build Standards
 
