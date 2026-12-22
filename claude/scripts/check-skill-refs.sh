@@ -76,6 +76,9 @@ for rel in claude/skills/orchestrate/SKILL.md claude/CLAUDE.md CLAUDE-GUIDE.md c
   fi
   while IFS=$'\t' read -r n cur || [ -n "$cur" ]; do
     [ -n "$cur" ] || continue
+    # Most sentences name no skill, and the walk below starts about ten
+    # processes. Both ref shapes it reports need one of these.
+    [[ "$cur" == */[a-z]* || "$cur" == *"$BT"*skill* ]] || continue
     # A slash ref is not preceded by a word char, '.', '~', ':' or '/' (paths,
     # URLs, "3/5", "changelog.d/") and not followed by '/' or a word char.
     # Every separator byte is doubled so the trailing char one match consumes

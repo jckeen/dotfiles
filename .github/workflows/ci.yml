@@ -300,7 +300,8 @@ jobs:
             CFLAGS="$bash32_cflags" \
             CFLAGS_FOR_BUILD="$bash32_cflags"
           rm -f y.tab.c y.tab.h
-          make YACC="bison -y" -j"$(nproc)"
+          # Not parallel: the 3.2 makefiles can race (#863).
+          make YACC="bison -y"
           mkdir -p ~/.local/bash32
           install -m 0755 bash ~/.local/bash32/bash
 
