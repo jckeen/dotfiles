@@ -23,7 +23,7 @@ After setup, you don't have to remember much. Open a terminal and:
 
 - **`cc` / `cx` / `agy`** — the three launchers share project selection, fast-forward-only repo sync, and runtime health checks. `cc` safely publishes approved Claude memory paths; `cx` reapplies portable Codex defaults and reconnects opted-in Remote Control; `agy` launches the Gemini-powered Antigravity CLI. Ordinary checkouts fast-forward; linked worktrees are fetched, never pulled. Repository and Claude memory sync failures warn and continue with local state. Required runtime health checks still stop the launch on failure; a dangling memory link under `~/.claude/projects` is only a warning.
 - **A live status line** — model name, context-bar (green/yellow/red), git branch, lines added/removed, session cost in USD. You always know how warm your context is, what branch you're on, and what the session has cost — without asking.
-- **22 slash commands** that cover the whole loop — `/kickoff` (new project), `/review` (quality + security), `/simplify` (de-engineer), `/fix-issue` (GitHub issue end-to-end), `/handoff` (clean session transition), `/changelog`, `/log-error`, `/commit-push-pr`, `/claude-server`, `/decompose`, `/orchestrate` (full-lifecycle max-effort mode), `/autonomous-run` (pick the loop primitive, stop condition and cap for unattended work), `/branch-hygiene`, `/jj` (jujutsu driver), `/session-retro` (improve your own skills), `/drift-sweep` (doc-contract bootstrap + drift audit), `/antigravity-review` (Gemini second-opinion review gate), `/review-gates` (which review lane a change needs, handoff payload, verdict persistence), `/stacked-prs` (GitHub stacked pull request mechanics), `/ci-cost` (what hosted CI may spend). Type the verb, get the workflow.
+- **10 slash commands**, led by `/orchestrate`, which takes a change from request to pull request: understand, plan, branch, build, test, review once, changelog, PR. Beside it: `/handoff` (clean session transition), `/autonomous-run` (pick the loop primitive, stop condition and cap for unattended work), `/session-retro` (improve your own skills), `/antigravity-review` (Gemini second-opinion review), `/review-gates` (which review lane a change needs, handoff payload, verdict persistence), `/auth-boundary` (auth checklist for a new entry point), `/stacked-prs` (GitHub stacked pull request mechanics), `/ci-cost` (what hosted CI may spend) and `/vercel-logs` (untruncated Vercel logs).
 - **A 25-agent pack** — reviewers (`qa-lead`, `security-reviewer`, `frontend-architect`, `backend-architect`, `ux-reviewer`, `growth-strategist`, `trust-safety`, `perf-accessibility`, and more), utility agents, and six `sme-*` subject-matter experts you delegate questions about Claude Code tooling newer than the model's training. Each runs in its own isolated context and reports back without polluting your main session. Three-phase orchestration (Product → Architecture → Launch) for serious reviews.
 - **Safety hooks that can't be forgotten** — auto-format on edit (prettier, black, rustfmt, gofmt), conventional-commit enforcement, push notifications when Claude is waiting on you, and a `StripProjectPermissions` hook that prevents per-project permission creep from overriding your global allowlist.
 - **Multi-session tooling** — open 3, 5, or 8 Claude sessions across different projects in a single Windows Terminal window via `cc-pane`/`cc-tab`/`cc-multi` (bash) or `ccgrid`/`cctab`/`ccpane` (PowerShell). Each session gets the full `cc` treatment — repo sync, tab colors, health check.
@@ -210,7 +210,7 @@ if you rely on that import.
 ```
 
 The launchers run their health checker with `--heal --strict`. Healing creates
-missing managed links and removes only exact obsolete `fable-mode` skill links
+missing managed links and removes only exact links to retired skills
 and the retired Claude `FABLE.md` link when their original source is gone.
 It preserves custom files, unexpected
 targets, restored bundles, and symlinked ancestors. Running a checker without
@@ -238,8 +238,8 @@ sessions              # show active Claude sessions and their cwds
 ```
 
 Once inside Claude:
-- Type `/review` to run a code quality check on your last few commits
-- Type `/simplify` after writing code to remove unnecessary complexity
+- Type `/orchestrate` with what you want built, or an issue number
+- Type `/code-review` to check your current changes for bugs
 - Ask "Run the qa-lead agent on this project" to spawn an isolated review
 - Watch the status line — it shows context %, git branch, cost, and lines changed
 
@@ -352,9 +352,8 @@ templates, and the golden rules. What follows is the short version.
 | `rc-start [--hold]` | Starts `claude remote-control` in a detached tmux session `rc` (with bun on its PATH), from `~/dev` (`RC_START_DIR` overrides). The session ends when Remote Control exits (logged to `~/.local/state/rc-start.log`), so running it again restarts it. `--hold` blocks, so the `wsl.exe` of a Windows boot task keeps WSL running |
 | `dotfiles-update` | Pull latest dotfiles + re-run setup (idempotent — safe anytime) |
 | `/handoff` | Capture session state before `/clear` or stopping |
-| `/orchestrate` | Full-lifecycle max-effort mode — worktrees, parallel agents |
+| `/orchestrate TASK` | Build a change end to end, or `/orchestrate fix issue N` |
 | `/autonomous-run` | Unattended or looping work — picks `/loop`, `/goal`, a workflow or `/schedule`, sets the stop condition and cap |
-| `/fix-issue N` | GitHub issue end-to-end: investigate → test → fix → PR |
 
 Most other slash commands **auto-invoke** when their triggers match — you
 rarely type them. Full table: [CLAUDE-GUIDE](CLAUDE-GUIDE.md#slash-commands).
@@ -362,10 +361,10 @@ rarely type them. Full table: [CLAUDE-GUIDE](CLAUDE-GUIDE.md#slash-commands).
 ### The loop
 
 ```
-Plan → Build → Verify → Simplify → Review → Log → Handoff
+Understand → Plan → Branch → Build → Test → Review once → Changelog, PR → Handoff
 ```
 
-Each step is a mode or slash command — see
+`/orchestrate` runs all of it and skips what a small change does not need; see
 [CLAUDE-GUIDE → The Workflow](CLAUDE-GUIDE.md#the-workflow), including the
 Codex review gate you can run on demand.
 
@@ -379,7 +378,7 @@ Codex review gate you can run on demand.
   overrides) lives in [docs/WINDOWS.md](docs/WINDOWS.md).
 - **The 25-agent pack** — spawn by name ("Use the qa-lead agent on
   this feature"), in groups, or as a three-phase full review (Product →
-  Architecture → Launch). `/review` and `/simplify` use them automatically.
+  Architecture → Launch).
   Roster and orchestration: [`claude/AgentPack.md`](claude/AgentPack.md).
 - **Safety hooks** — run automatically, can't be forgotten like CLAUDE.md
   rules: conventional-commit enforcement, project-gated format-on-edit,

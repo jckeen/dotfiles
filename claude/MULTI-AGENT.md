@@ -254,8 +254,9 @@ and sandbox settings. Consult `claude/scripts/antigravity-review-gate.sh` and
 `claude/scripts/gate-lib.sh` for the executable invocation and validation rules.
 A matching dispatch label does not establish actual per-run model identity.
 
-Shipping uses the applicable `commit-push-pr` skill if available. When the user
-asks for a review or the change is high-risk, use the steps below. Ask which lane the diff
+Shipping uses the runtime's own workflow (Claude's `orchestrate` skill, or
+Codex's `commit-push-pr` skill). When the user asks for a review or the change
+is high-risk, use the steps below. Ask which lane the diff
 requires, then run **that** gate with `--require` after the last commit;
 degraded or failed execution supplies no approval:
 

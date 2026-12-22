@@ -11,10 +11,10 @@
 #    first-match-only check would let a partial bump through.)
 #
 # 2. ARTIFACT SHAPE: the Claude and shared-agent (agents/skills, consumed by
-#    Codex + Antigravity) changelog/handoff skills must emit identically-shaped
+#    Codex + Antigravity) handoff skills must emit identically-shaped
 #    artifacts (same section headings), or cross-tool session resume breaks.
-#    Assert the required headings appear in BOTH sides of each pair. (The
-#    pairs had drifted to different heading sets.)
+#    Assert the required headings appear in BOTH sides. (They had drifted to
+#    different heading sets.)
 #
 # 3. GUIDE TABLE: CLAUDE-GUIDE.md's "## Slash Commands" table must list exactly
 #    the skill dirs under claude/skills/ — no more, no less. (The table had
@@ -165,7 +165,7 @@ else
     && green "workflow coverage: every Claude/shared-agent skill has an explicit disposition"
 fi
 
-# ── 3. Cross-tool artifact shape (changelog + handoff) ─────────────
+# ── 3. Cross-tool artifact shape (handoff) ─────────────────────────
 require_headings() {
   local skill="$1"; shift
   local side file h
@@ -182,13 +182,12 @@ require_headings() {
   done
 }
 
-require_headings changelog "What changed" "Decisions made" "Known issues"
 # "Operator-action queue" is a skill-body section, not an artifact heading, but
 # both sides must carry it so the queue contract can't drift one-sided (#213).
 require_headings handoff "What we did" "Where we left off" "Key decisions made" \
   "Open issues" "Next steps" "Context for next session" "Operator-action queue"
 
-[ "$VIOLATIONS" -eq 0 ] && green "artifact shapes: changelog + handoff headings match across Claude/shared agents"
+[ "$VIOLATIONS" -eq 0 ] && green "artifact shapes: handoff headings match across Claude/shared agents"
 
 # Declared workflow requirements must survive runtime-specific skill edits.
 if ! python3 "$REPO_ROOT/claude/scripts/check-workflow-invariants.py" --repo "$REPO_ROOT"; then

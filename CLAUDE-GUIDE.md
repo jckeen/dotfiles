@@ -60,18 +60,24 @@ through `ccw` is subject to that organization's admin and retention settings.
 
 ## The Workflow
 
+Type `/orchestrate` with what you want built, or an issue number. It sizes the
+work and skips the steps a small change does not need:
+
 ```
-Plan → Build → Verify → Simplify → Review → Log → Handoff
+Understand → Plan → Branch → Build → Test → Review once → Changelog, PR → Handoff
 ```
 
-1. **Shift+Tab (x2)** — Enter Plan Mode
-2. Go back and forth until the plan is solid
-3. Switch to Normal Mode — Claude executes
-4. `/verify` — Confirm it actually works (run the tests, run the app, observe behavior). This is the **#1 quality multiplier** — a real feedback loop is worth 2–3× the result.
-5. **Simplify** — `/simplify` where enabled, else ask for a simplify pass
-6. `/review` — Check quality and security
-7. **Changelog** — the branch's `changelog.d/` fragment where the repo keeps one, else `/changelog` where enabled
-8. `/handoff` — If ending the session
+| You want | Type |
+|---|---|
+| Something built or fixed | `/orchestrate add a dark mode toggle` |
+| A GitHub issue fixed | `/orchestrate fix issue 123` |
+| To see the plan before any code | `/orchestrate plan move billing to its own service` |
+| Finished work turned into a pull request and watched | `/ship` |
+| Only a bug review, a cleanup or a security check | `/code-review`, `/simplify`, `/security-review` |
+| To stop and pick up later | `/handoff` |
+
+`/ship`, `/code-review`, `/simplify` and `/security-review` are built into
+Claude Code. A one-line fix needs none of this: just ask for it.
 
 > **Changelog in this repo:** a PR adds its entry as one fragment under
 > `changelog.d/` (named after the branch by convention) instead of editing
@@ -80,7 +86,7 @@ Plan → Build → Verify → Simplify → Review → Log → Handoff
 > [`claude/scripts/README.md`](claude/scripts/README.md).
 
 > **Codex review gate:** when you ask for a review, or the change is
-> high-risk, `commit-push-pr` runs a local Codex review
+> high-risk, Codex's `commit-push-pr` runs a local Codex review
 > (`codex-review-gate.sh` → `codex exec --output-schema`, structured JSON over
 > a gate-computed, injection-fenced diff) after the last commit. It
 > **fails on critical/high/medium findings** and prints low ones; add
@@ -102,37 +108,23 @@ Plan → Build → Verify → Simplify → Review → Log → Handoff
 
 | Command | Use |
 |---------|-----|
-| `/kickoff` | New project setup |
-| `/changelog` | Log session changes |
-| `/log-error` | Document error patterns |
-| `/review` | Quality/security review |
 | `/antigravity-review` | Gemini second-opinion review gate (Antigravity) |
 | `/handoff` | Session transition |
-| `/fix-issue 123` | Fix a GitHub issue end-to-end |
-| `/simplify` | Remove over-engineering |
-| `/commit-push-pr` | Commit + push + PR in one shot |
-| `/claude-server` | Spawn worktree + remote |
-| `/decompose` | Break a complex task into subtasks |
-| `/orchestrate` | Full-lifecycle max-effort mode — roll-call skills, fan out parallel agents, close the loop |
+| `/orchestrate` | Build a change end to end: understand, plan, branch, build, test, review, PR, handoff |
 | `/autonomous-run` | Unattended or looping work: pick the primitive, write the stop condition and cap, define the report |
 | `/auth-boundary` | Auth checklist for a new entry point: auth by default, closed failure, host-bound credentials |
 | `/vercel-logs` | Read full Vercel runtime logs with the CLI flags that do not truncate or filter by branch |
-| `/branch-hygiene` | Audit and clean up stale git branches |
-| `/jj` | Drive jujutsu (jj) for single-agent work; worktrees for multi-agent |
 | `/review-gates` | Multi-agent review-gate mechanics: lane selection, handoff payload, verdict persistence |
 | `/ci-cost` | Hosted CI budget: one full suite per merge, when a job may be skipped |
 | `/stacked-prs` | `gh stack` mechanics: when to stack, publishing and merging layers, force-push rules |
 | `/session-retro` | Retro that proposes improvements to your skills (fires on "thanks", or run it) |
 | `/session-retro --review` | Walk the unread proposals unattended retros left in `~/.claude/retro-proposals/` |
-| `/drift-sweep` | Bootstrap a repo's doc contract; audit doc drift vs issues/PRs/worktrees |
 
-> Most of these **auto-invoke** when their triggers match — you rarely need to
-> type them. The ones worth remembering by hand: `/orchestrate`, `/decompose`,
-> `/fix-issue N`, and `/handoff`.
+> Most of these **auto-invoke** when their triggers match, so you rarely need to
+> type them. The ones worth remembering: `/orchestrate` and `/handoff`.
 >
 > This table mirrors `claude/skills/` exactly and is asserted in CI by
-> `check-skill-parity.sh`. `/verify` (step 4 of The Workflow above) is Claude
-> Code's **built-in** verification skill, not a repo skill, so it isn't listed.
+> `check-skill-parity.sh`. Claude Code's own commands are not listed in it.
 
 ---
 
