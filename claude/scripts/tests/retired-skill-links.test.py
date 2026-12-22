@@ -209,8 +209,11 @@ class RemovedSkillTests(unittest.TestCase):
     def test_launch_heal_removes_links_of_removed_skills_only(self):
         with fixture("claude") as (repo, home, run):
             own = home / ".claude/skills/review"
-            for name in self.REMOVED[:-2] + ["simplify"]:
+            for name in self.REMOVED[:-2]:
                 link_to(home / ".claude/skills" / name, repo / "claude/skills" / name)
+            # The layout before #592: a real directory holding a file link.
+            old = Path("skills/simplify/SKILL.md")
+            link_to(home / ".claude" / old, repo / "claude" / old)
             # The user's own skill under a removed name is theirs to keep.
             own.mkdir()
             (own / "SKILL.md").write_text("mine\n")
@@ -221,6 +224,7 @@ class RemovedSkillTests(unittest.TestCase):
             for name in self.REMOVED:
                 if name != "review":
                     self.assertFalse((home / ".claude/skills" / name).is_symlink(), name)
+            self.assertFalse((home / ".claude" / old).is_symlink())
 
 
 class DocumentRetirementTests(unittest.TestCase):

@@ -95,12 +95,15 @@ heal_retired_link "$CLAUDE_DST/skills/fable-mode/SKILL.md" \
   "$CLAUDE_SRC/skills/fable-mode/SKILL.md" "$CLAUDE_SRC/skills/fable-mode"
 # The standalone document has no bundle; restoring its source cancels retirement.
 heal_retired_link "$CLAUDE_DST/FABLE.md" "$CLAUDE_SRC/FABLE.md" "$CLAUDE_SRC/FABLE.md"
-# Skills removed 2026-12-22 (their use moved to orchestrate or a built-in). Each
-# was one directory link, which would otherwise fail the launch check.
+# Skills removed 2026-12-22 (their use moved to orchestrate or a built-in).
+# Their leftover links would otherwise fail the launch check.
 for retired in branch-hygiene changelog claude-server commit-push-pr decompose drift-sweep \
   fix-issue jj kickoff log-error review simplify; do
   heal_retired_link "$CLAUDE_DST/skills/$retired" "$CLAUDE_SRC/skills/$retired" \
     "$CLAUDE_SRC/skills/$retired"
+  # Installs older than #592 linked each file inside a real directory.
+  heal_retired_link "$CLAUDE_DST/skills/$retired/SKILL.md" \
+    "$CLAUDE_SRC/skills/$retired/SKILL.md" "$CLAUDE_SRC/skills/$retired"
 done
 
 # Every enumerated link below sits under one of these roots, so a symlinked
