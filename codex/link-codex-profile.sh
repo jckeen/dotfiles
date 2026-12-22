@@ -99,27 +99,12 @@ for base in "$BASE" "$BASE_REAL"; do
       ;;
   esac
 done
-# The string tests above miss a second name for the same directory (a
-# case-insensitive volume, a bind mount), so compare identity as well, for the
-# profile and each ancestor that exists, before anything is written.
-d="$PROFILE"
-while :; do
-  if [ "$d" -ef "$BASE" ]; then
-    echo "link-codex-profile: $PROFILE is the default Codex home (or inside it)" >&2
-    exit 2
-  fi
-  [ "$d" = "/" ] && break
-  d="$(dirname "$d")"
-done
-d="$BASE"
-while :; do
-  if [ "$d" -ef "$PROFILE" ]; then
-    echo "link-codex-profile: $PROFILE contains the default Codex home" >&2
-    exit 2
-  fi
-  [ "$d" = "/" ] && break
-  d="$(dirname "$d")"
-done
+# A second name for the same directory (a case-insensitive volume) passes the
+# string tests above.
+if [ "$PROFILE" -ef "$BASE" ]; then
+  echo "link-codex-profile: $PROFILE is the default Codex home" >&2
+  exit 2
+fi
 if [ -L "$PROFILE" ]; then
   echo "link-codex-profile: $PROFILE is a symlink — a profile must be a real directory" >&2
   exit 2
@@ -140,7 +125,6 @@ if [ ! -d "$PROFILE" ]; then
   mkdir -p "$PROFILE" && chmod 700 "$PROFILE" || { drift "cannot create $PROFILE"; exit "$rc"; }
 fi
 
-
 for name in $SHARED; do
   src="$BASE/$name"
   dst="$PROFILE/$name"
@@ -158,15 +142,7 @@ for name in $SHARED; do
     case "$REQUIRED" in
       *" $name "*) drift "MISSING  $src — check-codex --heal repairs the default home"; continue ;;
     esac
-    # Nothing to share until the default home has it — but a copy that exists
-    # only here would make the two accounts behave differently.
-    if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then continue; fi
-    if [ -d "$dst" ] && [ ! -L "$dst" ] && [ "$CHECK" -eq 0 ]; then
-      rmdir "$dst" 2>/dev/null || true
-    fi
-    if [ -e "$dst" ] || [ -L "$dst" ]; then
-      drift "PRIVATE  $dst exists only in this profile, not in $src — decide which account it belongs to"
-    fi
+    # Nothing to share until the default home has it.
     continue
   fi
   if [ -L "$dst" ]; then
