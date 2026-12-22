@@ -366,7 +366,7 @@ Plan → Build → Verify → Simplify → Review → Log → Handoff
 
 Each step is a mode or slash command — see
 [CLAUDE-GUIDE → The Workflow](CLAUDE-GUIDE.md#the-workflow), including the
-push-time Codex review gate that blocks on critical findings.
+Codex review gate you can run on demand.
 
 ### Going wider
 

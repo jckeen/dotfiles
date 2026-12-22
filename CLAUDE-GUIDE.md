@@ -79,16 +79,17 @@ Plan → Build → Verify → Simplify → Review → Log → Handoff
 > and fragments are folded into `CHANGELOG.md` by hand at release time — see
 > [`claude/scripts/README.md`](claude/scripts/README.md).
 
-> **Push-time Codex gate:** `commit-push-pr` runs a local Codex review
+> **Codex review gate:** `commit-push-pr` runs a local Codex review
 > (`codex-review-gate.sh` → `codex exec --output-schema`, structured JSON over
 > a gate-computed, injection-fenced diff) between staging and commit. It
-> **blocks the push on critical/high/medium findings** and **files a GitHub
-> issue per low finding** so nothing is lost. The reviewer maps every path that
+> **fails on critical/high/medium findings** and prints low ones; add
+> `--file-issues` to post those to GitHub. `git push` itself does not require
+> a review: the pre-push hook runs only the secret scan. The reviewer maps every path that
 > depends on a changed contract and reports each place a defect occurs; a
 > review that says it did not examine the whole change is **not an approval**
 > (#787). Adversarial mode:
 > `--claim "<claim>" --repro "<cmd>"` makes the reviewer refute a specific
-> claim. The merge gate is that Codex review **+ CI green** (ADR-0003). If
+> claim. Merging depends on **CI green**. If
 > Codex can't run it degrades open (won't wedge a push); set
 > `CODEX_GATE_REQUIRED=1` to hard-require it. Diffs touching the reviewer's
 > own instruction files (AGENTS*.md / codex/) fail closed toward the

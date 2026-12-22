@@ -26,6 +26,10 @@ make a pull request.
    - `refactor: ...`
    - `test: ...`
    - `chore: ...`
+   Steps 6 to 9 apply only when the user asks for a review or the change is
+   high-risk as step 8 defines it. Otherwise push the current non-default
+   branch, setting upstream if needed, and go to step 10: `git push` itself
+   needs only the secret scan. Say in the PR body when no review ran.
 6. For other relevant runtime/frontend changes,
    `~/.claude/scripts/antigravity-review-gate.sh` can add an advisory opinion.
    Run it now, before the required gate in the next step, never after:
@@ -58,7 +62,7 @@ make a pull request.
      detached worktree (rejecting inherited Git routing overrides and escaping
      symlinks) so the reviewer never sees untracked local files while still
      recording receipts, block markers, and retained reviews in the caller
-     repo's git-dir for `review-receipt.py check` and `githooks/pre-push`.
+     repo's git-dir for `review-receipt.py check`.
      `antigravity-review-gate.sh` runs Step 3 checks in a second disposable
      detached worktree (preserving Git index/`HEAD` metadata) and degrades (exit
      3 under `--require`, leaving Codex fallback intact) if committed
@@ -104,19 +108,14 @@ make a pull request.
    exemption may replace completed review under the applicable gate policy.
    Any subsequent artifact edit invalidates approval. Recommit intended edits,
    rerun affected verification and required reviews, and recheck the receipt.
-   Push the current non-default branch, setting upstream if needed.
-   For an explicitly selected nondefault PR base, scope that same base to the
-   push with `REVIEW_RECEIPT_BASE=<ref> git push ...` so the hook checks the
-   intended receipt. Without this one-push setting the hook requires the
-   repository's default base; never select a narrower base just to pass it.
-10. Create a PR with `gh pr create`:
+   Push the current non-default branch, setting upstream if needed.10. Create a PR with `gh pr create`:
    - title under 70 characters
    - body covering what changed, why, and how it was tested
    - issue links such as `Fixes #123` when applicable, with the keyword
      repeated for every issue the PR closes (`Closes #1, closes #2`): GitHub
      closes only the first number of a `Closes #1, #2` list
-11. Inspect `gh pr checks` and report pending or failed checks. Require the
-    applicable artifact review evidence and required CI checks to be green
+11. Inspect `gh pr checks` and report pending or failed checks. Require
+    the required CI checks, and any review that applied, to be green
     before enabling auto-merge (see ADR-0003).
 12. Enable auto-merge only when an applicable standing order explicitly grants
     that authority and the required review/CI conditions are satisfied.

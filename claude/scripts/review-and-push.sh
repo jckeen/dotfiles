@@ -98,7 +98,7 @@ while [[ $# -gt 0 ]]; do
     --claim|--repro)
       value="${2-}"
       case "${value%%=*}" in
-        --claim|--repro|--base|--committed|--uncommitted|--clean-worktree|--no-issues|--dry-run|--require|--auto-push|--full-auto|--log-dir|--max-turns|-h|--help)
+        --claim|--repro|--base|--committed|--uncommitted|--clean-worktree|--file-issues|--no-issues|--dry-run|--require|--auto-push|--full-auto|--log-dir|--max-turns|-h|--help)
           echo "error: $1 requires a value" >&2; exit 1 ;;
       esac
       if ! gate_has_argument_value "$value"; then

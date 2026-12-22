@@ -155,12 +155,10 @@ that family) is refused outright before any repository is inspected, because a
 routed checkout can answer every checkpoint while the tests run somewhere else.
 Ordinary ignored dependencies and
 test artifacts remain supported. `--auto-push` removes the prompt, not the checks. The pre-push
-hook validates each pushed ref's commit receipt independently of whether the
-secret scanner runs. For a PR explicitly targeting a nondefault base, run the
-gate and receipt check with `--base <ref>`, then use
-`REVIEW_RECEIPT_BASE=<ref> git push ...` for that push. The hook otherwise
-requires the repository's default base. The setting selects the expected
-base; it does not bypass artifact validation.
+hook runs only the secret scan and asks for no receipt, so a plain `git push`
+needs no review; the receipt checks here belong to this wrapper. For a PR
+explicitly targeting a nondefault base, run the gate and receipt check with
+`--base <ref>`.
 The selected remote must have exactly one nonempty configured push URL, or
 one nonempty configured fetch URL when no push URL is set. Empty or multiple
 values are rejected even when Git normalizes them to a single destination.
@@ -410,10 +408,12 @@ The ledger is written by `complete` (0600, append-only) and is **never read by
 block one. The dotfiles risk list is deliberately unnarrowed, so most diffs in
 *this* repository still require Codex; read `stats` before concluding anything
 about lane cost.
-### Low findings, filed issues, and `.codex-review-ignore`
+### Low findings, `--file-issues`, and `.codex-review-ignore`
 
-Low-severity findings never block a push; the gate files them as GitHub issues
-so they are not lost. Dedup is keyed on the **location** — the file a finding
+Low-severity findings never block. The gate prints them in full and keeps them
+in the retained review output; it posts nothing to GitHub unless it is run with
+`--file-issues` (`--no-issues` is the default, still accepted). The rest of
+this section describes a `--file-issues` run. Dedup is keyed on the **location** — the file a finding
 points at — not on its title, because Codex rewords titles between runs and a
 title-keyed dedup once filed one fixture finding sixteen times. Every filed
 issue carries a hidden `<!-- codex-gate-loc:<owner/repo>:<file> -->` marker
@@ -560,7 +560,7 @@ to `review-receipt.py lane`):
   attempts, receipts, block markers, retained outputs, and ledger entries into
   `<caller>`'s git-dir. Completed `--clean-worktree` receipts bind to pure Git
   objects with `--attr-source` pinned to `HEAD` so `review-receipt.py check`
-  and `githooks/pre-push` succeed after the temporary worktree is removed.
+  succeeds after the temporary worktree is removed.
 
 ### Claude script tiers
 
