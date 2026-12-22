@@ -79,6 +79,7 @@ gh auth login          # GitHub CLI — choose HTTPS + browser
 claude                 # Sign in to Claude (or 'claude auth login' if it doesn't prompt)
 ccw                    # Optional: sign in a second (work) Claude account — see CLAUDE-GUIDE
 codex login            # Optional: sign in for Codex CLI
+cxw login              # Optional: sign in a second (work) Codex account — see codex/README
 ```
 
 You're done. Open a new PowerShell 7 window and try `wsl6`, or run `cc` inside WSL.
