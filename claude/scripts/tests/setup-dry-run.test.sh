@@ -59,7 +59,7 @@ SKILLS_OUT="$(mktemp)"
 SKILLS_EXTERNAL="$(mktemp -d)"
 # dir-link-fixture: planted in the checkout by the issue #274 test below;
 # listed here so an aborted run can't leave the working tree dirty.
-# setup.sh and cct query a running tmux server (#643). tmux finds its server
+# setup.sh queries a running tmux server (#643). tmux finds its server
 # through $TMUX or $TMUX_TMPDIR, not $HOME, so without this a run could reach
 # the developer's real server.
 unset TMUX
@@ -552,8 +552,8 @@ STUB
     sed 's/^/      | log: /' "$FARM_LOG"
   fi
 
-  # Live path of setup.sh's reload_tmux_config, and cct's own reload, against
-  # the same fake tmux (never a real server).
+  # Live path of setup.sh's reload_tmux_config, against the same fake tmux
+  # (never a real server).
   # shellcheck source=lib-tmux.sh
   . "$REPO_ROOT/lib-tmux.sh" || exit 1
   python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$TMUX_SOCK"
@@ -596,7 +596,7 @@ STUB
     fi
     rm -rf "$REAL_TMUX_HOME" "$REAL_TMUX_DIR"
 
-    # setup.sh and cct re-source the managed .tmux.conf into a long-lived
+    # setup.sh re-sources the managed .tmux.conf into a long-lived
     # server, so sourcing it repeatedly must not grow its array options (#673).
     # Same private socket dir pattern; only the server started here is killed,
     # by its own PID.
@@ -627,31 +627,7 @@ STUB
   else
     ok "real-tmux detached-session reload skipped (tmux not installed) # SKIP"
   fi
-  CCT_HOME="$(mktemp -d)"
-  : > "$CCT_HOME/.tmux.conf"
-  mkdir -p "$CCT_HOME/proj"
-  for _rc in 0 1; do
-    : > "$FARM_LOG"
-    (cd "$CCT_HOME/proj" && PATH="$FARM:$PATH" FAKE_TMUX_LS_RC=$_rc HOME="$CCT_HOME" \
-      bash -c '. "$1" && cct' _ "$REPO_ROOT/.bash_aliases") >/dev/null 2>&1
-    _src="$(grep -n '^source-file' "$FARM_LOG" | cut -d: -f1)"
-    _new="$(grep -n '^new-session' "$FARM_LOG" | cut -d: -f1)"
-    if [ "$_rc" -eq 0 ]; then
-      if [ "$(sed -n "${_src:-0}p" "$FARM_LOG" 2>/dev/null)" = "source-file $CCT_HOME/.tmux.conf" ] \
-        && [ -n "$_new" ] && [ "$_src" -lt "$_new" ]; then
-        ok "cct sources ~/.tmux.conf into a running server before launching"
-      else
-        fail "cct did not reload ~/.tmux.conf before launching"
-        sed 's/^/      | log: /' "$FARM_LOG"
-      fi
-    elif [ -z "$_src" ] && [ -n "$_new" ]; then
-      ok "cct skips the reload when no tmux server is running"
-    else
-      fail "cct reload behaviour wrong with no running server"
-      sed 's/^/      | log: /' "$FARM_LOG"
-    fi
-  done
-  rm -rf "$FARM" "$FARM_LOG" "$FARM_OUT" "$CCT_HOME"
+  rm -rf "$FARM" "$FARM_LOG" "$FARM_OUT"
 fi
 
 # Agent-service selection (issue #425) exercises the same dry-run contract per
@@ -682,13 +658,6 @@ if "$REPO_ROOT/claude/scripts/tests/hook-guards.test.sh"; then
   ok "hook-guards suite passed"
 else
   fail "hook-guards suite failed (output above)"
-fi
-# The one-time settings edit that retires an asynchronous Stop hook rides here
-# too, so the existing CI step covers it.
-if python3 "$REPO_ROOT/claude/scripts/tests/retire-stop-hook.test.py"; then
-  ok "retire-stop-hook suite passed"
-else
-  fail "retire-stop-hook suite failed (output above)"
 fi
 
 echo ""

@@ -42,7 +42,7 @@ TOOL_NOTES=0
 # Flags:
 #   --fix    auto-clean orphaned symlinks and stale backups (existing behavior)
 #   --heal   auto-create MISSING links and retire exact historical FABLE document
-#            and fable-mode skill links. Creating a link requires an absent
+#            and retired skill links. Creating a link requires an absent
 #            destination, so it clobbers nothing and the source is guaranteed
 #            present (callers only iterate existing source files). Ambiguous states (NOT LINKED regular
 #            file, WRONG target, unknown orphan) stay report-only, since those can be
@@ -97,10 +97,27 @@ for retired in hooks/PreMergeCodexHarvest.hook.sh scripts/harvest-codex-comments
   scripts/fleet-codex-review.sh; do
   heal_retired_link "$CLAUDE_DST/$retired" "$CLAUDE_SRC/$retired" "$CLAUDE_SRC/$retired"
 done
+# Scripts removed 2026-12-22. Their leftover links would fail the launch check.
+for retired in check-ci-efficiency.py check-deployed-orphans.sh fix-issues.sh full-review.sh \
+  health-check.sh migrate-operator-queue.sh overnight.sh resolve-changelog.py \
+  retire-stop-hook.py test-coverage.sh; do
+  heal_retired_link "$CLAUDE_DST/scripts/$retired" "$CLAUDE_SRC/scripts/$retired" \
+    "$CLAUDE_SRC/scripts/$retired"
+done
 heal_retired_link "$CLAUDE_DST/skills/fable-mode/SKILL.md" \
   "$CLAUDE_SRC/skills/fable-mode/SKILL.md" "$CLAUDE_SRC/skills/fable-mode"
 # The standalone document has no bundle; restoring its source cancels retirement.
 heal_retired_link "$CLAUDE_DST/FABLE.md" "$CLAUDE_SRC/FABLE.md" "$CLAUDE_SRC/FABLE.md"
+# Skills removed 2026-12-22 (their use moved to orchestrate or a built-in).
+# Their leftover links would otherwise fail the launch check.
+for retired in branch-hygiene changelog claude-server commit-push-pr decompose drift-sweep \
+  fix-issue jj kickoff log-error review simplify; do
+  heal_retired_link "$CLAUDE_DST/skills/$retired" "$CLAUDE_SRC/skills/$retired" \
+    "$CLAUDE_SRC/skills/$retired"
+  # Installs older than #592 linked each file inside a real directory.
+  heal_retired_link "$CLAUDE_DST/skills/$retired/SKILL.md" \
+    "$CLAUDE_SRC/skills/$retired/SKILL.md" "$CLAUDE_SRC/skills/$retired"
+done
 
 # Every enumerated link below sits under one of these roots, so a symlinked
 # root still disables healing for the whole audit that follows.

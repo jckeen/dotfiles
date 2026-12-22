@@ -29,7 +29,7 @@ path on any machine that ran setup.
 | Global Claude rules | `~/.claude/CLAUDE.md` |
 | Private preferences and standing orders | `<dev-dir>/claude-memory/CLAUDE.md` (optional private repo) |
 | Daily workflow and command reference | `<dev-dir>/dotfiles/CLAUDE-GUIDE.md` |
-| Interactive launchers (`cc`, `cct`, `cx`) | `<dev-dir>/dotfiles/.bash_aliases` |
+| Interactive launchers (`cc`, `cx`) | `<dev-dir>/dotfiles/.bash_aliases` |
 | Claude workflow skills | `~/.claude/skills/<skill>/SKILL.md` |
 | Shared skills and their coverage contract | `<dev-dir>/dotfiles/agents/skills/`, `agents/skill-coverage.tsv` |
 | Session handoffs | `~/.claude/handoffs/` (read only this project's notes) |

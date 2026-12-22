@@ -1,38 +1,13 @@
 #!/usr/bin/env bash
-# common.sh — shared config for autonomous Claude Code scripts
+# common.sh — shared defaults and argument parsing for review-and-push.sh
 # Source this from other scripts: source "$(dirname "$0")/common.sh"
 
 set -euo pipefail
-
-# ─── Safety Tiers ──────────────────────────────────────────────
-# Each tier is an array of --allowedTools arguments.
-# Scripts pick the minimum tier needed for their job.
-
-# TIER 1: Read-only — can't change anything
-# shellcheck disable=SC2034  # consumed via nameref (local -n) in run_claude
-TIER_READONLY=(Read Grep Glob "Bash(git status)" "Bash(git log *)" "Bash(git diff *)")
-
-# TIER 2: Fix — can edit files + run tests (but not commit/push)
-# shellcheck disable=SC2034  # consumed via nameref (local -n) in run_claude
-TIER_FIX=(Read Grep Glob Edit Write \
-  "Bash(npm test *)" "Bash(npm run lint *)" "Bash(npm run build *)" \
-  "Bash(npx *)" "Bash(pip *)" "Bash(pytest *)" "Bash(cargo test *)" \
-  "Bash(git status)" "Bash(git log *)" "Bash(git diff *)" "Bash(git stash *)")
-
-# TIER 3: Commit — can edit + commit (but not push)
-# shellcheck disable=SC2034  # consumed via nameref (local -n) in run_claude
-TIER_COMMIT=(Read Grep Glob Edit Write \
-  "Bash(npm test *)" "Bash(npm run lint *)" "Bash(npm run build *)" \
-  "Bash(npx *)" "Bash(npm audit *)" "Bash(npm outdated *)" \
-  "Bash(pip *)" "Bash(pytest *)" "Bash(cargo test *)" "Bash(cargo audit *)" \
-  "Bash(git status)" "Bash(git log *)" "Bash(git diff *)" "Bash(git stash *)" \
-  "Bash(git add *)" "Bash(git commit *)" "Bash(git branch *)" "Bash(git checkout *)")
 
 # ─── Defaults ──────────────────────────────────────────────────
 
 MAX_TURNS="${MAX_TURNS:-15}"
 LOG_DIR="${LOG_DIR:-$HOME/.claude/logs}"
-MODEL="${MODEL:-opus}"
 
 # ─── Helpers ───────────────────────────────────────────────────
 
@@ -46,60 +21,6 @@ log_file() {
   echo "$LOG_DIR/${name}_${repo_name}_${timestamp}.log"
 }
 
-run_claude() {
-  local tier_name="$1"
-  local prompt="$2"
-  local extra_args="${3:-}"
-  local extra_args_array=()
-  local log
-  log=$(log_file "$tier_name")
-
-  # Build --allowedTools from the tier
-  local -n tier=$tier_name
-  local tool_args=()
-  for tool in "${tier[@]}"; do
-    tool_args+=(--allowedTools "$tool")
-  done
-
-  # Check for explicit --full-auto override. Do not honor FULL_AUTO from the
-  # environment; a safety bypass should only come from this script's CLI parser.
-  local perm_args=()
-  if [[ "${FULL_AUTO:-false}" == "true" ]]; then
-    echo "╔══════════════════════════════════════════════════════╗"
-    echo "║  ⚠  FULL AUTO MODE — all permissions bypassed       ║"
-    echo "║  Override: --full-auto                               ║"
-    echo "║  Repo: $REPO_DIR"
-    echo "╚══════════════════════════════════════════════════════╝"
-    perm_args=(--dangerously-skip-permissions)
-    tool_args=()  # not needed with full bypass
-  fi
-
-  if [[ -n "$extra_args" ]]; then
-    read -r -a extra_args_array <<< "$extra_args"
-  fi
-
-  # Append honesty guardrail to every prompt
-  local guarded_prompt="$prompt
-
-IMPORTANT: Only report real issues that you can point to in the code with file paths and line numbers. If you find no issues, say so explicitly — a clean report is a valid and useful outcome. Do not invent, speculate about, or exaggerate problems to fill the report. Accuracy matters more than thoroughness."
-
-  echo "→ Running: $tier_name"
-  echo "→ Repo: $REPO_DIR"
-  echo "→ Max turns: $MAX_TURNS"
-  echo "→ Log: $log"
-  echo ""
-
-  cd "$REPO_DIR"
-
-  claude -p "$guarded_prompt" \
-    "${tool_args[@]}" \
-    "${perm_args[@]}" \
-    --max-turns "$MAX_TURNS" \
-    --model "$MODEL" \
-    "${extra_args_array[@]}" \
-    2>&1 | tee "$log"
-}
-
 # ─── Argument Parsing ─────────────────────────────────────────
 
 parse_args() {
@@ -109,6 +30,7 @@ parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --full-auto)
+        # shellcheck disable=SC2034  # still parsed so --full-auto is accepted
         FULL_AUTO=true
         shift
         ;;

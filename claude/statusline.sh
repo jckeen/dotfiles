@@ -51,8 +51,10 @@ VIM_MODE="${_fields[7]}"
 SESSION="${_fields[8]}"
 CWD="${_fields[9]}"
 VERSION="${_fields[10]}"
+# shellcheck disable=SC2034  # unused, kept so the _fields index map stays complete
 SESSION_ID="${_fields[11]}"
 COST_USD="${_fields[12]}"
+# shellcheck disable=SC2034  # unused, kept so the _fields index map stays complete
 DUR_MS="${_fields[13]}"
 LINES_ADD="${_fields[14]}"
 LINES_DEL="${_fields[15]}"
@@ -280,17 +282,10 @@ if [ "${LINES_ADD:-0}" != "0" ] || [ "${LINES_DEL:-0}" != "0" ]; then
   L1="${L1}  ${GREEN}+${LINES_ADD}${RESET} ${RED}-${LINES_DEL}${RESET}"
 fi
 
-# Session cost (and ledger — one tiny file per session, aggregated by the
-# `ledger` shell function; ~/.claude/ledger/ is machine-local, never tracked)
+# Session cost
 if [ -n "${COST_USD:-}" ] && [ "$COST_USD" != "0" ]; then
   COST_FMT=$(LC_NUMERIC=C printf '%.2f' "$COST_USD" 2>/dev/null || echo "$COST_USD")
   L1="${L1}  ${DIM}\$${COST_FMT}${RESET}"
-  if [ -n "${SESSION_ID:-}" ]; then
-    LEDGER_DIR="$HOME/.claude/ledger"
-    mkdir -p "$LEDGER_DIR" 2>/dev/null || true
-    printf '%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%d)" "$(basename "$PWD")" "$COST_USD" "$(( ${DUR_MS:-0} / 60000 ))" \
-      > "$LEDGER_DIR/${SESSION_ID}.tsv" 2>/dev/null || true
-  fi
 fi
 
 # Version (far right, very dim)

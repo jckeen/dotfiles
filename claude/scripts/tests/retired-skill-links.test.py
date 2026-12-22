@@ -218,6 +218,53 @@ class RemovedHarvestTests(unittest.TestCase):
                 self.assertFalse((home / ".claude" / name).is_symlink(), name)
 
 
+class RemovedScriptTests(unittest.TestCase):
+    REMOVED = (
+        "check-ci-efficiency.py check-deployed-orphans.sh fix-issues.sh full-review.sh "
+        "health-check.sh migrate-operator-queue.sh overnight.sh resolve-changelog.py "
+        "retire-stop-hook.py test-coverage.sh"
+    ).split()
+
+    def test_launch_heal_removes_links_of_removed_scripts(self):
+        with fixture("claude") as (repo, home, run):
+            scripts = home / ".claude/scripts"
+            for name in self.REMOVED:
+                link_to(scripts / name, repo / "claude/scripts" / name)
+            self.assertEqual(run().returncode, 1)
+            result = run("--heal")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                sorted(os.listdir(scripts)), ["retired-skill-links.py", "retired-skill-links.sh"]
+            )
+
+
+class RemovedSkillTests(unittest.TestCase):
+    REMOVED = (
+        "branch-hygiene changelog claude-server commit-push-pr decompose drift-sweep "
+        "fix-issue jj kickoff log-error review simplify"
+    ).split()
+
+    def test_launch_heal_removes_links_of_removed_skills_only(self):
+        with fixture("claude") as (repo, home, run):
+            own = home / ".claude/skills/review"
+            for name in self.REMOVED[:-2]:
+                link_to(home / ".claude/skills" / name, repo / "claude/skills" / name)
+            # The layout before #592: a real directory holding a file link.
+            old = Path("skills/simplify/SKILL.md")
+            link_to(home / ".claude" / old, repo / "claude" / old)
+            # The user's own skill under a removed name is theirs to keep.
+            own.mkdir()
+            (own / "SKILL.md").write_text("mine\n")
+            self.assertEqual(run().returncode, 1)
+            result = run("--heal")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(os.listdir(home / ".claude/skills/review"), ["SKILL.md"])
+            for name in self.REMOVED:
+                if name != "review":
+                    self.assertFalse((home / ".claude/skills" / name).is_symlink(), name)
+            self.assertFalse((home / ".claude" / old).is_symlink())
+
+
 class DocumentRetirementTests(unittest.TestCase):
     def test_plain_audit_reports_document_without_changes(self):
         with document_fixture() as (_, home, run):

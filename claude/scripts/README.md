@@ -1,29 +1,11 @@
-# Claude Autonomous Scripts
+# Claude Scripts
 
-Run Claude Code headless on your repos — scheduled or on-demand.
-
-## Quick Start
-
-```bash
-# Health check a single repo (read-only, totally safe)
-./health-check.sh ~/dev/stringer
-
-# Health check all repos overnight
-./overnight.sh
-
-# Deep overnight run (health + tests + issue fixes)
-./overnight.sh --deep
-```
+Helper scripts, review gates and repo checks.
 
 ## Scripts
 
 | Script | What it does | Safety tier | Changes files? |
 |--------|-------------|-------------|----------------|
-| `health-check.sh` | Repo briefing + dependency audit | Read-only | No |
-| `full-review.sh` | Full 3-phase agent pack review | Read-only | No |
-| `test-coverage.sh` | Writes tests for uncovered code | Fix (edit + test) | Yes — review with `git diff` |
-| `fix-issues.sh` | Picks up GitHub issues, creates fix branches | Commit (edit + commit) | Yes — review branches |
-| `overnight.sh` | Orchestrates all of the above across repos | Varies | Depends on flags |
 | `review-and-push.sh` | Classifies the committed delta, runs the gate for the **required review lane** (ADR-0008), validates the receipt, and pushes the current branch. Step 2's test command is `REVIEW_TEST_CMD` (empty means unset; whitespace-only is refused, like an empty `.review-test`, rather than reported as a passing run — #519), else the repo-root `.review-test` line, else a sniffed framework — a bun lockfile or `bunfig.toml` runs a declared `package.json` `scripts.test` as `bun run test` and only a bun project declaring none gets `bun test`, with `npm test` the fallback for a package.json and no bun; with none of those it prints a loud banner and records `tests: skipped`, because the receipt attests to a review and never to a test run (#490). The declared command runs under `bash -o pipefail -c` — not `eval`, so it cannot reach the wrapper's own variables, and with `pipefail` because a child shell does not inherit it and `<suite> \| tee log` would otherwise mask a red suite. Tests: `tests/review-and-push.test.sh` | Artifact review + push | Only pushes after validation |
 | `run-tests.sh` | Runs this repo's own suites — the same enumeration `check-tests-wired.sh` asserts is wired into CI (`tests/*.test.sh`, `tests/*.test.py`), each suite named by its filename without the `.test.*` suffix; two files deriving one name (`foo.test.sh` beside `foo.test.py`) fail discovery in every mode, naming both, since a name must select exactly one file (#518). `--list` prints the selected names and runs nothing (so `--list --changed` is how the mapping is inspected); positional names run a subset; `--changed [--base <ref>]` runs only the suites this branch's diff can affect, applying every mapping rule to each changed path: it *is* a suite's test file, it is named inside one (so a suite that imports another's fixtures is selected too), it is named inside any tracked non-test file (followed transitively to a fixpoint, so a shared library like `gate-lib.sh` or the root `lib-symlinks.sh` reaches its callers' callers' suites), or its stem names one; a changelog fragment (`changelog.d/*.md`) is test-free, so it selects nothing and never widens the run, and a diff of only fragments runs no suite (no other Markdown is exempt); `--verbose` streams every suite instead of only the failures. Without it, each suite's `PASS`/`FAIL` line prints as the suite finishes and a suite still running prints `… still running: <name> (Ns)` every `RUN_TESTS_HEARTBEAT` seconds (default 30), so a long run is visibly alive (#650). Every suite runs with `GIT_CEILING_DIRECTORIES` extended by the resolved `/tmp`, `/var/tmp` and `$TMPDIR`, so a fixture's Git discovery never reaches a repository at a temp root — such as the `/tmp/.git` Codex's sandbox creates (#621). Selecting nothing is never a green run: an unknown name and an empty `tests/` fail, and an unresolvable base, an empty diff, or *any single* changed path that reaches no suite — a deleted or renamed suite included — widens the run to every suite, since one mappable path must not speak for an unmapped sibling. The walk costs a few seconds per changed path, so a wide diff spends ~a minute deciding before it runs anything. The `*.property.test.py` suites are reported as a named SKIP when Hypothesis is absent — they fail loudly by design, which is right for CI and would make every fresh clone red. Checkers are not run here; CI runs them beside the suites. `.review-test` points `review-and-push.sh` at this script. Tests: `tests/run-tests.test.sh` | Read-only (runs the suites) | No |
 | `sync-plugins.sh` | Installs plugins listed in `$DOTFILES_DIR/claude/plugins.txt` that are not yet installed; idempotent. Installs both manifest sections — `[global]` and `[per-project]` (issue #214) — and runs `claude plugin disable --scope user` on each `[per-project]` plugin it installs, because install enables it globally (#720; `setup.sh` §3b does the same through `manifest_per_project_plugins` in `lib-checks.sh`); enablement scoping lives in settings.json `enabledPlugins` and is checked by `PluginDriftCheck.hook.ts`. Installs are user-scope, so both this script's fast path and that hook count user-scope installs only and ignore `--scope project` plugins. Honours the saved agent-service selection (`lib-services.sh`): nothing when Claude Code is deselected, no `*@openai-codex` plugin when Codex is. Sync validates active and removed IDs against setup’s ASCII format, coalesces repeated IDs within a section and refuses IDs listed in both sections. It checks its plan against setup’s scope parser and the saved service filter before calling the CLI. Sync rejects ambiguous Unicode whitespace around directives, NUL bytes and SOH bytes. Unicode comment text, including bracketed notes, is fine. A `# removed: ID` line requests user-scope uninstallation only when the ID is inactive and its services are selected. Python 3 and [the state reader](sync-plugin-state.py) are required to evaluate pending removals and selected per-project entries, even on a fresh machine. Legacy installed records without a scope count as user installs. Selected per-project settings must be booleans when present. Before defaulting to all services, sync requires Python to confirm that the selection is absent. Without Python, global-only installs require a readable saved selection. Run `setup.sh --select-services` to save one. A failed selection lookup stops all plugin actions and reports pending removals. Auto-run by `cc` at launch (pre-exec, so installs apply to the session being started); fast-path exits silently when there's no drift. Tests: `tests/plugin-drift.test.sh` (fast path + drift hook) | Install (calls `claude plugin install` / `disable` / `uninstall`) | No file edits — updates plugin state |
@@ -37,15 +19,12 @@ Run Claude Code headless on your repos — scheduled or on-demand.
 | `check-workflow-invariants.py` | Asserts the declared semantic anchors — small, reviewable regexes rather than whole-file hashes — in each runtime's shared workflow body, and holds that frontmatter and HTML comments cannot satisfy an instruction. Reaches CI through `check-skill-parity.sh`, which invokes it; its own fixtures run in the `checks` shards, step `capability and workflow contracts`. Tests: `tests/workflow-invariants.test.py` | Read-only | No |
 | `check-capability-parity.py` | Validates the capability dispositions and read-only probes without launching a runtime or a hook; `--live-home` additionally reports installed-provider drift and unmodeled skill directories as advisory JSON. Presence or configuration is never taken as proof of runtime execution or hook trust. Runs in the `checks` shards, step `capability and workflow contracts`. Tests: `tests/capability-parity.test.py` | Read-only | No |
 | `check-doc-refs.sh` | Fails when a tracked Markdown doc references a hook or skill *path* that is not on disk: `<Word>.hook.ts` / `<Word>.hook.sh` must exist under `claude/hooks/`, and a `(claude\|codex\|agents\|antigravity)/skills/<name>/` form must be a real directory — and when a relative Markdown link (`[text](path)`) in a tracked doc resolves to nothing on disk, which is why an otherwise unrelated documentation edit can trip this step; external URLs, in-page anchors, and placeholder targets are skipped, code blocks and inline code are stripped first, and the docs allowlisted in the script (`CHANGELOG.md` and its `docs/changelog/` archives, `SECURITY_FINDINGS_*.md`, `Plans/`, `docs/adr/`) may name removed files on purpose and are exempt from every check. Scope is otherwise deliberately narrow — a bare slash-command like `/clear` is not treated as a skill path, since many are Claude built-ins rather than repo dirs. Runs in the `checks` shards, step `doc-refs (self-test + checker)`. Tests: `tests/doc-refs.test.sh` | Read-only | No |
-| `resolve-changelog.py` | The standard fix for a DIRTY `CHANGELOG.md` head (#561), now needed only for a branch that still edits `CHANGELOG.md` directly — new entries are `assemble-changelog.sh` fragments: after `git merge origin/main` stops on the changelog because two PRs each prepended a dated section, it keeps both sides' sections with origin's (merged first) on top and ours below, editing no entry text. It does not trust git's hunk boundaries: it reads the three versions from git's index stages (base, ours, theirs), or from diff3 markers outside a merge, splits them into `## ` sections, and treats the identical trailing run of ours and theirs as shared history. It refuses, leaving the file untouched, unless that is provably a prepend: the merge base must equal that history with the same text above it, and no heading may appear in both sides' new sections. Plain two-way markers with no merge base are refused, since they cannot prove a prepend. Merge, do not rebase (a rebase swaps the sides). `--check` reports without writing; re-running on a resolved file is a no-op. `CHANGELOG.md` itself holds the current quarter; older quarters are HISTORICAL files under `docs/changelog/`. Tests: `tests/resolve-changelog.test.py`, run in CI through `tests/doc-refs.test.sh` | Fix (edits `CHANGELOG.md`) | Yes — review with `git diff`, then stage it |
-| `assemble-changelog.sh` | Validates per-PR changelog fragments (#626); check-only, and it never writes — the name is historical, from a fold mode removed in #661. A PR never edits `CHANGELOG.md`; it adds one fragment file under `changelog.d/` — named by convention after the branch with `/` turned to `-`, though any name of letters, digits, `.`, `_` and `-` ending in `.md` is valid (checked as a whole string, so an embedded newline is refused, and no two names may differ only in case), since two branches can share a slug — holding its entry exactly as it will read there. Two open PRs then never touch the same lines, which is what made every merge to `main` force a conflict and a full re-gate on every other PR — and the both-sides-prepended head `resolve-changelog.py` refuses. Every fragment line is allowlisted by how it starts, so the parsed surface is finite: blank; a `## YYYY-MM-DD — TYPE(SCOPE)?: SUMMARY` heading at column 0 with single spaces and no tab, the type from the set `check-commit-format.sh` enforces and the summary holding no `[` `]` `&` (a link or entity can render as nothing) and at least one letter or digit, each entry needing at least one bullet; a `### ` subsection; a bullet (`- ` or `* ` indented 0–3 spaces); or a continuation indented 2+ spaces. Bullet and continuation text may not start with `<` `>` `|` `#` `=` — as written or after stripping every leading list prefix (whitespace, `- ` `* ` `+ ` and `1. ` `1) ` markers), so a `>` behind a nested list marker is refused rather than stripped — or be only `-` `*` `_` `=` `:` `|` characters (a thematic break, setext underline or table delimiter row). No line may contain, anywhere: `<!--`, `-->`, a triple backtick or `~~~`; `<` followed by a letter, `/`, `!` or `?` (inline HTML, refused even inside inline code, so placeholders are written `NAME`, not in angle brackets); `]:` (a link reference definition renders as nothing); or a control byte other than tab (#664). Inline code is otherwise fine. Several `## ` entries may share a fragment. `--check` refuses a line of any other shape (one message names the allowed shapes), a bad heading or date, an entry without a bullet, content before the first heading, a tab in a heading line, the same `##` heading twice among the pending fragments (in one file or two), CRLF, a non-`.md` or non-slug file in `changelog.d/`, a symlinked or unreadable `changelog.d/` or `CHANGELOG.md`, an unreadable fragment, a heading that is already an exact line anywhere in `CHANGELOG.md` (folded once already; a false match only refuses), a missing `CHANGELOG.md` or one whose line 1 is not the `# ` title, and a region above its first `## ` line holding anything but blank lines, that one title and the script's own pointer lines (constants `POINTER_1` / `POINTER_2`) verbatim; nothing below that line is read as Markdown. It is a pure content validator: it reads the working tree (the current directory, or `--root DIR`), runs no git and writes nothing; with no `--check` it prints usage and exits 2. The PR scope rule — a PR adds at most one fragment, modifies or renames none already on `main`, and adds no `## ` entry to `CHANGELOG.md` alongside one — needs the PR's diff, so it is not part of this script: the required `doc-truth` job in `ci.yml` enforces it on pull requests, in its step `Changelog fragments (PR scope)`. Folding is a reviewed manual step at release or handoff time, in a `docs: fold changelog fragments` PR: copy each fragment's entries above `CHANGELOG.md`'s first `## ` entry, newest date first, then `git rm` the fragments. It is not a bot push to `main`, because `main`'s required status checks refuse a commit that has not run them and a `GITHUB_TOKEN` push would never start them. Run `--check` before pushing a fragment. CI runs the content check in the `doc-truth` job, step `Changelog fragments (content check)`, and also through `tests/doc-refs.test.sh` (the script's self-test plus `--check` on the checkout's own fragments). Bash 3.2-safe, no `fd`/`rg`. Tests: `tests/assemble-changelog.test.sh`, run in CI through `tests/doc-refs.test.sh` | Read-only | No |
+| `assemble-changelog.sh` | Validates per-PR changelog fragments (#626); check-only, and it never writes — the name is historical, from a fold mode removed in #661. A PR never edits `CHANGELOG.md`; it adds one fragment file under `changelog.d/` — named by convention after the branch with `/` turned to `-`, though any name of letters, digits, `.`, `_` and `-` ending in `.md` is valid (checked as a whole string, so an embedded newline is refused, and no two names may differ only in case), since two branches can share a slug — holding its entry exactly as it will read there. Two open PRs then never touch the same lines, which is what made every merge to `main` force a conflict and a full re-gate on every other PR. Every fragment line is allowlisted by how it starts, so the parsed surface is finite: blank; a `## YYYY-MM-DD — TYPE(SCOPE)?: SUMMARY` heading at column 0 with single spaces and no tab, the type from the set `check-commit-format.sh` enforces and the summary holding no `[` `]` `&` (a link or entity can render as nothing) and at least one letter or digit, each entry needing at least one bullet; a `### ` subsection; a bullet (`- ` or `* ` indented 0–3 spaces); or a continuation indented 2+ spaces. Bullet and continuation text may not start with `<` `>` `|` `#` `=` — as written or after stripping every leading list prefix (whitespace, `- ` `* ` `+ ` and `1. ` `1) ` markers), so a `>` behind a nested list marker is refused rather than stripped — or be only `-` `*` `_` `=` `:` `|` characters (a thematic break, setext underline or table delimiter row). No line may contain, anywhere: `<!--`, `-->`, a triple backtick or `~~~`; `<` followed by a letter, `/`, `!` or `?` (inline HTML, refused even inside inline code, so placeholders are written `NAME`, not in angle brackets); `]:` (a link reference definition renders as nothing); or a control byte other than tab (#664). Inline code is otherwise fine. Several `## ` entries may share a fragment. `--check` refuses a line of any other shape (one message names the allowed shapes), a bad heading or date, an entry without a bullet, content before the first heading, a tab in a heading line, the same `##` heading twice among the pending fragments (in one file or two), CRLF, a non-`.md` or non-slug file in `changelog.d/`, a symlinked or unreadable `changelog.d/` or `CHANGELOG.md`, an unreadable fragment, a heading that is already an exact line anywhere in `CHANGELOG.md` (folded once already; a false match only refuses), a missing `CHANGELOG.md` or one whose line 1 is not the `# ` title, and a region above its first `## ` line holding anything but blank lines, that one title and the script's own pointer lines (constants `POINTER_1` / `POINTER_2`) verbatim; nothing below that line is read as Markdown. It is a pure content validator: it reads the working tree (the current directory, or `--root DIR`), runs no git and writes nothing; with no `--check` it prints usage and exits 2. The PR scope rule — a PR adds at most one fragment, modifies or renames none already on `main`, and adds no `## ` entry to `CHANGELOG.md` alongside one — needs the PR's diff, so it is not part of this script: the required `doc-truth` job in `ci.yml` enforces it on pull requests, in its step `Changelog fragments (PR scope)`. Folding is a reviewed manual step at release or handoff time, in a `docs: fold changelog fragments` PR: copy each fragment's entries above `CHANGELOG.md`'s first `## ` entry, newest date first, then `git rm` the fragments. It is not a bot push to `main`, because `main`'s required status checks refuse a commit that has not run them and a `GITHUB_TOKEN` push would never start them. Run `--check` before pushing a fragment. CI runs the content check in the `doc-truth` job, step `Changelog fragments (content check)`, and also through `tests/doc-refs.test.sh` (the script's self-test plus `--check` on the checkout's own fragments). Bash 3.2-safe, no `fd`/`rg`. Tests: `tests/assemble-changelog.test.sh`, run in CI through `tests/doc-refs.test.sh` | Read-only | No |
 | `check-no-personal-data.sh` | Public-repo leak guard: fails when a *tracked* file carries a machine-specific home path embedding a real local username (`/home/<name>/…`, `/Users/<name>/…`, `C:\Users\<name>\…`). The backstop for a stray `git config --global` write, which lands in the tracked `.gitconfig` — real paths belong in the untracked `.gitconfig.local`. Runs in the `checks` shards, step `no-personal-data (self-test + checker)`. Tests: `tests/no-personal-data.test.sh` | Read-only | No |
 | `check-install-integrity.sh` | Two static fresh-clone guards, promoted from discipline into CI; no install is performed. Exec bits: every tracked `*.sh` with a shebang must be mode 100755 in the git index, because `core.fileMode=false` locally lets a 100644 script be committed and any `[ -x … ]` guard then skips it silently. Marketplace arms: every `@marketplace` in `claude/plugins.txt` needs a matching registration arm in `setup.sh`. Runs in the `checks` shards, step `install-integrity (self-test + checker)`. Tests: `tests/install-integrity.test.sh` | Read-only | No |
 | `check-commit-format.sh` | Conventional-commit lint over the commits a pull request adds — the backstop the `conventional-commit.sh` hook cannot be, since that binds only inside a Claude session and not to a commit made with `--no-verify` or outside Claude. Validates each subject as `type(scope)?!?: description` against the enforced type set; merge commits and revert auto-messages are skipped. Runs in the `commit-format` job on pull requests only, step `Lint PR commit messages (conventional commits)`. Tests: `tests/commit-format.test.sh` | Read-only | No |
-| `check-ci-efficiency.py` | Advisory audit for the CI cost standard (the full suite runs once per merge, every other run is cheap), not a gate: a finding is a lead and a clean result proves nothing, since GitHub evaluates these settings at run time (the script header lists the known blind spots). Read-only and offline, it parses the YAML (needs PyYAML; exit 3 without it) and reports a checkout where it cannot confirm that a `pull_request` workflow cancels a superseded run (it recognises a short list of `concurrency` forms and reports the rest instead of guessing), or whose `.github/dependabot.yml` has an `updates` entry with no routine grouping. `--all DIR` audits every git checkout directly in `DIR`. `pull_request_target` workflows are not judged. A workflow that must not cancel carries a `# ci-efficiency: no-cancel — reason` line. Path-selected jobs, repeat runs on the default branch and merge queues are per-repo design decisions it does not judge. |
 | `check-hooks-wired.sh` | Warns when a hook file under `claude/hooks/` is not named among the live `~/.claude/settings.json` hook commands — the wiring lives in the private `claude-memory` repo, which is how every documented hook once went inert with nothing to catch it. It also checks the event a hook must be registered on where the filename alone is not enough (`EVENT_WIRING`: `PluginDriftCheck.hook.ts` on both `SessionStart`, for install drift and the full scan, and `UserPromptSubmit`, for its mid-session rescan, #618). Advisory: exit 0 unless `--strict`. Not run in CI, which cannot see private settings; it is a local guard, run at every `cc` launch via `check-claude.sh`. CI checks the public template instead (`tests/settings-example.test.sh`). A hook the live settings omit is not reported when `claude/settings-optout.txt` lists it, unless the live settings file sets `"env": {"CHECK_HOOKS_REQUIRE_ALL": "1"}` (a full private setup does), which requires every hook; the key is read from the file, never the process environment. `setup.sh`'s summary warning runs this same check | Read-only | No |
 | `check-skill-refs.sh` | Warns when orchestrate's `SKILL.md`, `claude/CLAUDE.md`, `claude/MULTI-AGENT.md` or CLAUDE-GUIDE's "The Workflow" section tells the model to run a skill (`/name`, or "the `name` skill") that is neither a `claude/skills/` dir nor a bundled skill or built-in command, or that is `"off"` in `skillOverrides`; a ref hedged with "if available" or "where enabled" on its line or the next is exempt. It reads the live `~/.claude/settings.json`, which lives in the private `claude-memory` repo, so it is a local guard run at every `cc` launch via `check-claude.sh`, not in CI (CI runs its self-test). Advisory: exit 0 unless `--strict` (`--quiet` drops the success line), and a skip when `jq` or the settings file is missing | Read-only | No |
-| `check-deployed-orphans.sh` | Sweeps the *deployed* `~/.claude` for regular files left behind by a decommissioned integration — the debris `check-claude.sh`'s symlink audit never looks at (ADR 0002 removed PAI, yet its hook framework survived as regular files). `--strict` turns the report into a failure. The checker itself is not run in CI, which has no live `~/.claude`; run it by hand. Its fixtures point it at throwaway dirs and do run, in the `checks` shards, step `deployed-orphans (self-test)`. Tests: `tests/deployed-orphans.test.sh` | Read-only | No |
 | `codex-threads.sh` | Lists the GitHub Codex bot's unresolved PR review threads (`list --pr N`, or `--merged-since YYYY-MM-DD` across merged PRs) as TSV: PR, thread id, `path:line`, priority, outdated flag, title, link. Closes one out with `resolve --thread ID --reply TEXT`, which replies first and then resolves, and refuses an empty reply or a thread the bot did not open. Use it to answer each bot finding before merge: nothing blocks the merge on an open thread or files an issue for it afterwards. Resolving a PR's last bot thread also starts `codex-findings.yml`, which clears the PR's `codex-findings` label (GitHub has no workflow trigger for a resolved thread). Tests for that workflow's embedded labelling script: `tests/codex-findings-label.test.sh`. A failed or truncated read exits 1 rather than printing a partial list. Tests: `tests/codex-threads.test.sh` | Thread reply and resolve (`resolve` only) | No |
 
 ### Test suites
@@ -65,7 +44,7 @@ Beyond the per-script suites named in the table above:
 | `tests/setup-fuzz-layouts.test.sh` | Seeded fuzzer over `setup.sh --yes --dry-run`: pseudo-random `$HOME` layouts (`.bashrc`, `.gitconfig`, `.claude`, `~/.agents/skills`, dangling links, a bun stub, `~/.codex`) each asserted byte-identical before and after. `SEED` reproduces a run and is printed on failure; `LAYOUTS` sets the count |
 | `tests/launcher-regressions.test.py` | Runs setup in a temporary home and checks that the first Claude CLI invocation sees the public settings template when there is no private bootstrap (#776) |
 | `tests/settings-example.test.sh` | The public counterpart of `check-hooks-wired.sh`: every `claude/hooks/*` file is registered in `claude/settings.example.json` unless `claude/settings-optout.txt` names it with a reason, nothing registered is missing, `check-hooks-wired.sh --strict` passes on the template yet still flags a hook missing that the list does not name, every command survives a `$HOME` with spaces, `statusLine` runs `statusline.sh`, the template holds no private keys, the symlink pass never links it, the README `bootstrap.sh` recipe's `--check` is read-only, and `setup.sh`'s `seed_claude_settings` creates `~/.claude/settings.json` once, never overwrites one, and only previews under `--dry-run` (#588). Run from `setup-dry-run.test.sh` |
-| `tests/statusline.test.sh` | `claude/statusline.sh` renders both lines and its ledger row under the default bash, `bash --posix`, and `$STATUSLINE_BASH3` when it names a bash 3.x (skipped when unset; the settings template runs the script with `bash`, which is 3.2 on macOS); plus a static scan for bash 4+ builtins. Run from `setup-dry-run.test.sh`, and with `$STATUSLINE_BASH3` set to the real bash 3.2.57 build in the `doc-truth (bash 3.2)` job |
+| `tests/statusline.test.sh` | `claude/statusline.sh` renders both lines under the default bash, `bash --posix`, and `$STATUSLINE_BASH3` when it names a bash 3.x (skipped when unset; the settings template runs the script with `bash`, which is 3.2 on macOS); plus a static scan for bash 4+ builtins. Run from `setup-dry-run.test.sh`, and with `$STATUSLINE_BASH3` set to the real bash 3.2.57 build in the `doc-truth (bash 3.2)` job |
 | `tests/hook-guards.test.sh` | Command parsing in the PreToolUse Bash hooks: `conventional-commit.sh` extracts without `grep -P` (a shim rejects it), reads multi-line and blank-leading heredoc messages, and fails closed on an unreadable one; `worktree-guard.sh` blocks a branch switch anywhere in a compound command in a contended primary checkout, quoted options and separators included, while `git worktree` commands without a branch-op word and a `--` pathspec stay allowed. Run from `setup-dry-run.test.sh` |
 | `tests/check-skill-refs.test.sh` | `check-skill-refs.sh` against a fixture repo and a temp `HOME`: an unhedged ref to an `"off"` skill fails `--strict`, the same ref hedged with "if available" or "where enabled" passes, paths, URLs, `changelog.d/` and `3/5` are not refs, a missing skill is flagged and an existing one is not, and a missing `settings.json` skips with exit 0 |
 | `tests/lib-snapshot.sh` | Not a suite — the shared full-fidelity directory snapshot (every path, file hash, and symlink target) sourced by `setup-dry-run.test.sh` and `setup-fuzz-layouts.test.sh` so both compare identically |
@@ -90,9 +69,9 @@ or changed history, unsupported CLI metadata, and incomplete reviews fail closed
 The normal setup links the helper alongside the gate; install them together.
 Gate or helper changes require independent review outside the configured gates.
 
-## The Morning Workflow
+## Review and push
 
-After an overnight run, you don't read every diff. You run:
+To review and push committed work:
 
 ```bash
 # Review and push one repo (prompts before pushing)
@@ -242,9 +221,7 @@ No-diff exemptions also validate the changed paths; an empty patch cannot
 exempt an active path. Review path selection uses a fixed literal policy,
 and repository and worktree paths retain their exact whitespace.
 
-## Safety Tiers
-
-### Codex review runtime
+## Codex review runtime
 
 The Codex gate honors `CODEX_GATE_BIN` when explicitly set. Otherwise it probes
 `~/.codex/packages/standalone/current/bin/codex`, then the root-level
@@ -549,137 +526,18 @@ to `review-receipt.py lane`):
   objects with `--attr-source` pinned to `HEAD` so `review-receipt.py check`
   succeeds after the temporary worktree is removed.
 
-### Claude script tiers
+## Running review-and-push
 
-Each script uses scoped `--allowedTools` to limit what Claude can do:
+`review-and-push.sh` needs Bash 4+ and the CLI of the lane it dispatches.
+`check-doc-truth.sh` is the one script here that runs on bash 3.2.
 
-| Tier | Can do | Can't do |
-|------|--------|----------|
-| **TIER_READONLY** | Read files, search, git status/log/diff | Edit, write, run arbitrary commands |
-| **TIER_FIX** | Above + edit + write files + run tests | Commit, push |
-| **TIER_COMMIT** | Above + git add/commit/branch/checkout | Push, run arbitrary commands |
-
-`review-and-push.sh` runs the required lane's gate and validates its artifact
-receipt, then performs `git push` from bash after the confirmation and evidence
-checks. The tiers above describe scripts that invoke Claude through `common.sh`.
-
-## Full Auto Mode
-
-If you trust a script to run completely unattended:
-
-```bash
-# Per-script
-./test-coverage.sh ~/dev/stringer --full-auto
-
-# Overnight run with full auto
-./overnight.sh --deep --full-auto
-```
-
-This adds `--dangerously-skip-permissions` and removes tool restrictions. A warning banner prints when active. **Use only when you've already run the script in scoped mode and trust it.** `FULL_AUTO=true` in the environment is intentionally ignored; the bypass must be passed explicitly as a CLI flag.
-
-## Scheduling with Cron
-
-Schedule scripts whenever makes sense for your workflow.
-
-```bash
-# Edit your crontab
-crontab -e
-
-# Nightly health check at 11pm PT (safe, read-only)
-0 23 * * * /path/to/dotfiles/claude/scripts/overnight.sh >> ~/.claude/logs/overnight.log 2>&1
-
-# Weekend deep run at 2am PT Saturday
-0 2 * * 6 /path/to/dotfiles/claude/scripts/overnight.sh --deep >> ~/.claude/logs/overnight.log 2>&1
-```
-
-## Prerequisites
-
-- [Claude Code](https://code.claude.com) installed and authenticated (`claude` on PATH)
-- `gh` CLI (for `fix-issues.sh` — GitHub issue lookup and PR creation)
-- Bash 4+ (macOS: `brew install bash`; Linux/WSL: included). `check-doc-truth.sh` is the one exception and runs on bash 3.2.
-
-## Options
-
-All scripts accept:
-
-| Flag | Effect | Used by |
-|------|--------|---------|
-| `--full-auto` | Bypass all permission checks (prints warning banner) | All scripts |
-| `--max-turns N` | Override max Claude turns (default: 15, full-review: 25) | All scripts |
-| `--auto-push` | Push without prompting after tests, the required review gate, and current receipt validation | `review-and-push.sh` only |
-| `--deep` | Enable test coverage + issue fixing phases | `overnight.sh` only |
-
-Environment variables:
-
-| Variable | Effect |
-|----------|--------|
-| `MAX_TURNS=N` | Override max turns |
-| `LOG_DIR=/path` | Override log directory (default: `~/.claude/logs/`) |
-| `MODEL=sonnet` | Override model (default: opus) |
-| `CLAUDE_REPOS="~/a ~/b"` | Explicit repo list for `overnight.sh` |
-| `CLAUDE_DEV_DIR=/path` | Dev directory for auto-detection (default: `~/dev`) |
-| `REVIEW_TEST_CMD="<command line>"` | Step 2's test command in `review-and-push.sh`; outranks the repo-root `.review-test` file and framework sniffing (#490). A whitespace-only value is refused (#519). Unset for the command's own environment, so a suite that invokes the wrapper again on a fixture repo does not inherit it |
-| `REVIEW_LANE=auto\|codex\|antigravity` | Override the review lane chosen by `review-and-push.sh` (default `auto`). Escalation is honoured; `antigravity` on a codex-required diff is **refused**, not honoured (ADR-0008) |
+| Flag or variable | Effect |
+|------------------|--------|
+| `--auto-push` | Push without prompting after tests, the required review gate, and current receipt validation |
+| `LOG_DIR=/path` or `--log-dir` | Test log directory (default: `~/.claude/logs/`) |
+| `REVIEW_TEST_CMD="<command line>"` | Step 2's test command; outranks the repo-root `.review-test` file and framework sniffing (#490). A whitespace-only value is refused (#519). Unset for the command's own environment, so a suite that invokes the wrapper again on a fixture repo does not inherit it |
+| `REVIEW_LANE=auto\|codex\|antigravity` | Override the review lane (default `auto`). Escalation is honoured; `antigravity` on a codex-required diff is **refused**, not honoured (ADR-0008) |
 | `REVIEW_LANE_FALLBACK=codex\|block` | What to do when the Antigravity gate exits 3 (could not run). Default `codex` re-runs the diff through the Codex gate and records the degradation in the lane ledger; `block` refuses the push. A blocking verdict (exit 2) never falls back |
-
-## Logs
-
-All output goes to `~/.claude/logs/` with filenames like:
-
-```
-TIER_READONLY_beacon_2026-03-18_2300.log
-TIER_FIX_stringer_2026-03-18_2300.log
-```
-
-## Repo Configuration
-
-`overnight.sh` discovers repos automatically. Three ways to configure, in priority order:
-
-### Option 1: Environment variable (explicit repos)
-
-```bash
-export CLAUDE_REPOS="~/dev/beacon ~/dev/stringer ~/dev/smss"
-```
-
-### Option 2: Config file (explicit repos)
-
-```bash
-# ~/.claude/repos — one path per line, # comments allowed
-~/dev/beacon
-~/dev/stringer
-~/dev/smss
-# ~/dev/old-project  # commented out, skipped
-```
-
-### Option 3: Auto-detect (zero config)
-
-If neither env var nor config file exists, `overnight.sh` scans your dev directory for git repos. It finds the dev directory by checking:
-
-1. `CLAUDE_DEV_DIR` env var
-2. `~/.claude/dev-dir` file (contains one path)
-3. Falls back to `~/dev`
-
-This works on macOS (`~/dev`), Linux (`~/dev`), and WSL (`~/dev`). Keep repos on the Linux filesystem for ~10x faster I/O — avoid `/mnt/c/`.
-
-```bash
-# WSL: repos should live under ~/dev (Linux filesystem), NOT /mnt/c/
-# setup.sh writes ~/.claude/dev-dir automatically — no manual config needed
-```
-
-## For Dotfiles Users
-
-Getting started:
-
-1. **Install prerequisites**: Claude Code, `gh` CLI, Bash 4+
-2. **Make scripts executable**: `chmod +x ~/dotfiles/claude/scripts/*.sh`
-3. **Configure your dev directory** (pick one):
-   - Do nothing if your repos are in `~/dev` (default on all platforms including WSL)
-   - `export CLAUDE_DEV_DIR="/path/to/dev"` in your shell profile (if non-standard)
-4. **Test with a safe read-only run**: `./health-check.sh /path/to/your/repo`
-5. **Try overnight**: `./overnight.sh` (read-only health checks across all repos)
-6. **Go deeper when comfortable**: `./overnight.sh --deep` (writes tests + fixes issues)
-7. **Morning review**: `./review-and-push.sh /path/to/repo` (AI reviews changes, prompts before push)
-8. **Schedule with cron** when you trust the workflow (see Scheduling section above)
 
 ## Daily branch and settings reports
 
@@ -976,28 +834,3 @@ for pending releases. User authorization and release ownership remain
 prerequisites for mutation, including when a standing order covers cleanup.
 Quarantine retains late writes; it does not prevent a filesystem owner from
 resuming work or creating a new directory at the original path.
-
-## Retiring an asynchronous Stop hook
-
-A `Stop` hook with `"async": true` in a checkout's
-`.claude/settings.local.json` starts a process after every response. When its
-command is a test suite, each response starts another full run. That file is
-local and Git-ignored, so no tracked change can repair it.
-`retire-stop-hook.py` edits one named checkout:
-
-```bash
-retire-stop-hook.py --checkout ~/dev/REPO                       # preview
-retire-stop-hook.py --checkout ~/dev/REPO --apply --expect-sha256 HEX
-retire-stop-hook.py --rollback RECORD                           # undo
-```
-
-The preview prints the exact `--apply` arguments. Only a handler with exactly
-the expected command and `"async": true` is removed (`--command` names a
-different one), and a checkout without it is a successful no-op. The original
-bytes are kept in a private record under `~/.local/state/dotfiles/settings-edits/`.
-Each record sits in a directory of its own that Git ignores, wherever that is.
-A rollback restores the file exactly when nothing else has changed it, and
-otherwise puts back only the handler; either way the hook runs again after every
-response. A save that replaces the file during the edit is detected and kept. A
-program writing into the open file at that moment is not, so close its editor
-first.
