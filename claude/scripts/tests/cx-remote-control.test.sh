@@ -125,10 +125,18 @@ assert_launch "explicit remote after a prompt is preserved" \
   "$local_prefix inspect --remote unix:///custom.sock" inspect --remote unix:///custom.sock
 assert_launch "remote authentication options do not attach the local daemon" \
   "$local_prefix --remote-auth-token-env EXAMPLE_REMOTE_TOKEN" --remote-auth-token-env EXAMPLE_REMOTE_TOKEN
-for utility in exec e review login logout mcp plugin mcp-server app-server remote-control completion update doctor sandbox debug apply a queue archive delete migrate-rollouts unarchive cloud exec-server features help; do
+for utility in exec e review mcp-server app-server remote-control doctor apply a queue archive delete unarchive cloud exec-server help; do
   assert_launch "$utility stays a native utility invocation" \
     "$local_prefix --config example=true $utility" --config example=true "$utility"
 done
+# The real CLI refuses --strict-config for these, so cx must not add it.
+for utility in login logout mcp plugin completion features sandbox debug migrate-rollouts update; do
+  assert_launch "$utility runs without --strict-config" $'bootstrap\n'"$utility" "$utility"
+  assert_launch "$utility after an option runs without --strict-config" \
+    $'bootstrap\n'"--config example=true $utility" --config example=true "$utility"
+done
+assert_launch "a flag value named login keeps strict config" \
+  "$shared_prefix --model login" --model login
 for help_args in '--help' '-h' '--version' '-V' 'resume --help' 'fork -h'; do
   # Intentional splitting of these fixed, non-user test inputs.
   # shellcheck disable=SC2086

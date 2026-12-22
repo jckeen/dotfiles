@@ -50,7 +50,8 @@ the normal local `~/.codex/config.toml`.
 
 The `cx` agent launcher applies `--strict-config` to the real Codex invocation
 after the private defaults bootstrap, so unknown config keys fail before agent
-work starts. Use `codex` directly for CLI management commands.
+work starts. It leaves the flag off for commands where Codex refuses it, such as
+`cx login`, `cx mcp` and `cx plugin`.
 
 ## A Second Account (`cxw`)
 
