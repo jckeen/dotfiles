@@ -303,29 +303,11 @@
       "permissions": []
     },
     {
-      "id": "subagent:code-simplifier",
-      "type": "subagent",
-      "name": "code-simplifier",
-      "description": "Reviews code for unnecessary complexity and simplifies it — removes over-engineering, dead code, and premature abstractions",
-      "path": "agents/code-simplifier.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
       "id": "subagent:content-reviewer",
       "type": "subagent",
       "name": "content-reviewer",
       "description": "Reviews all written text in the product — microcopy, tone, empty states, error messages, consistency",
       "path": "agents/content-reviewer.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:dependency-doctor",
-      "type": "subagent",
-      "name": "dependency-doctor",
-      "description": "Audits dependencies for vulnerabilities, outdated packages, and upgrade paths",
-      "path": "agents/dependency-doctor.md",
       "risk_level": "medium",
       "permissions": []
     },
@@ -339,65 +321,11 @@
       "permissions": []
     },
     {
-      "id": "subagent:growth-strategist",
-      "type": "subagent",
-      "name": "growth-strategist",
-      "description": "Reviews sharing, distribution, SEO, and organic growth mechanics — viral loops, Open Graph, engagement",
-      "path": "agents/growth-strategist.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:launch-operator",
-      "type": "subagent",
-      "name": "launch-operator",
-      "description": "Reviews deploy readiness — pipeline, environment config, monitoring, error tracking, smoke tests",
-      "path": "agents/launch-operator.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:package-scout",
-      "type": "subagent",
-      "name": "package-scout",
-      "description": "Researches whether what you're about to build already exists as a well-maintained package — prevents reinventing the wheel",
-      "path": "agents/package-scout.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:perf-accessibility",
-      "type": "subagent",
-      "name": "perf-accessibility",
-      "description": "Reviews performance and accessibility — load times, rendering, WCAG compliance, keyboard navigation",
-      "path": "agents/perf-accessibility.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:product-strategist",
-      "type": "subagent",
-      "name": "product-strategist",
-      "description": "Reviews product logic, user flow, and feature prioritization — is this the right thing to build?",
-      "path": "agents/product-strategist.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
       "id": "subagent:qa-lead",
       "type": "subagent",
       "name": "qa-lead",
       "description": "Finds bugs before users do — edge cases, bad input, error states, mobile issues, flow breakages",
       "path": "agents/qa-lead.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:repo-scout",
-      "type": "subagent",
-      "name": "repo-scout",
-      "description": "Fast codebase orientation — reads project config, git history, and structure to give a 30-second briefing",
-      "path": "agents/repo-scout.md",
       "risk_level": "medium",
       "permissions": []
     },
@@ -429,29 +357,11 @@
       "permissions": []
     },
     {
-      "id": "subagent:sme-evals",
-      "type": "subagent",
-      "name": "sme-evals",
-      "description": "Knowledge postdates model training; consult before answering from memory. Expert on eval design, claude plugin eval, and hillclimbing. Use when deciding whether or how to measure a skill, subagent, prompt or API app, reviewing an eval suite or grader, estimating eval cost, or planning a benchmark-driven optimization.",
-      "path": "agents/sme-evals.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
       "id": "subagent:sme-models",
       "type": "subagent",
       "name": "sme-models",
       "description": "Knowledge postdates model training; consult before answering from memory. Expert on Claude 5 model choice, effort levels and task cost (Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 4.5). Use when picking a model or effort for a task or subagent, estimating or cutting cost, or reviewing model- or effort-sensitive phrasing.",
       "path": "agents/sme-models.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:sme-mods",
-      "type": "subagent",
-      "name": "sme-mods",
-      "description": "Knowledge postdates model training; consult before answering from memory. Expert on Claude Code mods (in-session JS/TS plugin modules, register(on, options), the $ API). Use when writing, debugging or reviewing a mod before install. Whether to build a mod, skill or hook at all is sme-skills.",
-      "path": "agents/sme-mods.md",
       "risk_level": "medium",
       "permissions": []
     },
@@ -479,33 +389,6 @@
       "name": "test-architect",
       "description": "Audits how a test suite is built — tests that assert source text or mock calls instead of behaviour, tests that cannot fail, pure logic covered only through slow integration paths, string-matching gates propped up by more tests — and returns a remediation plan",
       "path": "agents/test-architect.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:test-writer",
-      "type": "subagent",
-      "name": "test-writer",
-      "description": "Writes focused tests — reproduces bugs with failing tests, adds coverage for new features and edge cases",
-      "path": "agents/test-writer.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:trust-safety",
-      "type": "subagent",
-      "name": "trust-safety",
-      "description": "Reviews abuse prevention, moderation, legal compliance — can users harm each other or the platform?",
-      "path": "agents/trust-safety.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:ux-reviewer",
-      "type": "subagent",
-      "name": "ux-reviewer",
-      "description": "Reviews visual structure, interaction design, and usability — layout, hierarchy, mobile-first, responsiveness",
-      "path": "agents/ux-reviewer.md",
       "risk_level": "medium",
       "permissions": []
     }

@@ -200,6 +200,24 @@ def document_fixture():
         yield repo, home, run
 
 
+class RemovedAgentTests(unittest.TestCase):
+    REMOVED = (
+        "code-simplifier dependency-doctor growth-strategist launch-operator package-scout "
+        "perf-accessibility product-strategist repo-scout sme-evals sme-mods test-writer "
+        "trust-safety ux-reviewer"
+    ).split()
+
+    def test_launch_heal_removes_links_of_removed_agents(self):
+        with fixture("claude") as (repo, home, run):
+            agents = home / ".claude/agents"
+            for name in self.REMOVED:
+                link_to(agents / f"{name}.md", repo / "claude/agents" / f"{name}.md")
+            self.assertEqual(run().returncode, 1)
+            result = run("--heal")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(os.listdir(agents), [])
+
+
 class DocumentRetirementTests(unittest.TestCase):
     def test_plain_audit_reports_document_without_changes(self):
         with document_fixture() as (_, home, run):

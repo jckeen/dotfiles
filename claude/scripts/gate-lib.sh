@@ -311,10 +311,8 @@ gate_codex_instruction_surface() {
   pattern+='|(^|/)\.?agents/canon(/|$)'
   pattern+='|(^|/)\.?claude/(CLAUDE\.md|MULTI-AGENT\.md|AgentPack\.md|AGENTPACK\.yaml|agentpack-meta\.json)$'
   pattern+='|(^|/)\.?claude/scripts/(common|full-review|health-check|test-coverage|fix-issues)\.sh$'
-  pattern+='|(^|/)\.?claude/agents/(agent-native-review|backend-architect|code-simplifier|content-reviewer|dependency-doctor'
-  pattern+='|frontend-architect|growth-strategist|launch-operator|package-scout|perf-accessibility|product-strategist|qa-lead'
-  pattern+='|repo-scout|schema-reviewer|security-reviewer|sme-context|sme-evals|sme-models|sme-mods|sme-skills|sme-workflows'
-  pattern+='|test-architect|test-writer|trust-safety|ux-reviewer)\.md$'
+  pattern+='|(^|/)\.?claude/agents/(agent-native-review|backend-architect|content-reviewer|frontend-architect|qa-lead'
+  pattern+='|schema-reviewer|security-reviewer|sme-context|sme-models|sme-skills|sme-workflows|test-architect)\.md$'
   # Inspect both statuses even under errexit. Only a completed match
   # may reach the operator override. A normal nonmatch returns 1.
   ! printf '%s\n' "$1" | grep -E "$pattern" >/dev/null

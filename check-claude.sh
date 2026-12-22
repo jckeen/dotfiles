@@ -91,6 +91,13 @@ heal_retired_link() {
   heal_retired_skill_link "$@"
   HEAL="$requested"
 }
+# Agents removed 2026-12-22. Their leftover links would fail the launch check.
+for retired in code-simplifier dependency-doctor growth-strategist launch-operator package-scout \
+  perf-accessibility product-strategist repo-scout sme-evals sme-mods \
+  test-writer trust-safety ux-reviewer; do
+  heal_retired_link "$CLAUDE_DST/agents/$retired.md" "$CLAUDE_SRC/agents/$retired.md" \
+    "$CLAUDE_SRC/agents/$retired.md"
+done
 heal_retired_link "$CLAUDE_DST/skills/fable-mode/SKILL.md" \
   "$CLAUDE_SRC/skills/fable-mode/SKILL.md" "$CLAUDE_SRC/skills/fable-mode"
 # The standalone document has no bundle; restoring its source cancels retirement.

@@ -98,7 +98,7 @@ Ask what has to be true, and who should hold the plan.
   `hooks:` frontmatter.
 - **A subagent** (or a skill with `context: fork`): one bounded task that
   benefits from its own context window and returns a result.
-- **A mod** (`sme-mods`): in-session JS/TS code that has to react to live
+- **A mod** (the bundled `plugin-authoring` skill): in-session JS/TS code that has to react to live
   session events or draw UI (a pane, band, status line or toast) and
   hot-reloads while you work; a settings hook is enough when a shell command
   on an event will do.

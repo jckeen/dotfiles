@@ -15,7 +15,7 @@ jj	claude-only	Claude's current Jujutsu driver contains Claude-specific interact
 kickoff	claude-only	The current scaffold writes Claude-specific project surfaces.
 log-error	claude-only	The current ERRORS.md workflow conflicts with the shared GitHub-only tracker contract.
 orchestrate	shared
-repo-health	agent-only	Claude uses its repo-scout agent for the equivalent read-only briefing.
+repo-health	agent-only	Claude reads the repo directly for the equivalent read-only briefing.
 review	shared
 session-retro	shared
 simplify	shared
