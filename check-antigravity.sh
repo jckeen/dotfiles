@@ -365,18 +365,6 @@ else
   fi
 
   echo ""
-  echo "Checking private/generated Antigravity state..."
-  warn_if_present "$AGY_STATE/antigravity-oauth-token" "antigravity-oauth-token"
-  warn_if_present "$AGY_STATE/conversations" "conversations/"
-  warn_if_present "$AGY_STATE/brain" "brain/"
-  warn_if_present "$AGY_STATE/knowledge" "knowledge/"
-  warn_if_present "$AGY_STATE/history.jsonl" "history.jsonl"
-  for f in "$AGY_STATE"/*.db*; do
-    [ -e "$f" ] || continue
-    warn_if_present "$f" "$(basename "$f")"
-  done
-
-  echo ""
   echo "Checking for orphaned managed symlinks..."
   while IFS= read -r link; do
     target="$(readlink "$link")"
@@ -492,7 +480,7 @@ if [ $ERRORS -eq 0 ]; then
     [ "$STALE_BINARIES" -gt 0 ] && yellow "$STALE_BINARIES stale agy.*.old binary note(s) above (advisory; does not fail --strict)."
   else
     yellow "$WARNINGS warning(s) found."
-    echo "Warnings are actionable config issues. LOCAL runtime state lines are informational."
+    echo "Warnings are actionable config issues."
     [ "$STALE_BINARIES" -gt 0 ] && yellow "$STALE_BINARIES stale agy.*.old binary note(s) above (advisory; does not fail --strict)."
     [ "$STRICT" -eq 1 ] && exit 1
   fi

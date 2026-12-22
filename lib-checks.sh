@@ -38,15 +38,6 @@ red()    { printf '%b[ERR] %s%b\n' "$c_red" "$1" "$c_reset"; }
 yellow() { printf '%b[WARN] %s%b\n' "$c_yellow" "$1" "$c_reset"; }
 green()  { printf '%b[OK] %s%b\n' "$c_green" "$1" "$c_reset"; }
 
-# warn_if_present <path> <label> — informational note for private/generated
-# state that must stay local (never an error; shared by the Codex and
-# Antigravity checkers).
-warn_if_present() {
-  local path="$1" label="$2"
-  [ -e "$path" ] || return 0
-  echo "LOCAL   $label exists; keep it private and out of public dotfiles"
-}
-
 # check_link_state <src> <dst> — classify a managed symlink destination.
 # Echoes exactly one token (never fails):
 #   OK               dst is a symlink to src and resolves
