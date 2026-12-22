@@ -53,8 +53,6 @@ typescript-lsp@claude-plugins-official
 context7@claude-plugins-official
 codex@openai-codex
 security-guidance@claude-plugins-official
-# Anthropic Directory marketplace (built into Claude Code; needs no registration).
-frontend-design@anthropic-plugin-directory
 
 # [per-project] — installed everywhere, enabled only via a project's
 # .claude/settings.json `enabledPlugins`. Target projects (from dependency/
@@ -81,6 +79,9 @@ posthog@claude-plugins-official
 # supabase → TRNN, clarity-engine, operator-commons, stringer, allora-engine
 #            (each has a supabase/ project dir); Anthropic Directory marketplace
 supabase@anthropic-plugin-directory
+# frontend-design → no standing target; enable it in a project that needs it.
+# Anthropic Directory marketplace (built into Claude Code; needs no registration).
+frontend-design@anthropic-plugin-directory
 
 # Third-party (not the official marketplace). soundcheck adds automatic
 # background security triage on generated code — the one review capability the
