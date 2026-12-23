@@ -397,8 +397,9 @@ fi
 
 message="[UnlandedWorkReminder] ${summary}: ${details}."
 record="$message"$'\n'"$fingerprint"
-# A file this hook could not have updated may be stale, so it hides nothing.
-if [ -n "$fingerprint" ] && [ -w "$shown" ] && [ "$(cat "$shown" 2>/dev/null)" = "$record" ]; then
+# A failed inspection always prints, and a file this hook could not have updated
+# may be stale, so neither hides anything.
+if [ "$status_failed" -eq 0 ] && [ -n "$fingerprint" ] && [ -w "$shown" ] && [ "$(cat "$shown" 2>/dev/null)" = "$record" ]; then
   exit 0
 fi
 jq -nc --arg m "$message" '{"systemMessage":$m}'

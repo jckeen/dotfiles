@@ -589,6 +589,16 @@ else
   fail "an incomplete fingerprint hid a warning: p1=$p1 p2=$p2"
 fi
 
+# 34. A push remote that cannot be inspected is reported every time.
+git -C "$T/wt" remote set-url --push origin "$T/no-such-remote.git"
+r1="$(run_event Stop "$T/wt" s34; run_event Stop "$T/wt" s34)"
+git -C "$T/wt" remote set-url --push origin "$T/origin.git"
+if [ "$(grep -c 'git inspection failed' <<<"$r1")" = 2 ]; then
+  ok "an unreachable push remote is reported every time"
+else
+  fail "an unreachable push remote went quiet: r1=$r1"
+fi
+
 echo ""
 echo "$pass passed, $failed failed"
 [ "$failed" -eq 0 ]
