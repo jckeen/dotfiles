@@ -5,8 +5,8 @@ description: Mechanics for GitHub stacked pull requests (when to stack, publishi
 
 # Stacked pull requests
 
-The Codex and Antigravity copy of these rules is the `stacked-prs` block in
-`agents/canon/CANON.md` in the dotfiles repo. Change both together.
+In the dotfiles repo, edit `claude/skills/stacked-prs/SKILL.md`. The copy under
+`agents/skills/` is generated from it by `claude/scripts/gen-instruction-files.sh`.
 
 ## When to stack
 
@@ -26,7 +26,8 @@ remote branches, and a lease does not protect commits someone else added to a
 branch. Treat each such run as a force-push: confirm with the operator first,
 under the same rule as any other.
 
-One exception can apply. The operator's private standing order in
+Codex and Antigravity always ask. In Claude Code one exception can apply. The
+operator's private standing order in
 `claude-memory/CLAUDE.md` can allow `gh stack sync`, `push` and `submit`
 without asking, only on a stack whose every branch the session itself created.
 Read the order before relying on it and meet every condition it sets, such as

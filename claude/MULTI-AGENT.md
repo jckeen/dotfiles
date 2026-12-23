@@ -1,19 +1,26 @@
 # Multi-agent lane contract
 
 How Claude Code (`cc`), Codex (`cx`), and Antigravity work as one team on the
-same repo. This is the shared playbook — all three load it through the AgentPack
-(`AGENTPACK.yaml`, generated from skill/agent frontmatter by
-`scripts/gen-agentpack.sh` — never edited by hand), and the operative rules are
+same repo. This is the shared playbook. No tool loads it at session start:
+`setup.sh` links it to `~/.claude/MULTI-AGENT.md` where Claude Code is a selected
+service, and an agent opens it when it needs the detail. The operative rules are
 compiled into `CLAUDE.md`, `codex/AGENTS.md`, and `antigravity/GEMINI.md` from
 the canonical sources in `agents/canon/` (ADR-0007) so each tool follows them
 at session start; `check-agent-parity.sh` asserts both the concepts and the
 byte-currency in CI.
 
 The team coordinates through **artifacts in the repo, not a shared chat**: the
-instruction layer + skills (loaded identically via the pack), GitHub issues (the
-only open-work tracker), `handoff` notes + `CHANGELOG.md` and unassembled
+instruction layer + skills, GitHub issues (the only open-work tracker), `handoff` notes + `CHANGELOG.md` and unassembled
 `changelog.d/` fragments, and git itself. Keep those honest and the team works
 even though the agents never talk to each other.
+
+`setup.sh` links each selected tool its own instruction file and skills. Claude
+Code gets `claude/CLAUDE.md` and `claude/skills/` in `~/.claude/`. Codex gets
+`codex/AGENTS.md` in `~/.codex/` and `agents/skills/` in `~/.agents/skills/`.
+Antigravity gets `antigravity/GEMINI.md`, `agents/skills/` and its own
+`antigravity/skills/` in `~/.gemini/config/`. `AGENTPACK.yaml` is a generated
+manifest of the Claude skills and agents (`scripts/gen-agentpack.sh`, never edited
+by hand); no tool loads its instructions or skills through it.
 
 ## Roles
 
@@ -56,7 +63,8 @@ browser or runtime evidence, regardless of the tool or model that produced it.
    observable evidence.
 
 Complete simplification, documentation, changelog, and generated-file updates
-before affected verification and final review. A push needs no review: one runs
+before affected verification and final review. On a risk surface, also take an
+early look at the first complete draft; it does not replace that final review. A push needs no review: one runs
 when the user asks or the change is high-risk. When it runs on the committed
 change it serves as the final fresh-context review; another identical review is
 unnecessary, and any later artifact edit invalidates approval. Repeat affected
@@ -73,10 +81,10 @@ findings.
   planning for smaller changes. Pre-build planning scope never exempts a change
   from required post-build specialist or cross-family security reviews.
 - **Post-build escalation:** re-run affected checks and
-  required reviews after every fix, and verify that all blocking review threads
+  required reviews after every fix, and verify that all human review threads
   are resolved too. If P0/P1 blockers or unapproved required reviews remain
   unresolved after 2 fix rounds, stop as blocked and escalate to the operator
-  rather than merging; once required reviews, blocking threads, and CI checks
+  rather than merging; once required reviews, human review threads, and CI checks
   are clear, list optional P2/P3 polish in the pull request, file no issues
   for it, and merge.
 - **Verification ownership:** never finish with a test suite or required review
@@ -96,8 +104,9 @@ findings.
   not a full plan.
 - **After fixing a P0 or P1,** review again.
 - **Before merging,** read the GitHub Codex bot's review threads with
-  `~/.claude/scripts/codex-threads.sh list --pr N`. Nothing blocks the merge on
-  them.
+  `~/.claude/scripts/codex-threads.sh list --pr N` and fix the real ones. An
+  unresolved bot thread does not block a merge by itself; human review threads
+  and required reviews do.
 
 If the runtime a review needs is not a selected service, the review is
 unavailable, not skipped: say so and stop for the operator.

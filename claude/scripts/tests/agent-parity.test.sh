@@ -33,6 +33,9 @@ new_repo() {
     "$R/claude/scripts/gen-instruction-files.sh"
   # Empty canon (no shared blocks): fragments then pass through verbatim.
   printf '%s\n' '# Canon (fixture)' > "$R/agents/canon/CANON.md"
+  # Sources of the skills the generator copies to agents/skills/.
+  w claude/skills/ci-cost/SKILL.md '# CI cost (fixture)'
+  w claude/skills/stacked-prs/SKILL.md '# Stacked pull requests (fixture)'
 }
 
 # w <repo-relative path> <line>...  — write a file, one arg per line
@@ -395,6 +398,29 @@ rc=$?
   && grep -qF -- 'claude/CLAUDE.md' "$R/gen.err" \
   && grep -qF -- 'antigravity/GEMINI.md' "$R/gen.err"
 assert "a huge stale diff still reports every stale target" $?
+
+# --- Case 21: shared skills are copied from claude/skills to agents/skills ----
+# agents/skills cannot hold a link out of its bundle (setup.sh refuses it), so
+# Codex and Antigravity get a generated copy, held current like the other targets.
+new_repo
+all_frags
+gen
+cmp -s "$R/claude/skills/ci-cost/SKILL.md" "$R/agents/skills/ci-cost/SKILL.md" \
+  && cmp -s "$R/claude/skills/stacked-prs/SKILL.md" "$R/agents/skills/stacked-prs/SKILL.md"
+assert "shared skills are copied byte for byte into agents/skills" $?
+
+new_repo
+all_frags
+gen
+echo '- Hand-edited copy.' >> "$R/agents/skills/stacked-prs/SKILL.md"
+check "hand-edit to a copied skill fails currency check" 1 "agents/skills/stacked-prs/SKILL.md"
+
+new_repo
+all_frags
+gen
+rm "$R/claude/skills/ci-cost/SKILL.md"
+! gen && grep -qF 'claude/skills/ci-cost/SKILL.md' "$R/gen.err"
+assert "a missing shared skill source fails generation by name" $?
 
 echo "---"
 echo "$pass passed, $failed failed"

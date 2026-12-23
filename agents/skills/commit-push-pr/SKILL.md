@@ -55,7 +55,8 @@ make a pull request.
     before enabling auto-merge (see ADR-0003).
 10. Before merging, read the Codex bot's review threads with
     `~/.claude/scripts/codex-threads.sh list --pr N`. Fix the real ones and
-    never resolve one without a reply.
+    never resolve one without a reply. An unresolved bot thread does not block a
+    merge by itself; human review threads and required reviews do.
 11. Enable auto-merge only when an applicable standing order explicitly grants
     that authority and the required review/CI conditions are satisfied.
     Otherwise return the PR URL and verification state without merging.

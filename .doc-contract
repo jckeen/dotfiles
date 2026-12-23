@@ -20,6 +20,10 @@ LIVING        .github/CONTRIBUTING.md
 LIVING        .github/SECURITY.md
 
 # Source — markdown-as-config: rules, skills, agents, templates
+# Two shared skills are copies of claude/skills/, written by
+# gen-instruction-files.sh. Listed before the agents/skills glob (first match wins).
+GENERATED     agents/skills/ci-cost/SKILL.md
+GENERATED     agents/skills/stacked-prs/SKILL.md
 SOURCE        agents/canon/CANON.md
 SOURCE        agents/canon/fragments/*.md
 SOURCE        claude/AgentPack.md

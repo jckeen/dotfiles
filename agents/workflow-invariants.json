@@ -1,6 +1,30 @@
 {
   "version": 1,
   "workflows": {
+    "ci-cost": {
+      "gates-not-weakened": {
+        "description": "Saving CI minutes never changes or weakens a merge gate.",
+        "claude": [
+          "propose, never change",
+          "Never save minutes by weakening what gates a merge"
+        ],
+        "agents": [
+          "propose, never change",
+          "Never save minutes by weakening what gates a merge"
+        ]
+      }
+    },
+    "stacked-prs": {
+      "force-push-confirmed": {
+        "description": "Stack commands that push are force-pushes and need confirmation.",
+        "claude": [
+          "Treat each such run as a force-push: confirm with the operator first"
+        ],
+        "agents": [
+          "Treat each such run as a force-push: confirm with the operator first"
+        ]
+      }
+    },
     "handoff": {
       "session-continuity": {
         "description": "Carry runtime session continuity into the handoff.",

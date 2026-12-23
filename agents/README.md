@@ -35,7 +35,9 @@ Claude Code keeps its own richer set under `claude/skills/`.
 `agents/skill-coverage.tsv` classifies every workflow as shared or
 runtime-specific, and `claude/scripts/check-skill-parity.sh` fails CI when a
 skill is added, removed, or promoted without updating that contract. The
-`handoff` pair must also keep identical artifact shapes.
+`handoff` pair must also keep identical artifact shapes. `ci-cost` and
+`stacked-prs` are maintained in `claude/skills/` only: edit them there, and
+`gen-instruction-files.sh` writes the copies here.
 
 Keep these skills generic and public-safe — personal preferences and private
 project context belong in the private memory repos (`codex-memory`,
