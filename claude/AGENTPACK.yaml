@@ -68,7 +68,7 @@
       "id": "skill:auth-boundary",
       "type": "skill",
       "name": "auth-boundary",
-      "description": "Checklist for building authentication into a new entry point from the first commit — auth-by-default wiring, refusing to start without a secret, named opt-outs, closed failure, and binding credentials to the host they were issued for. Use when adding or reviewing an HTTP route, IPC accept-loop, WebSocket upgrade, external-input queue consumer or mutating CLI subcommand, when code attaches a token to a URL or path read from a lockfile, manifest or other persisted config, or when the user asks \"does this need auth\" or \"is this endpoint protected\".",
+      "description": "Load before writing any new HTTP route, webhook, WebSocket, IPC accept-loop, queue consumer or mutating CLI command, even if the request does not mention auth and even for a one-file change. Gives the checklist for building authentication in from the first commit — auth by default, refusing to start without a secret, named opt-outs, closed failure. Also use when reviewing such an entry point, when code attaches a token to a URL or path read from a lockfile, manifest or other persisted config, or when the user asks \"does this need auth\" or \"is this endpoint protected\". Not for edits that add no entry point.",
       "path": "skills/auth-boundary",
       "risk_level": "low",
       "permissions": [],
