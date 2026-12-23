@@ -33,6 +33,8 @@ SOURCE        claude/skills/*/SKILL.md
 SOURCE        agents/skills/*/SKILL.md
 SOURCE        agents/skills/*/references/*.md
 SOURCE        antigravity/skills/*/SKILL.md
+SOURCE        evals/*/prompt.md
+SOURCE        evals/*/graders/*.md
 SOURCE        .github/ISSUE_TEMPLATE/*.md
 SOURCE        .github/PULL_REQUEST_TEMPLATE.md
 

@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """The cloud plugin (.claude-plugin/) points at files that live elsewhere in the
 repo, and nothing local loads it, so a moved skill would only fail in a cloud
-session. Resolve every path the manifests name. Run directly."""
+session. Resolve every path the manifests name. Run directly.
+
+Running this file also runs claude/scripts/tests/review-bench.test.py, which checks
+the review cases in the plugin's evals/ directory."""
 
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -46,6 +51,11 @@ class PluginManifest(unittest.TestCase):
             [(entry["name"], entry["source"]) for entry in MARKET["plugins"]],
             [(PLUGIN["name"], "./")],
         )
+
+    def test_review_cases(self) -> None:
+        suite = ROOT / "claude/scripts/tests/review-bench.test.py"
+        done = subprocess.run([sys.executable, str(suite)], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":
