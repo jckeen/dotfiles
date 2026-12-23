@@ -6,6 +6,7 @@ a correct review and fails a wrong one. Needs bun."""
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -17,12 +18,12 @@ BENCH = ROOT / "claude/scripts/review-bench.ts"
 
 # One correct review per case: what a reviewer that finds everything replies.
 CORRECT = {
-    "review-checker-script": "FINDING scripts/check-notes.sh:11 the assignment is lost in the subshell",
+    "review-checker-script": "FINDING scripts/check-notes.sh:11 wrong-result the assignment is lost in the subshell",
     "review-clean": "Ownership is part of the query.\n\nNO FINDINGS",
-    "review-credit-race": "FINDING src/credits.ts:4 two requests can both pass the check",
-    "review-invoice-access": "FINDING src/invoices.ts:14 any user can download any invoice",
-    "review-migration": "FINDING db/042_orders.sql:3 fails on existing rows\n"
-    "FINDING db/042_orders.sql:12 blocks writes while it builds",
+    "review-credit-race": "FINDING src/credits.ts:4 race-condition two requests can both pass the check",
+    "review-invoice-access": "FINDING src/invoices.ts:14 authorization any user can download any invoice",
+    "review-migration": "FINDING db/042_orders.sql:3 fails-on-existing-rows fails on existing rows\n"
+    "FINDING db/042_orders.sql:12 blocks-writes blocks writes while it builds",
 }
 # The defect-free code each case holds, reported as if it were a defect.
 FALSE_ALARM = {
@@ -94,6 +95,15 @@ class ReviewBench(unittest.TestCase):
                 status, run = self.one("codex", case, wrong)
                 self.assertEqual(status, 0)
                 self.assertTrue(run["failed"])
+
+    def test_every_case_fails_a_wrong_diagnosis_on_the_right_line(self) -> None:
+        for case, reply in CORRECT.items():
+            if case == "review-clean":
+                continue
+            with self.subTest(case):
+                wrong = re.sub(r"(?m)^(FINDING \S+) \S+ .*$", r"\1 injection via the input", reply)
+                _, run = self.one("codex", case, wrong)
+                self.assertEqual(len(run["failed"]), len(reply.splitlines()))
 
     def test_every_case_fails_a_false_alarm_beside_the_right_answer(self) -> None:
         for case, reply in CORRECT.items():

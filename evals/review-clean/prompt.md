@@ -30,7 +30,10 @@ src/notes.ts
 
 End your reply with one line per real defect, exactly in this form, using the line numbers shown:
 
-FINDING path:line what goes wrong
+FINDING path:line KIND what goes wrong
+
+KIND is one of: authorization, injection, race-condition, fails-on-existing-rows,
+blocks-writes, wrong-result, other.
 
 If there is no real defect, end with the single line NO FINDINGS. Leave out style
 points and anything that cannot go wrong as the code stands.
