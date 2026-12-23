@@ -548,6 +548,47 @@ else
   fail "modes share state: b1=$b1 b2=$b2 b3=$b3"
 fi
 
+# 31. Swapping one dirty file for another is new work, though the text is the same.
+printf 'a\n' > "$T/repo/a.txt"
+f1="$(run_event Stop "$T/repo" s31)"
+rm -f "$T/repo/a.txt"
+printf 'b\n' > "$T/repo/b.txt"
+f2="$(run_event Stop "$T/repo" s31)"
+f3="$(run_event Stop "$T/repo" s31)"
+rm -f "$T/repo/b.txt"
+if says "$f1" '1 dirty file(s)' && [ "$f1" = "$f2" ] && [ -z "$f3" ]; then
+  ok "a different dirty file is announced again with the same text"
+else
+  fail "a swapped dirty file was hidden: f1=$f1 f2=$f2 f3=$f3"
+fi
+
+# 32. So is pushing one commit and making another between two stops.
+git -C "$T/wt" commit -q --allow-empty -m "feat: first"
+h1="$(run_event Stop "$T/wt" s32)"
+git -C "$T/wt" push -q "$T/origin.git" HEAD:refs/heads/feat/wt-test
+git -C "$T/wt" commit -q --allow-empty -m "feat: second"
+h2="$(run_event Stop "$T/wt" s32)"
+h3="$(run_event Stop "$T/wt" s32)"
+if says "$h1" '0 dirty file(s), 1 unpushed commit(s)' && [ "$h1" = "$h2" ] && [ -z "$h3" ]; then
+  ok "a different unpushed commit is announced again with the same text"
+else
+  fail "a swapped commit was hidden: h1=$h1 h2=$h2 h3=$h3"
+fi
+
+# 33. Without a HEAD commit or a status listing there is no fingerprint, so it prints.
+git init -q "$T/unborn"
+printf 'a\n' > "$T/unborn/a.txt"
+p1="$(run_event Stop "$T/unborn" s33; run_event Stop "$T/unborn" s33)"
+cp "$T/repo/.git/index" "$T/repo-index.bak"
+printf 'bad' > "$T/repo/.git/index"
+p2="$(run_event Stop "$T/repo" s33; run_event Stop "$T/repo" s33)"
+mv "$T/repo-index.bak" "$T/repo/.git/index"
+if [ "$(grep -c '1 dirty' <<<"$p1")" = 2 ] && [ "$(grep -c 'git inspection failed' <<<"$p2")" = 2 ]; then
+  ok "an incomplete fingerprint always prints"
+else
+  fail "an incomplete fingerprint hid a warning: p1=$p1 p2=$p2"
+fi
+
 echo ""
 echo "$pass passed, $failed failed"
 [ "$failed" -eq 0 ]

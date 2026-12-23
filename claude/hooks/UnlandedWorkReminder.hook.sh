@@ -11,9 +11,10 @@
 #
 # Modes:
 #   - Default (interactive): prints an advisory `systemMessage` when dirty files
-#     or unpushed linked-worktree commits exist and the message differs from the
-#     last one shown for this session, checkout and event. A clean checkout
-#     resets that. Whatever cannot be compared or recorded is printed.
+#     or unpushed linked-worktree commits exist and the message, HEAD commit or
+#     status listing differs from the last one shown for this session, checkout
+#     and event. A clean checkout resets that. Whatever cannot be compared or
+#     recorded is printed.
 #   - Autonomous (`CLAUDE_AUTONOMOUS_RUN=1`):
 #     returns `{"decision":"block","reason":...}` for up to 3 stop attempts per
 #     session and checkout, then degrades to an advisory `systemMessage` until that checkout is clean.
@@ -248,6 +249,14 @@ if [ -z "$status_tmp" ] \
   status_failed=1
 fi
 
+# What is unlanded, since equal counts can hide different work. Computed here
+# because status_failed later also covers the remote. Empty means unknown.
+fingerprint=""
+if [ -n "$shown" ] && [ "$status_failed" -eq 0 ]; then
+  fingerprint="$(git -C "$repo_root" rev-parse --verify HEAD 2>/dev/null \
+    && git -C "$repo_root" hash-object --stdin <"$status_tmp" 2>/dev/null)" || fingerprint=""
+fi
+
 dirty_count=0
 if [ "$status_failed" -eq 0 ]; then
   while IFS= read -r -d '' entry; do
@@ -387,12 +396,13 @@ if [ "$autonomous" -eq 1 ]; then
 fi
 
 message="[UnlandedWorkReminder] ${summary}: ${details}."
+record="$message"$'\n'"$fingerprint"
 # A file this hook could not have updated may be stale, so it hides nothing.
-if [ -n "$shown" ] && [ -w "$shown" ] && [ "$(cat "$shown" 2>/dev/null)" = "$message" ]; then
+if [ -n "$fingerprint" ] && [ -w "$shown" ] && [ "$(cat "$shown" 2>/dev/null)" = "$record" ]; then
   exit 0
 fi
 jq -nc --arg m "$message" '{"systemMessage":$m}'
 if [ -n "$shown" ] && mkdir -p "$state_dir" 2>/dev/null; then
-  { printf '%s\n' "$message" >"$shown"; } 2>/dev/null
+  { printf '%s\n' "$record" >"$shown"; } 2>/dev/null
 fi
 exit 0

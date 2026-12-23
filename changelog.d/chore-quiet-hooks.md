@@ -11,10 +11,16 @@
 - PluginDriftCheck reports at session start only and keeps no state. A mod
   installed mid-session is named at the next start. A leftover UserPromptSubmit
   registration prints nothing.
-- UnlandedWorkReminder prints its interactive message only when it differs from
-  the last one shown for the session, checkout and event. A clean checkout
-  resets that, and state it cannot read or write means it prints. Autonomous
+- UnlandedWorkReminder prints its interactive message only when the message, the
+  HEAD commit or the git status listing differs from the last one shown for the
+  session, checkout and event. A clean checkout resets that, and anything it
+  cannot compute, read or write means it prints. Autonomous
   blocking is unchanged.
 - The settings template filters conventional-commit.sh with
   `Bash(*git*commit*)`, which skips other Bash commands but still covers
   `/usr/bin/git commit` and `bash -c`.
+- If you copied the old settings template, remove the RetroProposalsReminder,
+  StripProjectPermissions and PrePushStaleSHACheck entries, and the
+  UserPromptSubmit entry for PluginDriftCheck, from your own `settings.json`.
+  `setup.sh` never edits that file, and Claude would otherwise report missing
+  commands.
