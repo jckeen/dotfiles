@@ -555,6 +555,36 @@ To carry another skill or agent, add its path to `.claude-plugin/plugin.json`.
 It must work without `~/.claude`, the `codex` and `agy` CLIs, or
 `gh pr` and `gh issue`, which the cloud GitHub proxy blocks (`gh api` works).
 
+## Measuring skills and agents
+
+`evals/` holds test cases for the skills and reviewers in the plugin. Use them
+before and after editing one, and when a new model comes out. Every run is a real
+model call on your account, and nothing here runs in CI.
+
+- **Does the plugin help Claude?** This runs each case with and without the plugin
+  and shows the difference. A score that is the same both ways means the skill or
+  agent adds nothing on that case.
+
+  ```bash
+  claude plugin eval . --no-publish              # all cases, 3 runs each way
+  claude plugin eval . --tag skill --no-publish  # only the skills
+  ```
+
+- **Which agent is the better reviewer?** This gives Claude, Codex and Antigravity
+  the same code with known defects, and safe code beside them that a careful
+  reviewer leaves alone.
+
+  ```bash
+  claude/scripts/review-bench.ts claude codex agy --dry-run  # count the calls
+  claude/scripts/review-bench.ts claude codex agy
+  ```
+
+A case is a directory with a `prompt.md` and one file per check in `graders/`, in
+the [plugin eval format](https://code.claude.com/docs/en/plugin-evals). When a
+reviewer misses a real bug, add that bug as a case. Tag it `review` to include it in
+the comparison, and add its correct answer to
+`claude/scripts/tests/review-bench.test.py`.
+
 ## Customizing (forking this repo)
 
 <details>

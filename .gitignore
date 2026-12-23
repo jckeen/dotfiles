@@ -56,3 +56,6 @@ codex-memory/
 __pycache__/
 *.py[cod]
 
+
+# Results of `claude plugin eval` (evals/)
+evals/results/
