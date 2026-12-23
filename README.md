@@ -25,7 +25,7 @@ After setup, you don't have to remember much. Open a terminal and:
 - **A live status line** — model name, context-bar (green/yellow/red), git branch, lines added/removed, session cost in USD. You always know how warm your context is, what branch you're on, and what the session has cost — without asking.
 - **8 slash commands**, led by `/orchestrate`, which takes a change from request to pull request: understand, plan, branch, build, test, review once, changelog, PR. Beside it: `/handoff` (clean session transition), `/autonomous-run` (pick the loop primitive, stop condition and cap for unattended work), `/session-retro` (improve your own skills), `/auth-boundary` (auth checklist for a new entry point), `/stacked-prs` (GitHub stacked pull request mechanics), `/ci-cost` (what hosted CI may spend) and `/vercel-logs` (untruncated Vercel logs).
 - **An 8-agent pack** — reviewers (`qa-lead`, `security-reviewer`, `frontend-architect`, `backend-architect`, `schema-reviewer`, `test-architect`, and more). Each runs in its own isolated context and reports back without polluting your main session. Two-phase orchestration (Architecture → Launch) for serious reviews.
-- **Safety hooks that can't be forgotten** — auto-format on edit (prettier, black, rustfmt, gofmt), conventional-commit enforcement, push notifications when Claude is waiting on you, and a `StripProjectPermissions` hook that prevents per-project permission creep from overriding your global allowlist.
+- **Safety hooks that can't be forgotten** — auto-format on edit (prettier, black, rustfmt, gofmt), conventional-commit enforcement, and push notifications when Claude is waiting on you.
 - **Multi-session tooling** — open 3, 5, or 8 Claude sessions across different projects in a single Windows Terminal window via `ccgrid`/`cctab`/`ccpane` (PowerShell). Each session gets the full `cc` treatment — repo sync, tab colors, health check.
 - **Agent-neutral helpers** — `wsl6` opens a 3×2 grid of plain WSL shells (no Claude/Codex coupling) for ad-hoc multi-shell work.
 - **Auto-hygiene** — a daily systemd timer cleans stale branches across every repo in `~/dev/`, surfaces drift at every Claude/Codex session start, and bootstraps the canonical 8 GitHub auto-merge settings on every newly-created or cloned repo.
@@ -298,8 +298,7 @@ Public Claude config pieces are **symlinked** from this repo to `~/.claude/`, so
 | **Commit hook** | `claude/hooks/conventional-commit.sh` | Enforces `type: description` commit message format |
 | **Format hook** | `claude/hooks/format-on-edit.sh` | Auto-formats files after edits (prettier, black, rustfmt, gofmt) |
 | **Notification hook** | `claude/hooks/ntfy-awaiting-input.sh` | Sends push notification when Claude needs input |
-| **Permission guard** | `claude/hooks/StripProjectPermissions.hook.ts` | Strips project-level permission overrides on SessionStart |
-| **Other hooks** | `claude/hooks/*` | Worktree guard, symlink repair, plugin/hygiene drift, stale-SHA warning, handoff reminder — full wired-state table in [CLAUDE-GUIDE → Hooks](CLAUDE-GUIDE.md#hooks) |
+| **Other hooks** | `claude/hooks/*` | Worktree guard, symlink repair, plugin/hygiene drift, handoff reminder — full wired-state table in [CLAUDE-GUIDE → Hooks](CLAUDE-GUIDE.md#hooks) |
 | **Plugin manifest** | `claude/plugins.txt` | Read by `setup.sh` (§3b) and `sync-plugins.sh` to auto-install plugins (`plugin@marketplace`, one per line) at **user scope**; a `--scope project` or `--scope local` install belongs to that checkout and never satisfies a manifest entry; deliberately not symlinked (listed in `claude/nolink.txt`) |
 | **Skills** | `claude/skills/*/` | Claude slash commands (see below); each skill directory is one symlink at `~/.claude/skills/<name>`, so supporting files (`references/`, `scripts/`, `assets/`, `.claude-plugin/`) deploy with it |
 | **Subagents** | `claude/agents/*.md` | 8 specialized reviewer agents |
@@ -376,9 +375,8 @@ which review a change needs.
   Roster and orchestration: [`claude/AgentPack.md`](claude/AgentPack.md).
 - **Safety hooks** — run automatically, can't be forgotten like CLAUDE.md
   rules: conventional-commit enforcement, project-gated format-on-edit,
-  session-start symlink repair, permission-creep stripping, plugin drift
-  detection. The canonical wired-state table is in
-  [CLAUDE-GUIDE → Hooks](CLAUDE-GUIDE.md#hooks); files in
+  session-start symlink repair, plugin drift detection. The canonical
+  wired-state table is in [CLAUDE-GUIDE → Hooks](CLAUDE-GUIDE.md#hooks); files in
   [`claude/hooks/`](claude/hooks/).
 - **Status line** — model, context bar (green/yellow/red), branch, lines
   changed, session cost. If the bar runs red: `/handoff`, then `/clear`.

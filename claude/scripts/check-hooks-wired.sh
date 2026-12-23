@@ -95,13 +95,11 @@ if [ "$drift" -ne 0 ]; then
 fi
 
 # Hooks that must also be registered on a specific event, as "<event> <file>".
-# The filename check above passes once a hook is wired anywhere, so a second
-# registration a hook relies on would go missing unnoticed.
+# The filename check above passes once a hook is wired anywhere, so one wired
+# only on an event it ignores would go unnoticed.
 EVENT_WIRING=(
-  # Install drift and the full mod scan run only at SessionStart; the
-  # mid-session mod rescan (#618) only on UserPromptSubmit. It needs both.
+  # It prints nothing on UserPromptSubmit, where older settings also have it.
   "SessionStart PluginDriftCheck.hook.ts"
-  "UserPromptSubmit PluginDriftCheck.hook.ts"
 )
 event_drift=0
 for pair in "${EVENT_WIRING[@]}"; do

@@ -79,18 +79,11 @@
  * sync-plugins.sh cannot disagree. Rule 2 applies: if the selection cannot be
  * read, every manifest plugin is reported as before, with a note saying so.
  *
- * Mid-session rescan (#618): Claude Code has no hook event for a plugin
- * install, enable or /reload-plugins, so the hook is also registered on
- * UserPromptSubmit. There, the cheap path reads this session's state file
- * (~/.local/state/plugin-drift/<session_id>, plain text, written by the last
- * full scan) and stats every path that scan read or listed — one stat each, no
- * JSON parsing. Only when a size, mtime, inode or existence changed does it run
- * the full mod scan again, and it then names only the mods (and unverifiable
- * plugins) this session has not been told about yet. A missing or damaged
- * state file is a change (rule 2). The install-drift section runs at
- * SessionStart only.
+ * A plugin installed or changed mid-session is seen at the next session start:
+ * Claude Code has no hook event for a plugin install, enable or
+ * /reload-plugins.
  *
- * TRIGGER: SessionStart, UserPromptSubmit
+ * TRIGGER: SessionStart
  * EXIT: 0 always (warnings are non-blocking)
  */
 
@@ -100,16 +93,12 @@ import {
   existsSync,
   fstatSync,
   lstatSync,
-  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   readSync,
   realpathSync,
-  renameSync,
   statSync,
-  unlinkSync,
-  writeFileSync,
 } from 'fs';
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
@@ -139,9 +128,6 @@ const PLUGINS_ROOT = join(HOME, '.claude', 'plugins');
 const SKILLS_DIR = join(HOME, '.claude', 'skills');
 const KNOWN_MARKETPLACES = join(PLUGINS_ROOT, 'known_marketplaces.json');
 const MAX_JSON_BYTES = 1024 * 1024;
-// Per-session rescan state (#618). Pruned at SessionStart after STATE_TTL_MS.
-const STATE_DIR = join(HOME, '.local', 'state', 'plugin-drift');
-const STATE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 // Code, so it comes from this hook's own checkout, never from DOTFILES_DIR
 // (which only relocates the manifest) — the same rule as sync-plugins.sh.
 const LIB_SERVICES = join(dirname(HOOK_PATH), '..', '..', 'lib-services.sh');
@@ -157,8 +143,6 @@ type JsonRead =
 // between check and read cannot slip one past. `absent` means nothing is
 // there at all; a dangling symlink is `bad`.
 function readJsonFile(path: string, scope: 'mod' | 'session' = 'mod'): JsonRead {
-  // Session-only inputs do not participate in prompt-time mod rescans.
-  if (scope === 'mod') watch(path);
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -229,101 +213,22 @@ function readSessionJson(fd: number, path: string): JsonRead {
   return { state: 'ok', value: JSON.parse(utf8.decode(first)) };
 }
 
-// Every path a full scan reads or lists, with its signature taken BEFORE the
-// read, so a change that lands during the scan still trips the next rescan.
-const watched = new Map<string, string>();
-// One stat: size, mtime, inode, mode and ctime (a chmod changes only the last
-// two), or the error code. Never opens the file, so a FIFO or device costs no
-// more than a regular file.
-function signature(path: string): string {
-  try {
-    const st = statSync(path);
-    return `${st.size}:${st.mtimeMs}:${st.ino}:${st.mode}:${st.ctimeMs}`;
-  } catch (err) {
-    // stat says ENOENT for a dangling symlink too: sign the link itself, so
-    // creating one is a change (the scan names it unverifiable).
-    try {
-      const link = lstatSync(path);
-      return `L${link.size}:${link.mtimeMs}:${link.ino}:${link.mode}:${link.ctimeMs}`;
-    } catch {
-      // Nothing there at all.
-    }
-    const code = (err as { code?: unknown } | null)?.code;
-    return `-${typeof code === 'string' ? code : 'ERR'}`;
-  }
-}
-
-// The one field encoding for both state files: hex of the UTF-16 code units.
-// Lossless for any JS string, a lone surrogate included (enc
-// throws on one, and a JSON name may carry one), and never contains a space
-// or newline, so it cannot break a record.
-function enc(text: string): string {
-  return Buffer.from(text, 'utf16le').toString('hex');
-}
-function dec(hex: string): string {
-  if (!/^(?:[0-9a-f]{4})*$/.test(hex)) throw new Error('bad field');
-  return Buffer.from(hex, 'hex').toString('utf16le');
-}
-
-// Both state files end with this line; a file without it was truncated and
-// is treated as damaged (a miss), never as a shorter valid file.
-const END = 'end';
-
-function watch(path: string): void {
-  if (!watched.has(path)) watched.set(path, signature(path));
-}
-
 // The hook input (Claude Code's own JSON on stdin, not a plugin file): `cwd`
 // follows the session into a --worktree, where $CLAUDE_PROJECT_DIR stays on
-// the main checkout; `session_id` keys the rescan state.
+// the main checkout.
 interface HookInput {
   cwd: string | null;
-  sessionId: string | null;
   event: string | null;
-  // True when the fields were recovered from unparseable (oversized) input.
-  recovered: boolean;
 }
 function readInput(): HookInput {
-  const none: HookInput = { cwd: null, sessionId: null, event: null, recovered: false };
+  const none: HookInput = { cwd: null, event: null };
   if (process.stdin.isTTY) return none;
-  let raw: string;
   try {
-    raw = readFileSync(0, 'utf-8');
+    const input = JSON.parse(readFileSync(0, 'utf-8'));
+    const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+    return { cwd: str(input?.cwd), event: str(input?.hook_event_name) };
   } catch {
     return none;
-  }
-  const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
-  const head = raw.slice(0, MAX_JSON_BYTES);
-  try {
-    const input = JSON.parse(head);
-    return {
-      cwd: str(input?.cwd),
-      sessionId: str(input?.session_id),
-      event: str(input?.hook_event_name),
-      recovered: false,
-    };
-  } catch {
-    // Unparseable: usually a prompt past the cap cut the JSON short (#705).
-    // Recover the leading string fields; a quote inside a JSON string is
-    // escaped, so a prompt cannot forge a top-level key here.
-    const field = (key: string): string | null => {
-      const m = head.match(new RegExp(`"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`));
-      if (!m) return null;
-      try {
-        return str(JSON.parse(m[1]));
-      } catch {
-        return null;
-      }
-    };
-    const cwd = field('cwd');
-    const sessionId = field('session_id');
-    const event = field('hook_event_name');
-    if (event !== null) return { cwd, sessionId, event, recovered: true };
-    // Input arrived but its event is unknown: take the cheap path, never the
-    // SessionStart report. Empty input stays "no event" (a manual run).
-    return raw.trim() === ''
-      ? none
-      : { cwd, sessionId, event: 'UserPromptSubmit', recovered: true };
   }
 }
 const INPUT = readInput();
@@ -446,7 +351,6 @@ function readPluginMap(field: 'plugins' | 'enabledPlugins'): PluginMap {
 }
 
 function subdirs(dir: string): string[] {
-  watch(dir);
   try {
     return readdirSync(dir)
       .filter((d) => !d.startsWith('.'))
@@ -518,7 +422,6 @@ function unverifiable(id: string, origin: Origin, project?: string): Scanned {
 // "no such entry" is absence; any other lstat error counts as present, so an
 // unreadable path is reported rather than skipped (rule 2).
 function present(path: string): boolean {
-  watch(path);
   try {
     lstatSync(path);
     return true;
@@ -630,10 +533,6 @@ function localMarketplacePlugins(): Scanned[] {
   return found;
 }
 
-// Environment that moves what the scan reads (DOTFILES_DIR relocates the
-// manifest). The prompt path compares it, so a change rescans.
-const STATE_ENV = ['DOTFILES_DIR'];
-
 // Every plugin on disk, ids in the `enabledPlugins` forms
 // (<plugin>@<marketplace>, <name>@synced, <name>@skills-dir). Every cached
 // version is scanned, not only the recorded installPath: a session started
@@ -668,9 +567,6 @@ function pluginDirs(): (Scanned | UnnamedCacheVersion)[] {
   // resolve is scanned, and one that exists but cannot be listed is named.
   for (const project of PROJECT_DIRS) {
     const skills = join(project, '.claude', 'skills');
-    // Watched before the skip, so a link to ~/.claude/skills that is later
-    // replaced by a real directory still trips the rescan.
-    watch(skills);
     if (sameDir(skills, SKILLS_DIR)) continue;
     let entries: string[];
     try {
@@ -700,16 +596,15 @@ function sameDir(a: string, b: string): boolean {
   }
 }
 
-// Reported-record line -> label. The line is what the state file stores: a
-// project plugin's carries its checkout, so the same name in a second
-// checkout is new (#705).
+// Finding key -> printed label. A project plugin's key carries its checkout, so
+// the same name in a second checkout is its own finding (#705).
 interface ModFindings {
   mods: Map<string, string>;
   unknown: Map<string, string>;
 }
 
-function reportKey(tag: 'M' | 'U', label: string, project?: string): string {
-  return project === undefined ? `${tag} ${label}` : `${tag.toLowerCase()} ${enc(project)} ${label}`;
+function reportKey(label: string, project = ''): string {
+  return `${project}\0${label}`;
 }
 
 function hookEvidence(dir: string): 'modules' | 'unverifiable' | 'none' {
@@ -735,9 +630,9 @@ function findMods(allowed: string[]): ModFindings {
       let label = `blank cached ${entry.blankName} ${name}`;
       if (evidence === 'modules') label += ', hooks.json declares modules';
       if (evidence === 'unverifiable') label += ', hooks.json could not be verified';
-      // Match rescans by the actual path and hook evidence rather than the
-      // lossy display text. There is no plugin ID to allowlist here.
-      unknown.set(reportKey('U', `cache-identity ${enc(path)} ${evidence}`), `${shown(path)} (${label})`);
+      // Keyed by the actual path rather than the lossy display text. There is
+      // no plugin ID to allowlist here.
+      unknown.set(reportKey(path, 'cache-identity'), `${shown(path)} (${label})`);
       continue;
     }
     const { id, dir, origin, unverifiable: noManifest, project } = entry;
@@ -753,25 +648,19 @@ function findMods(allowed: string[]): ModFindings {
           : ` (sanitized; allowlist key: ${key})`) +
       (origin === 'project' ? ' (project .claude/skills)' : '');
     if (noManifest) {
-      unknown.set(reportKey('U', label, project), label);
+      unknown.set(reportKey(label, project), label);
       continue;
     }
     const evidence = hookEvidence(dir);
-    if (evidence === 'modules') mods.set(reportKey('M', label, project), label);
+    if (evidence === 'modules') mods.set(reportKey(label, project), label);
     if (evidence === 'unverifiable')
-      unknown.set(reportKey('U', label, project), label);
+      unknown.set(reportKey(label, project), label);
   }
   return { mods, unknown };
 }
 
-// `rescan` marks a mid-session report, which names only what is new.
-function modsWarning({ mods, unknown }: ModFindings, rescan = false): string {
-  let warning =
-    rescan && !profileUnknown && (mods.size > 0 || unknown.size > 0)
-      ? `⚠️  Plugin mods: plugin files changed mid-session (an install, ` +
-        `update, enable or /reload-plugins); the rescan found these not ` +
-        `reported earlier in this session (#618).\n`
-      : '';
+function modsWarning({ mods, unknown }: ModFindings): string {
+  let warning = '';
   if (unknown.size > 0) {
     const list = [...unknown.values()].map((p) => `  • ${p}`).join('\n');
     warning +=
@@ -962,175 +851,6 @@ function driftWarning(manifest: Manifest): string {
   return warning;
 }
 
-// ── Rescan state (#618) ─────────────────────────────────────────────────
-// Plain text, one record per line, so the cheap path parses no JSON:
-//   P <project dir>     a project dir the scan read (a cwd change is a change)
-//   W <sig> <path>      a watched path and its signature at scan time
-//   M|U <label>         a mod / unverifiable label already reported
-//   m|u <dir> <label>   the same for a project plugin; <dir> is its checkout
-//   E <name> <value>    a loader environment variable at scan time (`-` unset)
-//   end                 the last line; without it the state is damaged
-// Paths are enc()-encoded so a newline in an untrusted path cannot forge a
-// record; labels went through shown(), which leaves no newline.
-interface ScanState {
-  env: string[];
-  projects: string[];
-  watched: [string, string][];
-  reported: Set<string>;
-}
-
-function statePath(): string {
-  const id = INPUT.sessionId;
-  return join(
-    STATE_DIR,
-    id !== null && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : 'no-session',
-  );
-}
-
-// null when absent, unreadable, oversized or not this format (rule 2: the
-// caller treats that as a change and rescans).
-function readState(): ScanState | null {
-  try {
-    const path = statePath();
-    const st = statSync(path);
-    // Our own file, and hex paths make a large cache pass 1 MiB; this cap
-    // only refuses something no scan would write.
-    if (!st.isFile() || st.size > 64 * MAX_JSON_BYTES) return null;
-    const lines = readFileSync(path, 'utf-8').split('\n');
-    if (lines[0] !== 'plugin-drift-state v1') return null;
-    const body = lines.slice(1);
-    if (body.pop() !== '' || body.pop() !== END) return null;
-    const state: ScanState = {
-      env: [],
-      projects: [],
-      watched: [],
-      reported: new Set(),
-    };
-    for (const line of body) {
-      if (line.startsWith('E ')) {
-        state.env.push(line);
-        continue;
-      }
-      const tag = line.slice(0, 2);
-      const rest = line.slice(2);
-      if (tag === 'P ') state.projects.push(dec(rest));
-      else if (tag === 'W ') {
-        const space = rest.indexOf(' ');
-        if (space < 0) return null;
-        state.watched.push([dec(rest.slice(space + 1)), rest.slice(0, space)]);
-      } else if (tag === 'M ' || tag === 'U ' || tag === 'm ' || tag === 'u ')
-        state.reported.add(line);
-      else return null;
-    }
-    // A full scan always reads something, so no watched path is damage too.
-    return state.watched.length > 0 ? state : null;
-  } catch {
-    return null;
-  }
-}
-
-// Write-then-rename, so a concurrent reader sees the old file or the new one.
-// Advisory: a failed write only means the next run scans or lists again.
-function atomicWrite(path: string, lines: string[]): void {
-  const tmp = `${path}.${process.pid}.tmp`;
-  try {
-    mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-    writeFileSync(tmp, lines.join('\n') + '\n', { mode: 0o600 });
-    renameSync(tmp, path);
-  } catch {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      // Nothing was written.
-    }
-  }
-}
-
-function writeState(reported: Set<string>): void {
-  try {
-    writeStateLines(reported);
-  } catch {
-    // Without state the next prompt rescans and re-reports (rule 2).
-  }
-}
-
-function writeStateLines(reported: Set<string>): void {
-  const lines = ['plugin-drift-state v1'];
-  lines.push(...envLines());
-  for (const dir of PROJECT_DIRS) lines.push(`P ${enc(dir)}`);
-  for (const [path, sig] of watched) lines.push(`W ${sig} ${enc(path)}`);
-  lines.push(...reported, END);
-  // Without state the next prompt rescans and re-reports (rule 2).
-  atomicWrite(statePath(), lines);
-}
-
-// Old sessions' state files, so the directory cannot grow without bound.
-function pruneState(): void {
-  try {
-    const now = Date.now();
-    for (const name of readdirSync(STATE_DIR)) {
-      const path = join(STATE_DIR, name);
-      try {
-        if (now - lstatSync(path).mtimeMs > STATE_TTL_MS) unlinkSync(path);
-      } catch {
-        // Gone already, or not ours to remove.
-      }
-    }
-  } catch {
-    // No state dir yet.
-  }
-}
-
-function reportedKeys({ mods, unknown }: ModFindings): Set<string> {
-  return new Set([...mods.keys(), ...unknown.keys()]);
-}
-
-function profileLine(): string {
-  // Persist only the decision, never an arbitrary project-supplied value.
-  return `E ${enc(SCRUB_FLAG)} ${profileUnknown ? enc('1') : '-'}`;
-}
-
-function envLines(): string[] {
-  return STATE_ENV.map((name) => {
-    const value = process.env[name];
-    return `E ${enc(name)} ${value === undefined ? '-' : enc(value)}`;
-  }).concat(profileLine());
-}
-
-// The cheap path: true when nothing the last scan read has changed.
-function unchanged(state: ScanState | null): boolean {
-  if (state === null) return false;
-  if (state.env.join('\n') !== envLines().join('\n')) return false;
-  if (state.projects.join('\n') !== PROJECT_DIRS.join('\n')) return false;
-  return state.watched.every(([path, sig]) => signature(path) === sig);
-}
-
-function rescan(): void {
-  const state = readState();
-  if (unchanged(state)) return;
-  profileNotice();
-  watch(MANIFEST); // Signed before it is read, so a swap in between is a change.
-  const manifest = readManifest();
-  // A warning from a different project or uncertain profile cannot
-  // establish that the current session already saw the same mod.
-  const profileChanged = state !== null && !state.env.includes(profileLine());
-  const before =
-    state && !profileChanged && state.projects.join('\n') === PROJECT_DIRS.join('\n')
-      ? state.reported
-      : new Set<string>();
-  let found: ModFindings | null = null;
-  section('plugin mods', () => {
-    found = findMods(manifest.modsOk);
-    const fresh: ModFindings = {
-      mods: new Map([...found.mods].filter(([k]) => !before.has(k))),
-      unknown: new Map([...found.unknown].filter(([k]) => !before.has(k))),
-    };
-    return modsWarning(fresh, !profileChanged);
-  });
-  // A scan that threw keeps the old state, so the next prompt tries again.
-  if (found !== null) writeState(new Set([...before, ...reportedKeys(found)]));
-}
-
 function profileNotice(): void {
   if (profileUnknown)
     collected +=
@@ -1139,31 +859,18 @@ function profileNotice(): void {
 }
 
 function main(): void {
-  if (INPUT.event === 'UserPromptSubmit') {
-    // Recovered input whose session_id sat past the cut has no session of
-    // its own. The shared no-session state would let this prompt consume
-    // another session's pending warning (#705), so it reports nothing; the
-    // session's next ordinary prompt reports as usual.
-    if (INPUT.recovered && INPUT.sessionId === null) return;
-    rescan();
-    return;
-  }
+  // Settings written before 2026-12-22 also register this hook on
+  // UserPromptSubmit, where the full report would repeat on every prompt.
+  if (INPUT.event === 'UserPromptSubmit') return;
   profileNotice();
-  watch(MANIFEST); // Signed before it is read, so a swap in between is a change.
   const manifest = readManifest();
-  let found: ModFindings | null = null;
-  section('plugin mods', () => {
-    found = findMods(manifest.modsOk);
-    return modsWarning(found);
-  });
+  section('plugin mods', () => modsWarning(findMods(manifest.modsOk)));
   // Nobody reads install advice in a headless run (claude -p, the Agent SDK).
   // The mod scan above must not depend on this: Bun loads a checkout's .env, so
   // a cloned repo can set the variable (#892).
   if (!process.env.CLAUDE_CODE_ENTRYPOINT?.startsWith('sdk-')) {
     section('plugin drift', () => driftWarning(manifest));
   }
-  pruneState();
-  if (found !== null) writeState(reportedKeys(found));
 }
 
 try {
