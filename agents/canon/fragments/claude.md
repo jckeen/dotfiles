@@ -56,8 +56,9 @@ a rule and by review where it has none.
   or only that a mock was called. Use the lowest level that proves the change,
   and an in-memory fake over a mock.
 - In tests, use the real engine or parser over a hand-rolled regex or scanner.
-- Review a risky surface (auth, path/host handling, file IO, schemas, hash
-  chains) when its first draft is complete, not at a final gate.
+- Take an early look at a risky surface (auth, path/host handling, file IO,
+  schemas, hash chains) when its first draft is complete. The finished change
+  still gets its one full review.
 - A review finding is usually a category: sweep the siblings and ship one fix.
 - Re-run a subagent's "verified" claim when it contradicts what you can check.
 - When a "must NOT happen" rule can be code or CI in under ~50 lines, do that.
@@ -72,7 +73,7 @@ a rule and by review where it has none.
 ## Documentation
 - Docs are part of done. A removal, migration or refactor updates every living
   doc in the same pass; `rg -i` the removed name to prove it. Keep history as is.
-- Update `CHANGELOG.md` every 1–2 meaningful commits, not at session end. Where
+- Write the `CHANGELOG.md` entry with the change it describes, before the PR. Where
   the repo has `changelog.d/`, write `changelog.d/<branch-slug>.md` instead: no
   `<` placeholders, code fences or HTML comments. When picking up project work,
   read the newest entries and fragments first.
@@ -94,7 +95,7 @@ a rule and by review where it has none.
   never replaces a required or requested review.
 - After each fix, re-run affected checks and required reviews. P0/P1 blockers or
   a missing required review after 2 fix rounds: stop as blocked for the operator.
-  Merge once required reviews, blocking threads and CI are clear.
+  Merge once required reviews, human review threads and CI are clear.
 - Do not finish with a check or gate unresolved. Run what fits in 10 minutes in
   the foreground; start longer ones in the background and wait for the result.
   Then land the work or write a blocker handoff.
@@ -104,7 +105,8 @@ a rule and by review where it has none.
   `codex review --base origin/main`, whose exit code is not a verdict, so read
   the findings. Claude reviews work that Codex built.
 - Before merging, read the Codex bot's review threads with
-  `~/.claude/scripts/codex-threads.sh list --pr N`.
+  `~/.claude/scripts/codex-threads.sh list --pr N` and fix the real ones. An
+  unresolved bot thread does not block a merge by itself.
 
 ## Git and CI
 - Commit or push only when asked or under a standing order. Force-push, rebase,

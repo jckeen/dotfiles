@@ -14,6 +14,6 @@ repo-health	agent-only	Claude reads the repo directly for the equivalent read-on
 review	agent-only	Claude uses its built-in /code-review from orchestrate.
 session-retro	shared
 simplify	agent-only	Claude uses its built-in /simplify from orchestrate.
-ci-cost	claude-only	On-demand detail behind the short CI rule in Claude's instruction file; Codex and Antigravity carry the full block from agents/canon/CANON.md.
-stacked-prs	claude-only	On-demand detail behind the short stacking rule in Claude's instruction file; Codex and Antigravity carry the full block from agents/canon/CANON.md.
+ci-cost	shared
+stacked-prs	shared
 vercel-logs	claude-only	Compares the Vercel CLI with the Vercel MCP runtime-logs tool, which only the Claude setup connects.

@@ -5,9 +5,10 @@ description: Rules for spending hosted CI minutes (one full suite per merge, whe
 
 # CI cost
 
-Hosted CI minutes are a budget, in every repo. The Codex and Antigravity copy of
-these rules is the `ci-cost` block in `agents/canon/CANON.md` in the dotfiles
-repo. Change both together.
+Hosted CI minutes are a budget, in every repo.
+
+In the dotfiles repo, edit `claude/skills/ci-cost/SKILL.md`. The copy under
+`agents/skills/` is generated from it by `claude/scripts/gen-instruction-files.sh`.
 
 - The target: the full suite runs once per merge and every other run is cheap.
   With a merge queue that one run is the queue's. Without one it is the pull

@@ -1,7 +1,7 @@
 # Codex Global Guidance
 
 This is how I run Codex day-to-day — the public-safe layer, anyway. It pairs
-with the Claude Code setup in this repo so `cx` mirrors `cc`: same skill names,
+with the Claude Code setup in this repo so `cx` mirrors `cc`: shared workflows,
 same review rhythm, same Codex-aware guardrails. The rules below are the small
 set of working-style defaults I want every Codex session to share, regardless
 of which machine I'm on. Personal identity, project context, tokens, and
@@ -31,9 +31,10 @@ machine paths stay out of here — they live in `~/dev/codex-memory`.
 ## Multi-Agent Teamwork
 
 When Claude Code (`cc`) and Antigravity share this repo, we're one team
-coordinating through artifacts — instructions + skills (loaded identically via
-the AgentPack), GitHub issues, `handoff` notes, and git — not a shared chat.
-Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
+coordinating through artifacts — instructions + skills (`setup.sh` links each
+tool its own set), GitHub issues, `handoff` notes, and git — not a shared chat.
+Full role table and rationale: `~/.claude/MULTI-AGENT.md` (where Claude Code is
+not set up, `claude/MULTI-AGENT.md` in the dotfiles checkout). The operative rules:
 
 - **Assign roles explicitly:** the active session is the conductor and owns
   planning, integration, verification, delivery, and handoffs. Assign bounded
@@ -46,12 +47,9 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
 
 <!-- include:build-standards -->
 
-## Stacked Pull Requests
+## Pull Requests And CI
 
 <!-- include:stacked-prs -->
-
-## CI Cost
-
 <!-- include:ci-cost -->
 
 ## Public Safety
