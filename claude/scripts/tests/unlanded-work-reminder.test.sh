@@ -442,6 +442,112 @@ else
   fail "multiple pushurl handling wrong: unlanded=$out_multi_unlanded landed=$out_multi_landed"
 fi
 
+# Interactive repeats. A message prints once per session, checkout and event
+# until it changes; anything the hook cannot record or identify prints.
+run_event() { # run_event <event> <dir> <session>
+  jq -nc --arg e "$1" --arg cwd "$2" --arg sid "$3" \
+    '{"hook_event_name":$e,"cwd":$cwd,"session_id":$sid}' | CLAUDE_AUTONOMOUS_RUN=0 "$HOOK"
+}
+says() { grep -q '"systemMessage"' <<<"$1" && grep -qF "$2" <<<"$1"; }
+
+# 24. The same message is shown once; a changed one is shown, and so is a return to the first.
+printf 'a\n' > "$T/repo/a.txt"
+r1="$(run_event Stop "$T/repo" s24)"
+r2="$(run_event Stop "$T/repo" s24)"
+printf 'b\n' > "$T/repo/b.txt"
+r3="$(run_event Stop "$T/repo" s24)"
+rm -f "$T/repo/b.txt"
+r4="$(run_event Stop "$T/repo" s24)"
+if says "$r1" '1 dirty file(s)' && [ -z "$r2" ] && says "$r3" '2 dirty file(s)' && says "$r4" '1 dirty file(s)'; then
+  ok "an unchanged message is shown once and every change is shown"
+else
+  fail "repeat handling wrong: r1=$r1 r2=$r2 r3=$r3 r4=$r4"
+fi
+
+# 25. Stop and SubagentStop each show their own first message.
+e1="$(run_event SubagentStop "$T/repo" s24)"
+e2="$(run_event SubagentStop "$T/repo" s24)"
+e3="$(run_event SubagentStop "$T/repo" s25)"
+e4="$(run_event Stop "$T/repo" s25)"
+if says "$e1" '1 dirty' && [ -z "$e2" ] && says "$e3" '1 dirty' && says "$e4" '1 dirty'; then
+  ok "Stop and SubagentStop do not hide each other's first message"
+else
+  fail "events share state: e1=$e1 e2=$e2 e3=$e3 e4=$e4"
+fi
+
+# 26. Another checkout of the same session is announced on its own.
+printf 'a\n' > "$T/wt/a.txt"
+printf 'a\n' > "$T/wt2/a.txt"
+c1="$(run_event Stop "$T/wt" s24)"
+c2="$(run_event Stop "$T/wt2" s24)"
+rm -f "$T/wt/a.txt" "$T/wt2/a.txt"
+if says "$c1" 'linked worktree: 1 dirty' && says "$c2" 'linked worktree: 1 dirty'; then
+  ok "each checkout is announced separately"
+else
+  fail "a sibling checkout hid a warning: c1=$c1 c2=$c2"
+fi
+
+# 27. A clean stop of either event resets both, so the same text is announced again.
+rm -f "$T/repo/a.txt"
+clean="$(run_event SubagentStop "$T/repo" s24)"
+printf 'new\n' > "$T/repo/new.txt"
+n1="$(run_event Stop "$T/repo" s24)"
+n2="$(run_event SubagentStop "$T/repo" s24)"
+if [ -z "$clean" ] && says "$n1" '1 dirty' && says "$n2" '1 dirty'; then
+  ok "a clean checkout resets both events"
+else
+  fail "new work after a clean stop was hidden: clean=$clean n1=$n1 n2=$n2"
+fi
+
+# 28. Without a usable session ID or a known event there is nothing safe to compare with.
+u1="$(run_hook "$T/repo" s28; run_hook "$T/repo" s28)"
+u2="$(run_event Stop "$T/repo" ''; run_event Stop "$T/repo" '')"
+u3="$(run_event Stop "$T/repo" 'a/b'; run_event Stop "$T/repo" 'ab')"
+if [ "$(grep -c systemMessage <<<"$u1")" = 2 ] && [ "$(grep -c systemMessage <<<"$u2")" = 2 ] \
+  && [ "$(grep -c systemMessage <<<"$u3")" = 2 ]; then
+  ok "an unidentified session or event always prints"
+else
+  fail "unidentified input was deduplicated: u1=$u1 u2=$u2 u3=$u3"
+fi
+
+# 29. State that cannot be created, read or written prints every time.
+: > "$T/not-a-dir"
+s1="$(XDG_RUNTIME_DIR="$T/not-a-dir" run_event Stop "$T/repo" s29 2>&1)"
+s2="$(XDG_RUNTIME_DIR="$T/not-a-dir" run_event Stop "$T/repo" s29 2>&1)"
+if jq -e .systemMessage <<<"$s1" >/dev/null && jq -e .systemMessage <<<"$s2" >/dev/null; then
+  ok "an uncreatable state directory prints every time, as valid JSON"
+else
+  fail "an uncreatable state directory hid or garbled a warning: s1=$s1 s2=$s2"
+fi
+# Root ignores mode bits, so these would fail for the wrong reason there.
+if [ "$(id -u)" -ne 0 ]; then
+  run_event Stop "$T/repo" s29 >/dev/null
+  for mode in 0444 0222; do
+    chmod "$mode" "$XDG_RUNTIME_DIR"/unlanded-work-stop/s29_*
+    m1="$(run_event Stop "$T/repo" s29 2>&1)"
+    m2="$(run_event Stop "$T/repo" s29 2>&1)"
+    if jq -e .systemMessage <<<"$m1" >/dev/null && jq -e .systemMessage <<<"$m2" >/dev/null; then
+      ok "a state file with mode $mode prints every time"
+    else
+      fail "a state file with mode $mode hid a warning: m1=$m1 m2=$m2"
+    fi
+  done
+else
+  echo "skip - state files with restricted modes (root ignores mode bits)"
+fi
+
+# 30. A shown message does not use up the autonomous blocks, or the other way round.
+run_event Stop "$T/repo" s30 >/dev/null
+b1="$(jq -nc --arg cwd "$T/repo" '{"hook_event_name":"Stop","cwd":$cwd,"session_id":"s30"}' | CLAUDE_AUTONOMOUS_RUN=1 "$HOOK")"
+b2="$(jq -nc --arg cwd "$T/repo" '{"hook_event_name":"Stop","cwd":$cwd,"session_id":"s30-b"}' | CLAUDE_AUTONOMOUS_RUN=1 "$HOOK")"
+b3="$(run_event Stop "$T/repo" s30-b)"
+rm -f "$T/repo/new.txt"
+if grep -q 'stop check 1/3' <<<"$b1" && grep -q 'stop check 1/3' <<<"$b2" && says "$b3" '1 dirty'; then
+  ok "autonomous blocks and interactive messages keep separate state"
+else
+  fail "modes share state: b1=$b1 b2=$b2 b3=$b3"
+fi
+
 echo ""
 echo "$pass passed, $failed failed"
 [ "$failed" -eq 0 ]

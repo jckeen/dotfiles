@@ -11,7 +11,9 @@
 #
 # Modes:
 #   - Default (interactive): prints an advisory `systemMessage` when dirty files
-#     or unpushed linked-worktree commits exist.
+#     or unpushed linked-worktree commits exist and the message differs from the
+#     last one shown for this session, checkout and event. A clean checkout
+#     resets that. Whatever cannot be compared or recorded is printed.
 #   - Autonomous (`CLAUDE_AUTONOMOUS_RUN=1`):
 #     returns `{"decision":"block","reason":...}` for up to 3 stop attempts per
 #     session and checkout, then degrades to an advisory `systemMessage` until that checkout is clean.
@@ -225,6 +227,20 @@ PY
 [ -n "$checkout_id" ] || checkout_id="default"
 budget="$state_dir/${session}_${checkout_id}"
 
+# Where the last interactive message is kept, one file per event so Stop and
+# SubagentStop cannot hide each other's. Empty (always print) unless session,
+# checkout and event are all known: a shared fallback name would let one
+# session's message hide another's.
+event="$(jq -r '.hook_event_name // empty' <<<"$input" 2>/dev/null || true)"
+shown=""
+case "$event" in
+  Stop|SubagentStop)
+    if [ "$session" = "$session_raw" ] && [ "$session" != default ] && [ "$checkout_id" != default ]; then
+      shown="$budget.shown-$event"
+    fi
+    ;;
+esac
+
 status_failed=0
 status_tmp="$(mktemp "${TMPDIR:-/tmp}/unlanded-status.XXXXXX" 2>/dev/null || true)"
 if [ -z "$status_tmp" ] \
@@ -329,6 +345,9 @@ PY
 
 if [ "$status_failed" -eq 0 ] && [ "$dirty_count" -eq 0 ] && [ "$unpushed_count" -eq 0 ]; then
   reset_budget_locked
+  for shown in "$budget".shown-*; do
+    [ -e "$shown" ] && { : >"$shown"; } 2>/dev/null
+  done
   exit 0
 fi
 
@@ -367,6 +386,13 @@ if [ "$autonomous" -eq 1 ]; then
   exit 0
 fi
 
-jq -nc --arg m "[UnlandedWorkReminder] ${summary}: ${details}." \
-  '{"systemMessage":$m}'
+message="[UnlandedWorkReminder] ${summary}: ${details}."
+# A file this hook could not have updated may be stale, so it hides nothing.
+if [ -n "$shown" ] && [ -w "$shown" ] && [ "$(cat "$shown" 2>/dev/null)" = "$message" ]; then
+  exit 0
+fi
+jq -nc --arg m "$message" '{"systemMessage":$m}'
+if [ -n "$shown" ] && mkdir -p "$state_dir" 2>/dev/null; then
+  { printf '%s\n' "$message" >"$shown"; } 2>/dev/null
+fi
 exit 0

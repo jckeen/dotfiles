@@ -603,23 +603,11 @@ jobs:
         if: ${{ !cancelled() && matrix.shard == 'checkers' }}
         run: claude/scripts/tests/unlanded-work-reminder.test.sh
 
-      # SessionStart reminder for unread session-retro proposals (#741): the
-      # marker rule, and that no proposal text or filename reaches the context.
-      - name: retro-proposals reminder (self-test)
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
-        run: claude/scripts/tests/retro-proposals-reminder.test.sh
-
       # Drift is measured against user-scope installs only: a `--scope project`
       # plugin is the target project's, not the manifest's.
       - name: plugin drift check (self-test)
         if: ${{ !cancelled() && matrix.shard == 'checkers' }}
         run: claude/scripts/tests/plugin-drift.test.sh
-
-      # Exit-0 stderr reaches only the debug log, so the warning must be stdout
-      # JSON (systemMessage + additionalContext), and silence must be empty (#593).
-      - name: stale-review push warning (self-test)
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
-        run: claude/scripts/tests/pre-push-stale-sha.test.sh
 
       # The pinned image bundles shellcheck and pyflakes, so every `run:`
       # block in .github/workflows is shellchecked here; the standalone

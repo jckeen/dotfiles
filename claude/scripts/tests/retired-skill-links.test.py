@@ -218,6 +218,25 @@ class RemovedHarvestTests(unittest.TestCase):
                 self.assertFalse((home / ".claude" / name).is_symlink(), name)
 
 
+class RemovedHookTests(unittest.TestCase):
+    REMOVED = (
+        "StripProjectPermissions.hook.ts",
+        "RetroProposalsReminder.hook.sh",
+        "PrePushStaleSHACheck.hook.ts",
+    )
+
+    def test_launch_heal_removes_links_of_removed_hooks(self):
+        with fixture("claude") as (repo, home, run):
+            hooks = home / ".claude/hooks"
+            for name in self.REMOVED:
+                link_to(hooks / name, repo / "claude/hooks" / name)
+            self.assertEqual(run().returncode, 1)
+            result = run("--heal")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for name in self.REMOVED:
+                self.assertFalse((hooks / name).is_symlink(), name)
+
+
 class RemovedAgentTests(unittest.TestCase):
     REMOVED = (
         "code-simplifier dependency-doctor growth-strategist launch-operator package-scout "

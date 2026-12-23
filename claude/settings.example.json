@@ -14,22 +14,8 @@
           },
           {
             "type": "command",
-            "command": "\"$HOME/.claude/hooks/RetroProposalsReminder.hook.sh\""
-          },
-          {
-            "type": "command",
             "command": "\"$HOME/.claude/hooks/HygieneStatus.hook.sh\""
           },
-          {
-            "type": "command",
-            "command": "\"$HOME/.claude/hooks/PluginDriftCheck.hook.ts\""
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/PluginDriftCheck.hook.ts\""
@@ -43,11 +29,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.claude/hooks/conventional-commit.sh\""
-          },
-          {
-            "type": "command",
-            "command": "\"$HOME/.claude/hooks/PrePushStaleSHACheck.hook.ts\""
+            "command": "\"$HOME/.claude/hooks/conventional-commit.sh\"",
+            "if": "Bash(*git*commit*)"
           },
           {
             "type": "command",

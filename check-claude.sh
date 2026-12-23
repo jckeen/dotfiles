@@ -97,6 +97,12 @@ for retired in hooks/PreMergeCodexHarvest.hook.sh scripts/harvest-codex-comments
   scripts/fleet-codex-review.sh; do
   heal_retired_link "$CLAUDE_DST/$retired" "$CLAUDE_SRC/$retired" "$CLAUDE_SRC/$retired"
 done
+# Hooks removed 2026-12-22. Their leftover links would fail the launch check.
+for retired in PrePushStaleSHACheck.hook.ts RetroProposalsReminder.hook.sh \
+  StripProjectPermissions.hook.ts; do
+  heal_retired_link "$CLAUDE_DST/hooks/$retired" "$CLAUDE_SRC/hooks/$retired" \
+    "$CLAUDE_SRC/hooks/$retired"
+done
 # Agents removed 2026-12-22. Their leftover links would fail the launch check.
 for retired in code-simplifier dependency-doctor growth-strategist launch-operator package-scout \
   perf-accessibility product-strategist repo-scout sme-evals sme-mods \
