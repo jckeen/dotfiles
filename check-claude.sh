@@ -106,7 +106,8 @@ done
 # Agents removed 2026-12-22. Their leftover links would fail the launch check.
 for retired in code-simplifier dependency-doctor growth-strategist launch-operator package-scout \
   perf-accessibility product-strategist repo-scout sme-evals sme-mods \
-  test-writer trust-safety ux-reviewer; do
+  test-writer trust-safety ux-reviewer \
+  sme-context sme-models sme-skills sme-workflows; do
   heal_retired_link "$CLAUDE_DST/agents/$retired.md" "$CLAUDE_SRC/agents/$retired.md" \
     "$CLAUDE_SRC/agents/$retired.md"
 done

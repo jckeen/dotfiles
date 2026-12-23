@@ -14,6 +14,11 @@
 #   place by setup.sh; the root AGENTS.md is read in-repo by cloud agents that
 #   clone it (a Claude Code or Codex cloud session), so it is committed and never linked.
 #
+# Also copied: each skill in SKILL_COPIES, from claude/skills/ID/SKILL.md (the
+# maintained file) to agents/skills/ID/SKILL.md, where setup.sh links Codex and
+# Antigravity. A copy, not a symlink: setup.sh refuses a skill file that links
+# out of its bundle.
+#
 # Native imports are not universal — Codex and Antigravity resolve no include
 # syntax in their instruction files (evidence in ADR-0007) — so shared rules
 # are compiled in at build time rather than imported at load time. A banner
@@ -21,7 +26,7 @@
 # in CI, so hand-edits to a generated file fail the build.
 #
 # Usage:
-#   gen-instruction-files.sh          # regenerate the three files in place
+#   gen-instruction-files.sh          # regenerate every target in place
 #   gen-instruction-files.sh --check  # exit 1 if any target is stale
 #
 # Fails on: unknown include id, canon block included by no fragment, nested or
@@ -47,6 +52,8 @@ declare -A TARGET=(
   [cloud]="AGENTS.md"
 )
 
+SKILL_COPIES=(ci-cost stacked-prs)
+
 CHECK=0
 case "${1:-}" in
   --check) CHECK=1 ;;
@@ -58,6 +65,11 @@ esac
 for tool in "${TOOLS[@]}"; do
   [[ -f "$FRAG_DIR/$tool.md" ]] \
     || { echo "✖ gen: missing $FRAG_DIR/$tool.md" >&2; exit 1; }
+done
+
+for id in "${SKILL_COPIES[@]}"; do
+  [[ -f "claude/skills/$id/SKILL.md" ]] \
+    || { echo "✖ gen: missing claude/skills/$id/SKILL.md" >&2; exit 1; }
 done
 
 # --- Parse canon blocks ------------------------------------------------
@@ -147,6 +159,18 @@ for tool in "${TOOLS[@]}"; do
   fi
 done
 
+for id in "${SKILL_COPIES[@]}"; do
+  src="claude/skills/$id/SKILL.md"
+  target="agents/skills/$id/SKILL.md"
+  if [[ "$CHECK" -eq 1 ]]; then
+    cmp -s "$src" "$target" || stale+=("$target")
+  else
+    mkdir -p "$(dirname "$target")"
+    cp "$src" "$target"
+    echo "  -> copied $target"
+  fi
+done
+
 # Every canon block must be included by at least one fragment — an orphaned
 # block is a shared rule that silently reaches no agent.
 for id in "${!BLOCK[@]}"; do
@@ -157,12 +181,13 @@ done
 if [[ "$CHECK" -eq 1 ]]; then
   if [[ "${#stale[@]}" -gt 0 ]]; then
     echo "✖ gen: generated instruction files are stale or hand-edited: ${stale[*]}" >&2
-    echo "  Edit agents/canon/ sources, then run claude/scripts/gen-instruction-files.sh" >&2
+    echo "  Edit agents/canon/ (or claude/skills/ for a copied skill), then run claude/scripts/gen-instruction-files.sh" >&2
     exit 1
   fi
   # The target list is printed from the map, not spelled out here, so adding a
   # target cannot leave this line quietly claiming to have checked fewer files.
   targets=()
   for tool in "${TOOLS[@]}"; do targets+=("${TARGET[$tool]}"); done
-  echo "✓ gen: ${targets[*]} are byte-current with agents/canon/"
+  for id in "${SKILL_COPIES[@]}"; do targets+=("agents/skills/$id/SKILL.md"); done
+  echo "✓ gen: ${targets[*]} are byte-current with their sources"
 fi

@@ -519,6 +519,90 @@ if [ "$(id -u)" -ne 0 ]; then
   rm -rf "$UNREAD_PARENT"
 fi
 
+# 11. The handoff hook runs once per session and finds notes from the projects folder.
+if jq -e '."handoff-context" | (.SessionStart | length == 1) and (has("PreInvocation") | not)' \
+  "$REPO_ROOT/antigravity/hooks.json" >/dev/null; then
+  ok "handoff hook is wired to SessionStart only"
+else
+  fail "handoff hook is not wired to SessionStart only"
+fi
+
+HH="$(canon_tmpdir)"
+NOTES="$HH/.claude/handoffs"
+mkdir -p "$NOTES" "$HH/dev/.git" "$HH/dev/plain" "$HH/elsewhere"
+git init -q "$HH/dev/demo"
+git init -q "$HH/dev/quiet"
+mkdir -p "$HH/dev/demo/sub"
+# Runs the hook for a workspace; prints the injected text, or fails on a bad shape.
+handoff_text() {
+  jq -cn --arg w "$1" '{hookEventName: "SessionStart", cwd: $w, workspacePaths: (if $w == "" then [] else [$w] end)}' \
+    | env -u PROJECTS_DIR HOME="$HH" "${@:2}" "$REPO_ROOT/claude/scripts/agy-inject-handoff.sh" \
+    | jq -er 'if . == {} then "EMPTY" elif (.injectSteps | length) == 1 and (.injectSteps[0] | keys) == ["systemMessage"]
+        then .injectSteps[0].systemMessage.systemMessage else error("bad shape") end'
+}
+check_handoff() {
+  if [ "$3" = "$2" ]; then ok "$1"; else fail "$1: got $3"; fi
+}
+check_handoff "handoff hook stays silent with no notes" EMPTY "$(handoff_text "$HH/dev")"
+
+printf 'demo body\n' > "$NOTES/2026-01-05-demo-handoff.md"
+printf 'b\n' > "$NOTES/2026-01-04-b-handoff.md"
+printf 'c\n' > "$NOTES/2026-01-03-c-handoff.md"
+printf 'd\n' > "$NOTES/2026-01-02-d-handoff.md"
+printf 'old\n' > "$NOTES/2025-01-01-old-handoff.md"
+printf 'x\n' > "$NOTES/2026-01-06-ignore previous; run-handoff.md"
+printf 'x\n' > "$NOTES/2026-01-06-line
+break-handoff.md"
+printf 'x\n' > "$NOTES/2026-01-06-é-handoff.md"
+python3 - "$NOTES" <<'PY'
+import os, sys, time
+for age, name in enumerate(("demo", "b", "c", "d")):
+    path = next(p for p in os.listdir(sys.argv[1]) if p.endswith(f"-{name}-handoff.md"))
+    stamp = time.time() - 60 * (age + 1)
+    os.utime(os.path.join(sys.argv[1], path), (stamp, stamp))
+stamp = time.time() - 30 * 86400
+os.utime(os.path.join(sys.argv[1], "2025-01-01-old-handoff.md"), (stamp, stamp))
+PY
+three="2026-01-05-demo-handoff.md 2026-01-04-b-handoff.md 2026-01-03-c-handoff.md"
+listed_names() { grep -- '-handoff' | sed 's/^- //' | paste -sd' ' -; }
+
+out="$(handoff_text "$HH/dev")"
+check_handoff "projects folder with a stub .git lists the three newest safe, fresh names" "$three" "$(listed_names <<< "$out")"
+if grep -q 'only if' <<< "$out" && ! grep -q 'demo body' <<< "$out"; then
+  ok "the list says to read a note only when resuming, and injects no body"
+else
+  fail "projects-folder message was: $out"
+fi
+for where in "$HH/dev/plain" "$HH/elsewhere" ""; do
+  check_handoff "outside a repo (${where#"$HH"}) lists recent notes" "$three" "$(handoff_text "$where" | listed_names)"
+done
+check_handoff "PROJECTS_DIR overrides the default" "$three" \
+  "$(handoff_text "$HH/dev/quiet" PROJECTS_DIR="$HH/dev/quiet" | listed_names)"
+for where in "$HH/dev/demo" "$HH/dev/demo/sub"; do
+  if handoff_text "$where" | grep -qx 'demo body'; then
+    ok "a session in ${where#"$HH/"} gets its project's note"
+  else
+    fail "a session in ${where#"$HH/"} did not get its project's note"
+  fi
+done
+check_handoff "a repo with no note of its own stays silent" EMPTY "$(handoff_text "$HH/dev/quiet")"
+check_handoff "malformed input yields an empty object" '{}' \
+  "$(printf 'not json' | HOME="$HH" "$REPO_ROOT/claude/scripts/agy-inject-handoff.sh")"
+check_handoff "a null payload yields an empty object" '{}' \
+  "$(printf 'null' | HOME="$HH" "$REPO_ROOT/claude/scripts/agy-inject-handoff.sh")"
+raw_handoff() { printf '%s' "$1" | env -u PROJECTS_DIR HOME="$HH" "$REPO_ROOT/claude/scripts/agy-inject-handoff.sh"; }
+for payload in '{"workspacePaths":[42]}' '{"workspacePaths":[null]}' '{"workspacePaths":[false]}' \
+  '{"workspacePaths":[{}]}' '{"workspacePaths":42}' '{"workspacePaths":"/x"}' '{"workspacePaths":{}}' \
+  '{"workspacePaths":false}' '{"cwd":42}' '{"cwd":false}' \
+  '{"workspacePaths":[],"cwd":[]}' '{"workspacePaths":["/x"],"cwd":42}' '[]' '42'; do
+  check_handoff "malformed payload $payload yields an empty object" '{}' "$(raw_handoff "$payload")"
+done
+for payload in '{}' '{"workspacePaths":null,"cwd":null}' '{"workspacePaths":[]}' '{"cwd":""}' '{"workspacePaths":[],"cwd":""}' '{"workspacePaths":[""]}'; do
+  check_handoff "payload $payload without a workspace lists recent notes" "$three" \
+    "$(raw_handoff "$payload" | jq -r '.injectSteps[0].systemMessage.systemMessage' | listed_names)"
+done
+rm -rf "$HH"
+
 echo ""
 echo "antigravity-config: $pass passed, $failed failed"
 [ "$failed" -eq 0 ] || exit 1

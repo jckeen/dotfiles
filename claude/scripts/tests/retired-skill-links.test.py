@@ -241,7 +241,7 @@ class RemovedAgentTests(unittest.TestCase):
     REMOVED = (
         "code-simplifier dependency-doctor growth-strategist launch-operator package-scout "
         "perf-accessibility product-strategist repo-scout sme-evals sme-mods test-writer "
-        "trust-safety ux-reviewer"
+        "trust-safety ux-reviewer sme-context sme-models sme-skills sme-workflows"
     ).split()
 
     def test_launch_heal_removes_links_of_removed_agents(self):

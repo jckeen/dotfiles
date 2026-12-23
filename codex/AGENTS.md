@@ -5,7 +5,7 @@
 # Codex Global Guidance
 
 This is how I run Codex day-to-day — the public-safe layer, anyway. It pairs
-with the Claude Code setup in this repo so `cx` mirrors `cc`: same skill names,
+with the Claude Code setup in this repo so `cx` mirrors `cc`: shared workflows,
 same review rhythm, same Codex-aware guardrails. The rules below are the small
 set of working-style defaults I want every Codex session to share, regardless
 of which machine I'm on. Personal identity, project context, tokens, and
@@ -52,9 +52,10 @@ machine paths stay out of here — they live in `~/dev/codex-memory`.
 ## Multi-Agent Teamwork
 
 When Claude Code (`cc`) and Antigravity share this repo, we're one team
-coordinating through artifacts — instructions + skills (loaded identically via
-the AgentPack), GitHub issues, `handoff` notes, and git — not a shared chat.
-Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
+coordinating through artifacts — instructions + skills (`setup.sh` links each
+tool its own set), GitHub issues, `handoff` notes, and git — not a shared chat.
+Full role table and rationale: `~/.claude/MULTI-AGENT.md` (where Claude Code is
+not set up, `claude/MULTI-AGENT.md` in the dotfiles checkout). The operative rules:
 
 - **Assign roles explicitly:** the active session is the conductor and owns
   planning, integration, verification, delivery, and handoffs. Assign bounded
@@ -94,13 +95,17 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
   required reviews after every fix. If blocking P0/P1 findings or unapproved
   required reviews remain unresolved after 2 fix rounds, stop as blocked and
   escalate to the operator rather than merging; once all required reviews,
-  blocking threads, and CI checks are clear, list optional non-blocking P2/P3
+  human review threads, and CI checks are clear, list optional non-blocking P2/P3
   findings in the pull request, file no issues for them, and merge.
+- **Codex bot threads:** before merging, read them with
+  `~/.claude/scripts/codex-threads.sh list --pr N` and fix the real ones. An
+  unresolved bot thread does not block a merge by itself; human review threads
+  and required reviews do.
 - **Verification and delivery ownership:** never finish with a verification
-  test or required review unresolved. Run checks in the foreground
-  (`BASH_DEFAULT_TIMEOUT_MS=600000`); one that needs longer than 10 minutes may
-  run in the background if you wait for its result before finishing. Then
-  either commit/push or record an explicit blocker handoff before stopping.
+  test or required review unresolved. Run checks in the foreground; one that
+  needs longer than 10 minutes may run in the background if you wait for its
+  result before finishing. Then either commit/push or record an explicit
+  blocker handoff before stopping.
 
 ## Build Standards
 
@@ -135,49 +140,21 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
     follows that code's current shape, and nothing existing is rewritten to
     conform.
 
-## Stacked Pull Requests
+## Pull Requests And CI
 
-- **Independent pull requests off the default branch are the default.** When
-  one change depends on another that is still open, first try to land the
-  lower one on the default branch on its own, complete and unused (behind a
-  flag, or as a new implementation nothing calls yet). Stack only when that
-  is not possible, and at most three layers deep. A stack is GitHub's native
-  one, made with the `gh stack` extension
-  (`gh extension install github/gh-stack`).
-  - *Merge* a stack with `gh stack merge --yes`, not `gh pr merge`. Where the
-    base has a merge queue, each layer becomes a queue entry with a build of
-    its own.
-  - *Land the whole stack at once.* When a lower layer lands alone, GitHub
-    replaces the commits of the layers above it, so a review of an old
-    head no longer counts and any layer that needs a review needs it
-    again. After that, do not run `gh stack sync`: once the layer has no
-    unpushed commits, fetch and reset it to the remote head.
-  - *Publishing layers:* `gh stack push`, `submit` and `sync` push every
-    branch of the stack in one push. Pushing needs no review. Where a layer
-    does get one (on request, or a high-risk change), check out that layer to
-    run it: a review covers only the checked-out head. A rebase gives
-    every layer above it a new head, so a layer that needs a review needs it
-    again before it merges.
-  - *Force-pushes:* those three commands push with a lease and may rewrite
-    the remote branches, and a lease does not protect commits someone else
-    added to a branch. Treat each such run as a force-push, under the same
-    confirmation rule as any other.
-
-## CI Cost
-
-- **Hosted CI minutes are a budget, in every repo.** The target: the full
-  suite runs once per merge and every other run is cheap. With a merge queue
-  that one run is the queue's. Without one it is the pull request's required
-  run, and the default branch may skip a job only when that same job already
-  passed on the identical tree; a job the pull request did not run (one that
-  needs protected secrets, or runs only on the default branch) still runs
-  there. When the task is CI, apply the measures: cancel
-  superseded pull-request runs, group routine dependency updates, and skip a
-  job only by a path rule, behind one always-running required check that
-  fails unless every job passed or was skipped by that rule. When the task is
-  something else, change no CI: file an issue. Required checks, branch
-  protection and merge queues are the operator's decision: propose, never
-  change. Never save minutes by weakening what gates a merge.
+- **Independent pull requests off the default branch are the default.** Land a
+  dependency first, unused or behind a flag. Only when that is not possible,
+  stack, at most three layers deep. Load the `stacked-prs` skill before any
+  `gh stack` command, and before opening, rebasing, updating or merging a pull
+  request based on another open one.
+- **`gh stack push`, `submit` and `sync` are force-pushes** of every branch in
+  the stack: confirm with the operator before each run.
+- **Hosted CI minutes are a budget, in every repo:** one full suite per merge.
+  Before a CI task (a workflow edit, CI time, cost or duplicate runs), load the
+  `ci-cost` skill. When the task is something else, change no CI: file an issue.
+  Required checks, branch protection, merge queues and CI gates are the
+  operator's decision: propose, never change. Never save minutes by weakening
+  what gates a merge.
 
 ## Public Safety
 
@@ -195,9 +172,11 @@ Full role table and rationale: `../claude/MULTI-AGENT.md`. The operative rules:
   verification task, the outcome must outlive my session: write or append a
   handoff note (same directory, same section format) or comment on the
   relevant issue/PR. A diagnosis that only reached one terminal is lost work.
-- **Session continuity:** when a handoff note carries a Codex session id,
-  resume it (`codex resume <id>` / `--last`) instead of cold-starting; record
-  my own session id in the note's "Session continuity" section when handing off.
+- **Session continuity:** when a handoff note carries a Codex session,
+  resume it with the launcher it names (`cx resume <id>` or `cxw resume <id>`)
+  instead of cold-starting. The two accounts keep separate sessions, so record
+  my own launcher and session id in the note's "Session continuity" section
+  when handing off. Avoid `--last`: it may pick another session.
 
 ## Private Memory
 

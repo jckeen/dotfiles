@@ -66,6 +66,8 @@ GitHub repo.
 - A bug starts with a failing test that reproduces it.
 - New work starts with one slice that runs end to end, then grows.
 - Make the smallest change that meets the criteria. Leave unrelated code alone.
+- On a risk surface, take an early look at the first complete draft. It does not
+  replace the full review in step 6.
 
 **Parallel agents** pay off only for independent parts:
 
@@ -130,8 +132,8 @@ A push needs only the secret scan, not a review.
 ## 7. Changelog, commit, PR
 
 - Update the docs the change makes wrong, regenerate generated files, and write
-  the changelog entry. Where the repo keeps `changelog.d/`, that is
-  `changelog.d/BRANCH-SLUG.md` (each `/` becomes `-`): a
+  the changelog entry with the change, before the PR. Where the repo keeps
+  `changelog.d/`, that is `changelog.d/BRANCH-SLUG.md` (each `/` becomes `-`): a
   `## YYYY-MM-DD — type: summary` heading, then `- ` bullets, with no code
   fences, HTML comments or `<` placeholders. Run
   `claude/scripts/assemble-changelog.sh --check` if the repo has it. Otherwise
@@ -147,7 +149,9 @@ A push needs only the secret scan, not a review.
   number in a list.
 - Watch CI to a result and fix failures. Before merging, read the Codex bot's
   threads with `~/.claude/scripts/codex-threads.sh list --pr N`, or with `gh`
-  where that script is not installed; nothing blocks the merge on them. Fix the real ones, and never resolve one without a reply.
+  where that script is not installed. Fix the real ones, and never resolve one
+  without a reply. An unresolved bot thread does not block a merge by itself;
+  human review threads and required reviews do.
 - Merge or enable auto-merge only with
   the user's permission or a standing order. Never force-push, bypass hooks or
   push to the default branch.
@@ -156,7 +160,8 @@ A push needs only the secret scan, not a review.
 
 - Remove the task's worktree only after its work has landed and you have
   permission; otherwise say where it is and who owns it.
-- `/handoff`, if available, when the session is ending or work is unfinished.
+- `/handoff`, if available, when the session is ending, work is unfinished, or
+  the user's standing orders ask for it.
 
 ## Before you call it done
 

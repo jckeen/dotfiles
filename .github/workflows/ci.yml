@@ -603,6 +603,10 @@ jobs:
         if: ${{ !cancelled() && matrix.shard == 'checkers' }}
         run: claude/scripts/tests/unlanded-work-reminder.test.sh
 
+      - name: handoff reminder (self-test)
+        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
+        run: claude/scripts/tests/handoff-reminder.test.sh
+
       # Drift is measured against user-scope installs only: a `--scope project`
       # plugin is the target project's, not the manifest's.
       - name: plugin drift check (self-test)

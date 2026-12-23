@@ -171,14 +171,15 @@ review does not establish browser or runtime behavior.
    and required reviews. If blocking P0/P1 findings or unapproved required
    reviews remain unresolved after 2 post-build fix rounds, stop as blocked
    and escalate to the operator rather than spinning an unbounded loop; once
-   all required reviews, blocking threads, and CI checks are clear, list
+   all required reviews, human review threads, and CI checks are clear, list
    optional non-blocking P2/P3 polish in the pull request, file no issues for
    it, and merge. A reviewer's exit code
    is not a verdict; read its findings.
 6. Publish, comment, merge, or perform another outward-facing action only when
    the user's request or an applicable standing authorization covers it.
-7. Persist a durable handoff or issue/PR verdict when project instructions
-   require one.
+7. Persist a durable handoff or issue/PR verdict when the session is ending,
+   work is unfinished, or the user's standing orders or project instructions
+   ask for one.
 
 ## Learn From Verified Work
 
