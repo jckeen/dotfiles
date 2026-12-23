@@ -132,12 +132,38 @@ fi
 TEST_SHIFTED=0
 agy --print '-c=example' -i --mode >/dev/null 2>&1
 expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|--print -c=example -i --mode
-binary|--mode auto --remote-control --print -c=example -i --mode"
+binary|--mode auto --print -c=example -i --mode"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
   ok "agy preserves option values during resume normalization and mode detection"
 else
   fail "agy option-value calls were: $(tr '\n' '|' < "$CALLS")"
 fi
+
+# One launch, compared on the arguments the binary receives.
+check_binary_args() {
+  local want="$1" label="$2" got
+  shift 2
+  : > "$CALLS"
+  agy "$@" >/dev/null 2>&1
+  got="$(grep '^binary|' "$CALLS")"
+  if [ "$got" = "binary|$want" ]; then ok "$label"; else fail "$label: got $got"; fi
+}
+for flag in -p --print -print --prompt -prompt; do
+  check_binary_args "--mode auto $flag hello" "agy $flag runs without --remote-control" "$flag" hello
+  check_binary_args "--mode auto $flag=hello" "agy $flag=PROMPT runs without --remote-control" "$flag=hello"
+done
+check_binary_args "--mode auto --remote-control -p hello" \
+  "agy keeps an explicit --remote-control on a print run" --remote-control -p hello
+check_binary_args "--mode auto --remote-control --prompt-interactive hello" \
+  "agy --prompt-interactive still gets --remote-control" --prompt-interactive hello
+check_binary_args "--mode auto --remote-control --model -p" \
+  "agy does not read an option value as a print flag" --model -p
+check_binary_args "--mode auto --remote-control --print-timeout 5s" \
+  "agy does not read --print-timeout as a print flag" --print-timeout 5s
+for flag in -r --resume -resume; do
+  check_binary_args "--mode auto --remote-control $flag --mode" \
+    "agy $flag consumes its conversation id" "$flag" --mode
+done
 
 : > "$CALLS"
 mkdir -p "$TEST_DEV/agy-memory"
@@ -174,11 +200,46 @@ else
   fail "agy --help ran the launch preflight: $(tr '\n' '|' < "$CALLS")"
 fi
 
+# The real preflight decides whether a launch resumes: only a resume skips the
+# repository pull.
+resume_state() (
+  # shellcheck source=../../../.bash_aliases
+  source "$REPO_ROOT/.bash_aliases"
+  _dev_dir() { printf '%s\n' "$TEST_DEV"; }
+  _check_antigravity_launch_health() { :; }
+  pull-all() { printf 'pull\n' >> "$CALLS"; }
+  : > "$CALLS"
+  agy "$@" >/dev/null 2>&1
+  if ! grep -q '^binary|' "$CALLS"; then echo "not launched"
+  elif grep -qx pull "$CALLS"; then echo fresh
+  else echo resume; fi
+)
+check_resume_state() {
+  local want="$1" got
+  shift
+  got="$(resume_state "$@")"
+  if [ "$got" = "$want" ]; then ok "agy $* is a $want launch"; else fail "agy $* should be $want, got $got"; fi
+}
+mkdir -p "$TEST_DEV/demo-project"
+for flag in -r --resume -resume; do
+  check_resume_state resume "$flag" some-id
+  check_resume_state resume "$flag=some-id"
+  check_resume_state resume demo-project "$flag" some-id
+  check_resume_state fresh --print "$flag"
+  check_resume_state fresh --model "$flag=some-id"
+  check_resume_state fresh -- "$flag"
+done
+check_resume_state fresh --model gemini-test
+check_resume_state resume --conversation some-id
+check_resume_state resume --continue
+check_resume_state resume -c=some-id
+check_resume_state fresh -c=false
+
 _agent_preflight() {
   printf 'unexpected preflight\n' >> "$CALLS"
   return 1
 }
-for utility in mcp remote-control mic-serve; do
+for utility in mcp remote-control mic-serve acp agentview conversations login logout server usage; do
   : > "$CALLS"
   if agy "$utility" --help >/dev/null 2>&1 &&
       [ "$(cat "$CALLS")" = "binary|$utility --help" ]; then
