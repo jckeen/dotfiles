@@ -43,7 +43,7 @@ _agent_preflight() {
 }
 
 agy --continue >/dev/null 2>&1
-expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=|_check_antigravity_launch_health|--continue
+expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|--continue
 binary|--mode auto --remote-control --continue"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
   ok "agy runs the Antigravity health preflight before the CLI and defaults to --mode auto --remote-control"
@@ -54,7 +54,7 @@ fi
 : > "$CALLS"
 TEST_SHIFTED=1
 agy demo-project --model gemini-test >/dev/null 2>&1
-expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=|_check_antigravity_launch_health|demo-project --model gemini-test
+expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|demo-project --model gemini-test
 binary|--mode auto --remote-control --model gemini-test"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
   ok "agy keeps cc/cx project-selection ergonomics without leaking the project name"
@@ -65,7 +65,7 @@ fi
 : > "$CALLS"
 TEST_SHIFTED=0
 agy --mode plan --continue >/dev/null 2>&1
-expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=|_check_antigravity_launch_health|--mode plan --continue
+expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|--mode plan --continue
 binary|--remote-control --mode plan --continue"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
   ok "agy honors an explicit --mode flag without duplicating --mode auto"
@@ -76,7 +76,7 @@ fi
 : > "$CALLS"
 TEST_SHIFTED=0
 agy --remote-control=false --continue >/dev/null 2>&1
-expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=|_check_antigravity_launch_health|--remote-control=false --continue
+expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|--remote-control=false --continue
 binary|--mode auto --remote-control=false --continue"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
   ok "agy honors an explicit --remote-control flag without duplicating --remote-control"
@@ -87,7 +87,7 @@ fi
 : > "$CALLS"
 TEST_SHIFTED=0
 agy -c 67f5203b-2f89-4ff0-9c9c-b3f924ba1ef8 >/dev/null 2>&1
-expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=|_check_antigravity_launch_health|-c 67f5203b-2f89-4ff0-9c9c-b3f924ba1ef8
+expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|-c 67f5203b-2f89-4ff0-9c9c-b3f924ba1ef8
 binary|--mode auto --remote-control --conversation 67f5203b-2f89-4ff0-9c9c-b3f924ba1ef8"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
   ok "agy rewrites -c <id> to --conversation <id> so CLI does not reject <id> as an unexpected positional arg"
@@ -98,7 +98,7 @@ fi
 : > "$CALLS"
 TEST_SHIFTED=0
 agy -c=67f5203b-2f89-4ff0-9c9c-b3f924ba1ef8 >/dev/null 2>&1
-expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=|_check_antigravity_launch_health|-c=67f5203b-2f89-4ff0-9c9c-b3f924ba1ef8
+expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|-c=67f5203b-2f89-4ff0-9c9c-b3f924ba1ef8
 binary|--mode auto --remote-control --conversation=67f5203b-2f89-4ff0-9c9c-b3f924ba1ef8"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
   ok "agy rewrites -c=<id> to --conversation=<id>"
@@ -109,7 +109,7 @@ fi
 : > "$CALLS"
 TEST_SHIFTED=0
 agy -c --model gemini-test >/dev/null 2>&1
-expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=|_check_antigravity_launch_health|-c --model gemini-test
+expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|-c --model gemini-test
 binary|--mode auto --remote-control -c --model gemini-test"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
   ok "agy preserves bare -c when followed by another flag"
@@ -120,7 +120,7 @@ fi
 : > "$CALLS"
 TEST_SHIFTED=0
 agy --continue=true -c=false >/dev/null 2>&1
-expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=|_check_antigravity_launch_health|--continue=true -c=false
+expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|--continue=true -c=false
 binary|--mode auto --remote-control --continue=true -c=false"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
   ok "agy preserves explicit boolean continue values (--continue=true, -c=false)"
@@ -131,7 +131,7 @@ fi
 : > "$CALLS"
 TEST_SHIFTED=0
 agy --print '-c=example' -i --mode >/dev/null 2>&1
-expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=|_check_antigravity_launch_health|--print -c=example -i --mode
+expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|--print -c=example -i --mode
 binary|--mode auto --print -c=example -i --mode"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
   ok "agy preserves option values during resume normalization and mode detection"
@@ -174,7 +174,7 @@ EOF
 chmod +x "$TEST_DEV/agy-memory/bootstrap.sh"
 agy --continue >/dev/null 2>&1
 rm -rf "$TEST_DEV/agy-memory"
-expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=|_check_antigravity_launch_health|--continue
+expected_calls="preflight|--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=|_check_antigravity_launch_health|--continue
 bootstrap
 binary|--mode auto --remote-control --continue"
 if [ "$(cat "$CALLS")" = "$expected_calls" ]; then
@@ -199,6 +199,41 @@ if [ "$(cat "$CALLS")" = "binary|--help" ]; then
 else
   fail "agy --help ran the launch preflight: $(tr '\n' '|' < "$CALLS")"
 fi
+
+# The real preflight decides whether a launch resumes: only a resume skips the
+# repository pull.
+resume_state() (
+  # shellcheck source=../../../.bash_aliases
+  source "$REPO_ROOT/.bash_aliases"
+  _dev_dir() { printf '%s\n' "$TEST_DEV"; }
+  _check_antigravity_launch_health() { :; }
+  pull-all() { printf 'pull\n' >> "$CALLS"; }
+  : > "$CALLS"
+  agy "$@" >/dev/null 2>&1
+  if ! grep -q '^binary|' "$CALLS"; then echo "not launched"
+  elif grep -qx pull "$CALLS"; then echo fresh
+  else echo resume; fi
+)
+check_resume_state() {
+  local want="$1" got
+  shift
+  got="$(resume_state "$@")"
+  if [ "$got" = "$want" ]; then ok "agy $* is a $want launch"; else fail "agy $* should be $want, got $got"; fi
+}
+mkdir -p "$TEST_DEV/demo-project"
+for flag in -r --resume -resume; do
+  check_resume_state resume "$flag" some-id
+  check_resume_state resume "$flag=some-id"
+  check_resume_state resume demo-project "$flag" some-id
+  check_resume_state fresh --print "$flag"
+  check_resume_state fresh --model "$flag=some-id"
+  check_resume_state fresh -- "$flag"
+done
+check_resume_state fresh --model gemini-test
+check_resume_state resume --conversation some-id
+check_resume_state resume --continue
+check_resume_state resume -c=some-id
+check_resume_state fresh -c=false
 
 _agent_preflight() {
   printf 'unexpected preflight\n' >> "$CALLS"

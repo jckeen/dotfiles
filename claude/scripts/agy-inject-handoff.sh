@@ -27,8 +27,13 @@ emit_message() {
 command -v jq >/dev/null 2>&1 || emit_empty
 
 INPUT="$(cat 2>/dev/null || true)"
-WORKSPACE="$(jq -er 'if type == "object" then .workspacePaths[0] // .cwd // "" else error("not an object") end' \
-  <<<"$INPUT" 2>/dev/null)" || emit_empty
+# A missing, null or empty workspace means none; any other non-string is malformed.
+WORKSPACE="$(jq -er '
+  def text: if type == "string" then . else error("not a string") end;
+  (if .cwd == null then "" else .cwd | text end) as $cwd
+  | if .workspacePaths == null or .workspacePaths == [] then $cwd
+    else .workspacePaths | if type == "array" then .[0] | text else error("not an array") end
+    end' <<<"$INPUT" 2>/dev/null)" || emit_empty
 
 HANDOFF_DIR="$HOME/.claude/handoffs"
 [[ -d "$HANDOFF_DIR" ]] || emit_empty

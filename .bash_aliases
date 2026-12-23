@@ -1081,7 +1081,9 @@ _agy_is_bool_literal() {
   esac
 }
 
-_agy_has_short_c_resume() {
+# Resume forms the generic preflight list cannot match safely: it does not skip
+# option values, so `--print -r` would read as a resume there.
+_agy_has_resume_alias() {
   local dev_dir
   dev_dir="$(_dev_dir)"
   if [ -n "${1:-}" ] && [[ "$1" != -* ]] && [ -d "$dev_dir/$1" ]; then
@@ -1091,7 +1093,7 @@ _agy_has_short_c_resume() {
     case "$1" in
       --) return 1 ;;
       -c=false|-c=FALSE|-c=False|-c=0|-c=f|-c=F|-c="") ;;
-      -c=*) return 0 ;;
+      -c=*|-r|-r=*|--resume|--resume=*|-resume|-resume=*) return 0 ;;
     esac
     if _agy_option_takes_value "$1" && [ "$#" -ge 2 ]; then
       shift 2
@@ -1124,8 +1126,8 @@ agy() {
       ;;
   esac
   _agent_force_resuming=0
-  _agy_has_short_c_resume "$@" && _agent_force_resuming=1
-  _agent_preflight "--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=" \
+  _agy_has_resume_alias "$@" && _agent_force_resuming=1
+  _agent_preflight "--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=" \
     "_check_antigravity_launch_health" "$@" || preflight_rc=$?
   if [ "$preflight_rc" -eq 2 ]; then agy "$@"; return $?; fi
   [ "$preflight_rc" -eq 0 ] || return 1

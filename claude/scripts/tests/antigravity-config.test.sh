@@ -588,6 +588,17 @@ done
 check_handoff "a repo with no note of its own stays silent" EMPTY "$(handoff_text "$HH/dev/quiet")"
 check_handoff "malformed input yields an empty object" '{}' \
   "$(printf 'not json' | HOME="$HH" "$REPO_ROOT/claude/scripts/agy-inject-handoff.sh")"
+raw_handoff() { printf '%s' "$1" | env -u PROJECTS_DIR HOME="$HH" "$REPO_ROOT/claude/scripts/agy-inject-handoff.sh"; }
+for payload in '{"workspacePaths":[42]}' '{"workspacePaths":[null]}' '{"workspacePaths":[false]}' \
+  '{"workspacePaths":[{}]}' '{"workspacePaths":42}' '{"workspacePaths":"/x"}' '{"workspacePaths":{}}' \
+  '{"workspacePaths":false}' '{"cwd":42}' '{"cwd":false}' \
+  '{"workspacePaths":[],"cwd":[]}' '{"workspacePaths":["/x"],"cwd":42}' '[]' '42'; do
+  check_handoff "malformed payload $payload yields an empty object" '{}' "$(raw_handoff "$payload")"
+done
+for payload in '{}' '{"workspacePaths":null,"cwd":null}' '{"workspacePaths":[]}' '{"cwd":""}' '{"workspacePaths":[],"cwd":""}' '{"workspacePaths":[""]}'; do
+  check_handoff "payload $payload without a workspace lists recent notes" "$three" \
+    "$(raw_handoff "$payload" | jq -r '.injectSteps[0].systemMessage.systemMessage' | listed_names)"
+done
 rm -rf "$HH"
 
 echo ""
