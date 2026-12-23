@@ -588,6 +588,8 @@ done
 check_handoff "a repo with no note of its own stays silent" EMPTY "$(handoff_text "$HH/dev/quiet")"
 check_handoff "malformed input yields an empty object" '{}' \
   "$(printf 'not json' | HOME="$HH" "$REPO_ROOT/claude/scripts/agy-inject-handoff.sh")"
+check_handoff "a null payload yields an empty object" '{}' \
+  "$(printf 'null' | HOME="$HH" "$REPO_ROOT/claude/scripts/agy-inject-handoff.sh")"
 raw_handoff() { printf '%s' "$1" | env -u PROJECTS_DIR HOME="$HH" "$REPO_ROOT/claude/scripts/agy-inject-handoff.sh"; }
 for payload in '{"workspacePaths":[42]}' '{"workspacePaths":[null]}' '{"workspacePaths":[false]}' \
   '{"workspacePaths":[{}]}' '{"workspacePaths":42}' '{"workspacePaths":"/x"}' '{"workspacePaths":{}}' \

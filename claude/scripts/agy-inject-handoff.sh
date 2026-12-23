@@ -30,7 +30,8 @@ INPUT="$(cat 2>/dev/null || true)"
 # A missing, null or empty workspace means none; any other non-string is malformed.
 WORKSPACE="$(jq -er '
   def text: if type == "string" then . else error("not a string") end;
-  (if .cwd == null then "" else .cwd | text end) as $cwd
+  if type != "object" then error("not an object") else . end
+  | (if .cwd == null then "" else .cwd | text end) as $cwd
   | if .workspacePaths == null or .workspacePaths == [] then $cwd
     else .workspacePaths | if type == "array" then .[0] | text else error("not an array") end
     end' <<<"$INPUT" 2>/dev/null)" || emit_empty
