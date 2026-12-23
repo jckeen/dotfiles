@@ -132,7 +132,7 @@ Mechanically:
   before the team acts on it. Output that only reached one terminal is lost.
 - **Resume, don't cold-start:** handoff notes carry a "Session continuity"
   section (codex session id, agy conversation id); the receiving agent resumes
-  that session when one is listed (`codex resume <id>`, `agy --conversation <id>`).
+  that session when one is listed (`cx resume <id>` or `cxw resume <id>`, `agy --conversation <id>`).
 
 ## Dispatch mechanics
 
