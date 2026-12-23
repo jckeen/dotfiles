@@ -6,4 +6,7 @@
 - `claude/scripts/review-bench.ts` gives Claude, Codex and Antigravity the same code
   with known defects and counts what each one finds and what it wrongly reports.
 - Neither runs in CI, because each run is a paid model call. CI tests the scoring
-  with fake agents. No scores have been recorded yet.
+  with fake agents.
+- First comparison, 2026-12-23: Claude, Codex and Antigravity each passed all 15 of
+  their runs, so the five review cases are too easy to rank them. The skill cases
+  have not been run.
