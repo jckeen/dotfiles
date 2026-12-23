@@ -276,7 +276,10 @@
       "command(rm -rf $HOME)",
       "command(rm -rf /*)",
       "command(rm -rf ~/*)",
-      "read_file(~/.gemini/antigravity-cli/settings.json)"
+      "read_file(~/.gemini/antigravity-cli/settings.json)",
+      "read_file(~/.gemini/antigravity-cli/antigravity-oauth-token)",
+      "read_file(~/.gemini/antigravity-cli/antigravity-oauth-token-unified)",
+      "read_file(~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session)"
     ]
   },
   "retired": [

@@ -1021,7 +1021,7 @@ cxw() {
 
 _agy_option_takes_value() {
   case "$1" in
-    -i|--prompt-interactive|-prompt-interactive|-p|--print|-print|--prompt|-prompt|--add-dir|-add-dir|--agent|-agent|--conversation|-conversation|--effort|-effort|--input-format|-input-format|--json-schema|-json-schema|--log-file|-log-file|--mode|-mode|--model|-model|--output-format|-output-format|--print-timeout|-print-timeout|--project|-project|--settings|-settings)
+    -i|--prompt-interactive|-prompt-interactive|-p|--print|-print|--prompt|-prompt|--add-dir|-add-dir|--agent|-agent|--conversation|-conversation|-r|--resume|-resume|--effort|-effort|--input-format|-input-format|--json-schema|-json-schema|--log-file|-log-file|--mode|-mode|--model|-model|--output-format|-output-format|--print-timeout|-print-timeout|--project|-project|--settings|-settings)
       return 0
       ;;
     *) return 1 ;;
@@ -1048,6 +1048,22 @@ _agy_has_remote_control_arg() {
     case "$1" in
       --) return 1 ;;
       --remote-control|--remote-control=*|-remote-control|-remote-control=*) return 0 ;;
+    esac
+    if _agy_option_takes_value "$1" && [ "$#" -ge 2 ]; then
+      shift 2
+      continue
+    fi
+    shift
+  done
+  return 1
+}
+
+# One-shot runs print the reply and exit, so there is no session to connect to.
+_agy_has_print_arg() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --) return 1 ;;
+      -p|-p=*|--print|--print=*|-print|-print=*|--prompt|--prompt=*|-prompt|-prompt=*) return 0 ;;
     esac
     if _agy_option_takes_value "$1" && [ "$#" -ge 2 ]; then
       shift 2
@@ -1092,7 +1108,7 @@ _agy_has_short_c_resume() {
 #        agy <project>               — cd into ~/dev/<project> first
 #        agy --continue|-c           — continue without the sync preflight
 #        agy -c <id>                 — resume conversation <id> (normalized to --conversation <id>)
-#        agy --conversation <id>     — resume by id without the sync preflight
+#        agy --conversation <id>     — resume by id without the sync preflight (also --resume, -r)
 agy() {
   local _agent_preflight_synced="${_agent_preflight_synced:-0}" preflight_rc=0
   if _launcher_reloaded; then agy "$@"; return $?; fi
@@ -1102,14 +1118,14 @@ agy() {
   # them straight to the binary. Checked before project selection, so a
   # ~/dev dir named e.g. "models" cannot shadow a documented subcommand.
   case "${1:-}" in
-    -h|--help|--version|agent|agents|changelog|help|install|mcp|mic-serve|models|plugin|plugins|remote-control|update)
+    -h|--help|--version|acp|agent|agents|agentview|changelog|conversations|help|install|login|logout|mcp|mic-serve|models|plugin|plugins|remote-control|server|update|usage)
       command agy "$@"
       return
       ;;
   esac
   _agent_force_resuming=0
   _agy_has_short_c_resume "$@" && _agent_force_resuming=1
-  _agent_preflight "--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation=" \
+  _agent_preflight "--continue --continue= -continue -continue= -c --conversation --conversation= -conversation -conversation= --resume --resume= -resume -resume= -r -r=" \
     "_check_antigravity_launch_health" "$@" || preflight_rc=$?
   if [ "$preflight_rc" -eq 2 ]; then agy "$@"; return $?; fi
   [ "$preflight_rc" -eq 0 ] || return 1
@@ -1170,7 +1186,7 @@ agy() {
   fi
 
   local -a rc_args=()
-  if ! _agy_has_remote_control_arg "$@"; then
+  if ! _agy_has_remote_control_arg "$@" && ! _agy_has_print_arg "$@"; then
     rc_args=(--remote-control)
   fi
 

@@ -526,7 +526,7 @@ Same pattern for Antigravity (`agy`): the public repo tracks only `antigravity/G
 
 **Never commit these from `~/.gemini/antigravity-cli/`:**
 
-- `antigravity-oauth-token`
+- `antigravity-oauth-token*` (the current files end in `-unified` and `-unified-session`)
 - `conversations/`, `conversation_summaries.db*`, `history.jsonl`
 - `brain/`, `knowledge/`, `implicit/`, `scratch/`, `log/`, `cache/`, `crashes/`
 
