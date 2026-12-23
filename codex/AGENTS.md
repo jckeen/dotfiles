@@ -172,9 +172,11 @@ not set up, `claude/MULTI-AGENT.md` in the dotfiles checkout). The operative rul
   verification task, the outcome must outlive my session: write or append a
   handoff note (same directory, same section format) or comment on the
   relevant issue/PR. A diagnosis that only reached one terminal is lost work.
-- **Session continuity:** when a handoff note carries a Codex session id,
-  resume it (`codex resume <id>` / `--last`) instead of cold-starting; record
-  my own session id in the note's "Session continuity" section when handing off.
+- **Session continuity:** when a handoff note carries a Codex session,
+  resume it with the launcher it names (`cx resume <id>` or `cxw resume <id>`)
+  instead of cold-starting. The two accounts keep separate sessions, so record
+  my own launcher and session id in the note's "Session continuity" section
+  when handing off. Avoid `--last`: it may pick another session.
 
 ## Private Memory
 

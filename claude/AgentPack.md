@@ -1,8 +1,8 @@
 # Agent Pack — Multi-Agent Orchestra
 
-A team of 12 specialized subagents, each running in its own isolated context. Spawn the relevant agents in parallel — they investigate independently and report back without polluting each other's context.
+A team of 8 specialized subagents, each running in its own isolated context. Spawn the relevant agents in parallel — they investigate independently and report back without polluting each other's context.
 
-Most agents carry no `model:` pin and inherit the session model; the orchestrator can still pass a model per run. The exceptions are deliberate, because a subagent that names no model inherits the session's price: the four SME agents are pinned to `opus`, since a wrong answer about current tooling costs more than the tokens; and `security-reviewer`, `schema-reviewer`, and `qa-lead` set `effort: high`, because their value is in the edge cases a lower effort skips (the key overrides the session level, so it raises a medium session and lowers an xhigh or max one; there is no floor key). The SME agents also set `omitClaudeMd: true` (Claude Code v2.1.271+) — they answer from their own body and the delegation prompt, so loading the global and project instruction files would only add cost.
+Most agents carry no `model:` pin and inherit the session model; the orchestrator can still pass a model per run. The exceptions are deliberate: `security-reviewer`, `schema-reviewer`, and `qa-lead` set `effort: high`, because their value is in the edge cases a lower effort skips (the key overrides the session level, so it raises a medium session and lowers an xhigh or max one; there is no floor key).
 
 ## The Team
 
@@ -19,16 +19,7 @@ Most agents carry no `model:` pin and inherit the session model; the orchestrato
 | `test-architect` | Test suite design: tests that assert source text or mock calls instead of behaviour, tests that cannot fail, pure logic covered only through slow integration paths, string-matching gates propped up by tests | After tests are written or changed, before merge; when a suite is slow or brittle |
 | `agent-native-review` | Agent-consumed surfaces: verification affordances, subagent context parity, primitive tool design, instruction drift | After changing skills, hooks, agent definitions, or instruction files |
 
-### Subject-matter experts (read-only)
-
-Delegate a question about Claude Code or Claude-model tooling that is newer than the model's training. Each SME answers from a body distilled from Anthropic's developer blog (claude.dev) and the Claude Code docs, re-checks any version gate, limit, default, or price against the live docs before quoting it, and returns only the answer.
-
-| Agent | Focus | When to use |
-|-------|-------|-------------|
-| `sme-context` | Context engineering for Claude 5 models, prompt caching, tool design, HTML vs Markdown output | Auditing what a CLAUDE.md, skill, subagent, or prompt costs in context; asking whether a change breaks the cache; shaping a tool (skill structure and triggering: `sme-skills`; agent-surface correctness: `agent-native-review`) |
-| `sme-models` | Model choice, effort levels, task cost | Picking a model or effort for a task or subagent; estimating or cutting cost; reviewing model- or effort-sensitive phrasing |
-| `sme-skills` | Skill authoring, triggering, visibility, measurement | Writing or reviewing a SKILL.md; skill vs hook vs subagent vs workflow vs mod |
-| `sme-workflows` | Dynamic workflows, workflow scripts, ultracode | Writing, reviewing, saving, or resuming a workflow script (workflow vs skill or hook: `sme-skills`) |
+For Claude Code questions use the built-in `claude-code-guide` agent; for models and prices, the bundled `claude-api` skill.
 
 ## How to invoke
 
@@ -81,8 +72,7 @@ For risky parallel edits, spawn agents with `isolation: "worktree"` — each get
 
 ## Recommended Workflow
 
-The two phases below cover the code-review lifecycle. The `sme-*` agents are
-invoked ad hoc rather than as part of a phase.
+The two phases below cover the code-review lifecycle.
 
 ### Phase 1 — Architecture and implementation review
 **Agents:** frontend-architect, backend-architect, schema-reviewer, content-reviewer, security-reviewer, agent-native-review (when skills, hooks, agents or instruction files changed)

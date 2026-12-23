@@ -603,6 +603,10 @@ jobs:
         if: ${{ !cancelled() && matrix.shard == 'checkers' }}
         run: claude/scripts/tests/unlanded-work-reminder.test.sh
 
+      - name: handoff reminder (self-test)
+        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
+        run: claude/scripts/tests/handoff-reminder.test.sh
+
       # SessionStart reminder for unread session-retro proposals (#741): the
       # marker rule, and that no proposal text or filename reaches the context.
       - name: retro-proposals reminder (self-test)

@@ -31,7 +31,9 @@ When the user runs /handoff, do the following:
 
 ### Session continuity
 - (optional) Resumable teammate-agent sessions relevant to this work:
-  codex session id (`codex resume <id>`), agy conversation id
+  Codex session, as the exact launcher plus id (`cx resume <id>` or
+  `cxw resume <id>`: the two accounts keep separate sessions; never `--last`,
+  which may pick another session), agy conversation id
   (`agy --conversation <id>`). Omit the section if there are none.
 ```
 

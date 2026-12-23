@@ -1,6 +1,6 @@
 {
   "handoff-context": {
-    "PreInvocation": [
+    "SessionStart": [
       {
         "type": "command",
         "command": "~/.claude/scripts/agy-inject-handoff.sh",

@@ -46,6 +46,8 @@ deny = d['permissions']['deny']
 assert 'read_file(~/.claude/)' in allow and 'write_file(~/dev/)' in allow and 'command(gh pr view)' in allow
 assert 'command(git push)' not in allow and 'command(gh pr merge)' in ask and 'command(git worktree remove)' in ask
 assert 'read_file(~/.config/gh/)' in deny and 'read_file(~/.claude/.credentials.json)' in deny
+for name in ('antigravity-oauth-token', 'antigravity-oauth-token-unified', 'antigravity-oauth-token-unified-session'):
+    assert f'read_file(~/.gemini/antigravity-cli/{name})' in deny, f'read_file(~/.gemini/) would expose {name}'
 assert 'command(git config)' not in ask, 'an ask prefix would shadow the read-only git config --get allow'
 assert not any('regex:' in r for b in d['permissions'].values() for r in b), 'no command regexes: the sandbox is the boundary'
 assert 'command(git push --force)' in deny and 'command(git push -f)' in deny and 'command(git push --force-with-lease)' in ask and 'command(git clone)' in ask
@@ -240,6 +242,28 @@ assert perms['deny'].count('read_file(/custom/home/user/.ssh/)') == 1
 assert not any('~' in r and r.startswith(('read_file(', 'write_file(')) for bucket in perms.values() for r in bucket)
 PY
 then ok "apply repairs legacy unexpanded ~ rules across allow, ask, and deny"; else fail "legacy repair failed"; fi
+
+# A deny added to the baseline later reaches settings an older baseline wrote.
+S_OLD="$ROOT/old_baseline_settings.json"
+python3 "$TOOL" apply --settings "$S_OLD" --rules "$RULES" >/dev/null 2>&1
+python3 - "$S_OLD" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d['permissions']['deny'] = [r for r in d['permissions']['deny'] if 'antigravity-oauth-token' not in r] + ['command(local-deny)']
+json.dump(d, open(p, 'w'))
+PY
+if ! out="$(python3 "$TOOL" check --settings "$S_OLD" --rules "$RULES")" && grep -q '3 baseline rule(s) missing' <<< "$out" \
+  && python3 "$TOOL" apply --settings "$S_OLD" --rules "$RULES" >/dev/null 2>&1 \
+  && python3 - "$S_OLD" <<'PY'
+import json, os, sys
+deny = json.load(open(sys.argv[1]))['permissions']['deny']
+base = os.environ['HOME'] + '/.gemini/antigravity-cli/antigravity-oauth-token'
+for suffix in ('', '-unified', '-unified-session'):
+    assert deny.count(f'read_file({base}{suffix})') == 1, suffix
+assert 'command(local-deny)' in deny
+PY
+then ok "apply adds the sign-in token denies to settings from an older baseline"
+else fail "sign-in token denies did not reach existing settings: $out"; fi
 
 # ── Retired rules (#427) ───────────────────────────────────────────────────
 # A grant withdrawn from the baseline must also leave settings that already

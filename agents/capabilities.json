@@ -437,7 +437,7 @@
         "owner": "public",
         "status": "advisory",
         "provider": "claude/scripts/agy-inject-handoff.sh",
-        "compatibility_floor": "Existing PreInvocation adapter expects workspacePaths/invocationNum input and injectSteps output.",
+        "compatibility_floor": "SessionStart adapter expects workspacePaths/cwd input and injectSteps systemMessage output.",
         "reason": "The existing adapter and event wiring are inventoried without porting them to another runtime or asserting enforcement.",
         "probe": [
           {
@@ -450,7 +450,7 @@
             "path": "antigravity/hooks.json",
             "key": [
               "handoff-context",
-              "PreInvocation"
+              "SessionStart"
             ]
           }
         ],
@@ -465,7 +465,7 @@
             "path": ".gemini/config/hooks.json",
             "key": [
               "handoff-context",
-              "PreInvocation"
+              "SessionStart"
             ]
           }
         ]
