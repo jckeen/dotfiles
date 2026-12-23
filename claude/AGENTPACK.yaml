@@ -208,42 +208,6 @@
       "permissions": []
     },
     {
-      "id": "subagent:sme-context",
-      "type": "subagent",
-      "name": "sme-context",
-      "description": "Knowledge postdates model training; consult before answering from memory. Expert on fit and cost of what loads into Claude 5 context, prompt-cache behavior, tool shape, and HTML vs Markdown output. Skill structure and triggering are sme-skills; whether an agent surface is correct is agent-native-review.",
-      "path": "agents/sme-context.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:sme-models",
-      "type": "subagent",
-      "name": "sme-models",
-      "description": "Knowledge postdates model training; consult before answering from memory. Expert on Claude 5 model choice, effort levels and task cost (Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 4.5). Use when picking a model or effort for a task or subagent, estimating or cutting cost, or reviewing model- or effort-sensitive phrasing.",
-      "path": "agents/sme-models.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:sme-skills",
-      "type": "subagent",
-      "name": "sme-skills",
-      "description": "Knowledge postdates model training; consult before answering from memory. Expert on Claude Code skills (authoring, folder structure, triggering, visibility). Use when writing or reviewing a SKILL.md, checking why a skill does not trigger, or choosing skill vs hook vs subagent vs workflow vs mod vs instruction line.",
-      "path": "agents/sme-skills.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
-      "id": "subagent:sme-workflows",
-      "type": "subagent",
-      "name": "sme-workflows",
-      "description": "Knowledge postdates model training; consult before answering from memory. Expert on Claude Code dynamic workflows (Workflow tool, scripts, saved workflows, ultracode). Use when writing or reviewing a workflow script or orchestration pattern, or saving, resuming or sharing one. Workflow vs skill or hook is sme-skills.",
-      "path": "agents/sme-workflows.md",
-      "risk_level": "medium",
-      "permissions": []
-    },
-    {
       "id": "subagent:test-architect",
       "type": "subagent",
       "name": "test-architect",
