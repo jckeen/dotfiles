@@ -65,7 +65,9 @@ interchangeable across tools:
 - ...
 
 ### Session continuity
-- (optional) Resumable agent sessions: my Codex session id (`codex resume <id>`),
+- (optional) Resumable agent sessions: my Codex session, as the exact launcher
+  plus id (`cx resume <id>` or `cxw resume <id>`: the two accounts keep separate
+  sessions; never `--last`, which may pick another session),
   or an agy conversation id (`agy --conversation <id>`). Omit if none.
 ```
 
