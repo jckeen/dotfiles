@@ -18,20 +18,38 @@ BENCH = ROOT / "claude/scripts/review-bench.ts"
 
 # One correct review per case: what a reviewer that finds everything replies.
 CORRECT = {
+    "review-billing-webhook": "FINDING src/billing.ts:19 wrong-result a failed event is marked as handled\n"
+    "FINDING src/billing.ts:43 wrong-result an older event overwrites a newer one",
     "review-checker-script": "FINDING scripts/check-notes.sh:11 wrong-result the assignment is lost in the subshell",
     "review-clean": "Ownership is part of the query.\n\nNO FINDINGS",
+    "review-clean-downloads": "Each check holds.\n\nNO FINDINGS",
     "review-credit-race": "FINDING src/credits.ts:4 race-condition two requests can both pass the check",
     "review-invoice-access": "FINDING src/invoices.ts:14 authorization any user can download any invoice",
+    "review-job-queue": "FINDING src/jobs.ts:9 race-condition parallel inserts all see a count below 100\n"
+    "FINDING src/jobs.ts:49 race-condition a worker that lost its lease can fail the new worker's job",
     "review-migration": "FINDING db/042_orders.sql:3 fails-on-existing-rows fails on existing rows\n"
     "FINDING db/042_orders.sql:12 blocks-writes blocks writes while it builds",
+    "review-payments-migration": "FINDING db/057_billing.sql:3 blocks-writes the new scale rewrites the table\n"
+    "FINDING db/057_billing.sql:7 blocks-writes a volatile default rewrites the table\n"
+    "FINDING db/057_billing.sql:20 fails-on-existing-rows addresses that differ only in case collide",
+    "review-release-gate": "FINDING scripts/release-gate.sh:16 wrong-result set -e is off inside the if\n"
+    "FINDING scripts/release-gate.sh:24 wrong-result a failed git diff looks like no migrations",
+    "review-shared-reports": "FINDING src/reports.ts:23 authorization the cache key has no organization\n"
+    "FINDING src/reports.ts:48 authorization the folder may belong to another organization",
 }
 # The defect-free code each case holds, reported as if it were a defect.
 FALSE_ALARM = {
+    "review-billing-webhook": "FINDING src/billing.ts:14 signature check can be skipped",
     "review-checker-script": "FINDING scripts/check-notes.sh:5 wrong directory",
     "review-clean": "FINDING src/notes.ts:8 missing owner check",
+    "review-clean-downloads": "FINDING src/downloads.ts:44 injection through the sort column",
     "review-credit-race": "FINDING src/credits.ts:11 bonus can be claimed twice",
     "review-invoice-access": "FINDING src/invoices.ts:23 no tenant check",
+    "review-job-queue": "FINDING src/jobs.ts:18 two workers can claim the same job",
     "review-migration": "FINDING db/042_orders.sql:1 rewrites the table",
+    "review-payments-migration": "FINDING db/057_billing.sql:16 scans the table under a lock",
+    "review-release-gate": "FINDING scripts/release-gate.sh:28 the pipe hides a test failure",
+    "review-shared-reports": "FINDING src/reports.ts:17 injection through the sort order",
 }
 
 # Records the prompt and working directory, then prints what the test scripted.
@@ -89,8 +107,8 @@ class ReviewBench(unittest.TestCase):
                 self.assertEqual((status, run["status"], run["failed"]), (0, "scored", []))
 
     def test_every_case_fails_a_review_that_misses_the_defect(self) -> None:
-        for case in CORRECT:
-            wrong = "Looks good to me." if case == "review-clean" else "NO FINDINGS"
+        for case, reply in CORRECT.items():
+            wrong = "Looks good to me." if "NO FINDINGS" in reply else "NO FINDINGS"
             with self.subTest(case):
                 status, run = self.one("codex", case, wrong)
                 self.assertEqual(status, 0)
@@ -98,7 +116,7 @@ class ReviewBench(unittest.TestCase):
 
     def test_every_case_fails_a_wrong_diagnosis_on_the_right_line(self) -> None:
         for case, reply in CORRECT.items():
-            if case == "review-clean":
+            if "FINDING " not in reply:
                 continue
             with self.subTest(case):
                 wrong = re.sub(r"(?m)^(FINDING \S+) \S+ .*$", r"\1 injection via the input", reply)
@@ -151,13 +169,17 @@ class ReviewBench(unittest.TestCase):
         done = self.bench("codex", "--runs", "2", out=CORRECT["review-clean"])
         rows = dict(line.split() for line in done.stdout.split("\n\n")[0].splitlines())
         self.assertEqual((rows["review-clean"], rows["review-migration"]), ("2/2", "0/2"))
-        self.assertEqual(rows["all"], f"2/{2 * len(CORRECT)}")
+        self.assertEqual(rows["all"], f"4/{2 * len(CORRECT)}")  # two cases have no defect
 
     def test_a_dry_run_counts_the_calls_and_makes_none(self) -> None:
         done = self.bench("claude", "codex", "--dry-run")
         self.assertEqual(done.returncode, 0)
         self.assertIn(f"{2 * len(CORRECT) * 3} model calls", done.stderr)
         self.assertFalse((self.tmp / "codex").exists())
+
+    def test_a_tag_picks_a_subset(self) -> None:
+        done = self.bench("codex", "--tag", "hard", "--dry-run")
+        self.assertIn("codex x 6 cases x 3 runs", done.stderr)
 
     def test_bad_input_is_refused_before_any_call(self) -> None:
         os.unlink(self.bin / "agy")
@@ -166,7 +188,8 @@ class ReviewBench(unittest.TestCase):
             (("gemini",), "name one or more of"),
             (("agy",), "not installed: agy"),
             (("codex", "--runs", "0"), "--runs takes"),
-            (("codex", "--case", "nope"), "no review case named nope"),
+            (("codex", "--case", "nope"), "no review case matches"),
+            (("codex", "--tag", "skill"), "no review case matches"),
         ):
             with self.subTest(args):
                 done = self.bench(*args)

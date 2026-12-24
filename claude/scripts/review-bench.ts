@@ -8,8 +8,8 @@
 // agent runs in an empty directory with its own global instructions loaded, so
 // the score is for the agent as you use it.
 //
-// Usage:  review-bench.ts AGENT... [--runs N] [--case NAME] [--json] [--dry-run]
-//         AGENT is claude, codex or agy.
+// Usage:  review-bench.ts AGENT... [--runs N] [--tag TAG] [--case NAME] [--json] [--dry-run]
+//         AGENT is claude, codex or agy. --tag hard runs only the harder cases.
 // Every run is a real model call on your account: agents x cases x runs.
 // EXIT: 0 measured (whatever the scores), 1 bad usage or a bad case file,
 //       2 at least one run gave no answer (reported as an error, never scored).
@@ -67,13 +67,14 @@ function readCheck(path: string, name: string): Check | null {
   return { name, pattern: new RegExp(pattern, flags), wanted: match === "contains" };
 }
 
-function loadCases(root: string): Case[] {
+function loadCases(root: string, tag?: string): Case[] {
   const cases: Case[] = [];
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === "results") continue;
     const dir = join(root, entry.name);
     const { meta, body } = readFrontmatter(join(dir, "prompt.md"));
     if (!Array.isArray(meta.tags) || !meta.tags.includes("review")) continue;
+    if (tag !== undefined && !meta.tags.includes(tag)) continue;
     const checks = readdirSync(join(dir, "graders"))
       .filter((file) => file.endsWith(".md"))
       .sort()
@@ -159,6 +160,7 @@ async function main(): Promise<number> {
     allowPositionals: true,
     options: {
       runs: { type: "string", default: "3" },
+      tag: { type: "string" },
       case: { type: "string" },
       json: { type: "boolean", default: false },
       "dry-run": { type: "boolean", default: false },
@@ -170,10 +172,10 @@ async function main(): Promise<number> {
     throw new InputError(`name one or more of: ${Object.keys(COMMANDS).join(", ")}`);
   }
   if (!/^[1-9]\d?$/.test(values.runs)) throw new InputError("--runs takes a number from 1 to 99");
-  const cases = loadCases(resolve(import.meta.dir, "../../evals")).filter(
+  const cases = loadCases(resolve(import.meta.dir, "../../evals"), values.tag).filter(
     (item) => values.case === undefined || item.name === values.case,
   );
-  if (cases.length === 0) throw new InputError(`no review case named ${values.case}`);
+  if (cases.length === 0) throw new InputError("no review case matches --tag and --case");
   const missing = agents.filter((agent) => Bun.which(agent) === null);
   if (missing.length > 0) throw new InputError(`not installed: ${missing.join(", ")}`);
 
