@@ -577,6 +577,7 @@ model call on your account, and nothing here runs in CI.
   ```bash
   claude/scripts/review-bench.ts claude codex agy --dry-run  # count the calls
   claude/scripts/review-bench.ts claude codex agy
+  claude/scripts/review-bench.ts claude codex agy --tag hard  # only the harder cases
   ```
 
 A case is a directory with a `prompt.md` and one file per check in `graders/`, in
