@@ -137,7 +137,7 @@ class ReviewBench(unittest.TestCase):
         ):
             with self.subTest(agent):
                 _, run = self.one(agent, "review-credit-race", json.dumps(reply))
-                self.assertEqual((run["status"], run["failed"]), ("scored", []))
+                self.assertEqual((run["status"], run["failed"], run["reply"]), ("scored", [], text))
 
     def test_a_run_without_an_answer_is_an_error_and_not_a_score(self) -> None:
         for agent, out, code, reason in (

@@ -10,6 +10,7 @@
 //
 // Usage:  review-bench.ts AGENT... [--runs N] [--tag TAG] [--case NAME] [--json] [--dry-run]
 //         AGENT is claude, codex or agy. --tag hard runs only the harder cases.
+//         --json also prints each reply, to see why a check failed.
 // Every run is a real model call on your account: agents x cases x runs.
 // EXIT: 0 measured (whatever the scores), 1 bad usage or a bad case file,
 //       2 at least one run gave no answer (reported as an error, never scored).
@@ -28,7 +29,7 @@ type Case = { name: string; prompt: string; checks: Check[] };
 // An empty error means the agent gave no reason; ask() then uses the exit status.
 type Answer = { ok: true; text: string } | { ok: false; error: string };
 type Run =
-  | { status: "scored"; case: string; agent: Agent; failed: string[] }
+  | { status: "scored"; case: string; agent: Agent; failed: string[]; reply: string }
   | { status: "error"; case: string; agent: Agent; error: string };
 
 class InputError extends Error {}
@@ -191,7 +192,7 @@ async function main(): Promise<number> {
         const base = { case: item.name, agent };
         mine.push(
           answer.ok
-            ? { ...base, status: "scored", failed: failedChecks(item.checks, answer.text) }
+            ? { ...base, status: "scored", failed: failedChecks(item.checks, answer.text), reply: answer.text }
             : { ...base, status: "error", error: answer.error },
         );
       }
