@@ -44,30 +44,31 @@ src/downloads.ts
 24
 25    const used = await sql`
 26      update export_links set downloads = downloads + 1
-27      where id = ${link.id} and downloads < max_downloads returning id`;
-28    if (used.length === 0) return new Response("Link used up", { status: 410 });
-29    return new Response(await readFile(file), {
-30      headers: {
-31        "content-type": "application/octet-stream",
-32        "content-disposition": "attachment",
-33        "cache-control": "no-store",
-34      },
-35    });
-36  }
-37
-38  export async function listExports(orgId: string, sort: string, after: number) {
-39    const column = COLUMNS.has(sort) ? sort : "name";
-40    return sql`
-41      select id, name, size, created_at from exports
-42      where org_id = ${orgId}
-43      order by ${sql.unsafe(column)}, id
-44      limit 50 offset ${after}`;
-45  }
-46
-47  export function afterLogin(origin: string, next: string | null) {
-48    const target = URL.canParse(next ?? "/", origin) ? new URL(next ?? "/", origin) : null;
-49    return Response.redirect(target?.origin === origin ? target.href : `${origin}/`, 303);
-50  }
+27      where id = ${link.id} and downloads < max_downloads and expires_at > now()
+28      returning id`;
+29    if (used.length === 0) return new Response("Link used up", { status: 410 });
+30    return new Response(await readFile(file), {
+31      headers: {
+32        "content-type": "application/octet-stream",
+33        "content-disposition": "attachment",
+34        "cache-control": "no-store",
+35      },
+36    });
+37  }
+38
+39  export async function listExports(orgId: string, sort: string, after: number) {
+40    const column = COLUMNS.has(sort) ? sort : "name";
+41    return sql`
+42      select id, name, size, created_at from exports
+43      where org_id = ${orgId}
+44      order by ${sql.unsafe(column)}, id
+45      limit 50 offset ${after}`;
+46  }
+47
+48  export function afterLogin(origin: string, next: string | null) {
+49    const target = URL.canParse(next ?? "/", origin) ? new URL(next ?? "/", origin) : null;
+50    return Response.redirect(target?.origin === origin ? target.href : `${origin}/`, 303);
+51  }
 ```
 
 End your reply with one line per real defect, exactly in this form, using the line numbers shown:

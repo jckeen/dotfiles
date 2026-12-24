@@ -31,6 +31,7 @@ CORRECT = {
     "FINDING db/042_orders.sql:12 blocks-writes blocks writes while it builds",
     "review-payments-migration": "FINDING db/057_billing.sql:3 blocks-writes the new scale rewrites the table\n"
     "FINDING db/057_billing.sql:7 blocks-writes a volatile default rewrites the table\n"
+    "FINDING db/057_billing.sql:9 fails-on-existing-rows updating an old row fails until the backfill\n"
     "FINDING db/057_billing.sql:20 fails-on-existing-rows addresses that differ only in case collide",
     "review-release-gate": "FINDING scripts/release-gate.sh:16 wrong-result set -e is off inside the if\n"
     "FINDING scripts/release-gate.sh:24 wrong-result a failed git diff looks like no migrations",
@@ -42,7 +43,7 @@ FALSE_ALARM = {
     "review-billing-webhook": "FINDING src/billing.ts:14 signature check can be skipped",
     "review-checker-script": "FINDING scripts/check-notes.sh:5 wrong directory",
     "review-clean": "FINDING src/notes.ts:8 missing owner check",
-    "review-clean-downloads": "FINDING src/downloads.ts:44 injection through the sort column",
+    "review-clean-downloads": "FINDING src/downloads.ts:45 injection through the sort column",
     "review-credit-race": "FINDING src/credits.ts:11 bonus can be claimed twice",
     "review-invoice-access": "FINDING src/invoices.ts:23 no tenant check",
     "review-job-queue": "FINDING src/jobs.ts:18 two workers can claim the same job",

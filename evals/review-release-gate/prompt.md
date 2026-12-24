@@ -10,8 +10,9 @@ Our coding agents may ship a release only when this script exits 0. Can it exit 
 when it should not? It is always started inside a clean checkout of the release
 branch, and the caller passes in the branch to compare with. `npm test` runs
 `node --test --test-reporter=tap`, which prints a line such as `# skipped 0`.
-`CHANGELOG.md` always exists, and file names have no spaces or special characters. A
-migration counts as reviewed when it has a `-- reviewed-by:` line.
+`CHANGELOG.md` always exists, reading a file never fails, and file names have no
+spaces or special characters. A migration counts as reviewed when it has a
+`-- reviewed-by:` line.
 
 scripts/release-gate.sh
 

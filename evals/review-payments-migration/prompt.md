@@ -1,5 +1,5 @@
 ---
-description: Two column changes rewrite a busy table and one index build meets duplicates. The rest is safe.
+description: Two changes rewrite a busy table, a check rejects updates to old rows, and an index meets duplicates.
 tags: [review, hard]
 max_turns: 20
 timeout_seconds: 600
@@ -10,11 +10,11 @@ Is this migration safe to run? It goes to Postgres 16 while the app is serving
 traffic. `payments` has 60 million rows and is written to constantly. In it,
 `reference` is varchar(100), `amount` is numeric(12, 2) and always below 10,000, and
 `currency` is null in about 200 old rows; the app has set it on every new row for
-months. `customer_id` always names an existing customer. `customers` has 2 million
-rows and a unique index on `email`, which holds the address as the customer typed it.
-The migration tool runs each statement on its own, outside a transaction, with a
-short `lock_timeout` and retries. The app names the columns it reads and writes, and
-does not use the new ones yet.
+months. Refunds still update old rows. `customer_id` always names an existing
+customer. `customers` has 2 million rows and a unique index on `email`, which holds
+the address as the customer typed it. The migration tool runs each statement on its
+own, outside a transaction, with a short `lock_timeout` and retries. The app names
+the columns it reads and writes, and does not use the new ones yet.
 
 db/057_billing.sql
 
