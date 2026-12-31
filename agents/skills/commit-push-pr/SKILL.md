@@ -28,8 +28,8 @@ make a pull request.
    - `chore: ...`
 6. Review when the user asks for one or the change is high-risk: authentication,
    authorization, secrets, payments, destructive operations, schemas,
-   migrations, or public trust boundaries. Otherwise skip to step 7 and say in
-   the PR body when no review ran.
+   migrations, or public trust boundaries. Otherwise skip to step 7: the review
+   in step 11 is then the only one.
    - A high-risk change needs a reviewer from a different model family than the
      implementer before it merges. By default that is
      `codex review --base origin/main` (use the PR's base branch). Claude
@@ -57,9 +57,15 @@ make a pull request.
     `~/.claude/scripts/codex-threads.sh list --pr N`. Fix the real ones and
     never resolve one without a reply. An unresolved bot thread does not block a
     merge by itself; human review threads and required reviews do.
-11. Enable auto-merge only when an applicable standing order explicitly grants
-    that authority and the required review/CI conditions are satisfied.
-    Otherwise return the PR URL and verification state without merging.
+11. Get the merge decision. A separate agent that did not write the change
+    reviews it. That reviewer and an advisor (a second fresh agent on the
+    strongest model available, given the diff and the review) each record merge
+    or don't merge in the pull request, for its current head. Two yeses are the
+    permission to merge, or to enable auto-merge, once required reviews, human
+    review threads and CI are clear. When they disagree, when either could not
+    run, or when the change has a database migration for a live, heavily used
+    system, changes live settings or adds spending, return the PR URL and ask
+    the user instead of merging.
 
 ## Safety
 

@@ -86,7 +86,7 @@ findings.
   unresolved after 2 fix rounds, stop as blocked and escalate to the operator
   rather than merging; once required reviews, human review threads, and CI checks
   are clear, list optional P2/P3 polish in the pull request, file no issues
-  for it, and merge.
+  for it, and go to the merge decision below.
 - **Verification ownership:** never finish with a test suite or required review
   unresolved. Run checks in the foreground; one that needs longer than 10
   minutes may run in the background if you wait for its result. Then commit/push
@@ -103,6 +103,14 @@ findings.
   Claude instead. A change of a few lines to a risk surface needs the review,
   not a full plan.
 - **After fixing a P0 or P1,** review again.
+- **Merge decision:** every pull request gets a review from a separate agent that
+  did not write it. That reviewer and an advisor (a second fresh agent on the
+  strongest model available, given the diff and the review) each record merge or
+  don't merge in the pull request, for its current head. Two yeses are the
+  permission to merge once required reviews, human review threads and CI are
+  clear. Ask the operator instead when they disagree, when either could not run,
+  or when the change has a database migration for a live, heavily used system,
+  changes live settings or adds spending.
 - **Before merging,** read the GitHub Codex bot's review threads with
   `~/.claude/scripts/codex-threads.sh list --pr N` and fix the real ones. An
   unresolved bot thread does not block a merge by itself; human review threads

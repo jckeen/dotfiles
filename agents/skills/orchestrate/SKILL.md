@@ -173,7 +173,7 @@ review does not establish browser or runtime behavior.
    and escalate to the operator rather than spinning an unbounded loop; once
    all required reviews, human review threads, and CI checks are clear, list
    optional non-blocking P2/P3 polish in the pull request, file no issues for
-   it, and merge. A reviewer's exit code
+   it, and get the merge decision in `commit-push-pr`. A reviewer's exit code
    is not a verdict; read its findings.
 6. Publish, comment, merge, or perform another outward-facing action only when
    the user's request or an applicable standing authorization covers it.
