@@ -1,6 +1,6 @@
 ---
 name: orchestrate
-description: The one command for building a change end to end — understand, plan, branch, build, test, review once, changelog, PR, handoff — sized to the task. Use when the user says 'orchestrate', 'go all-in', 'max effort', 'fix issue N', 'build this end to end', 'plan this out first', 'start a new project' or 'scaffold a repo', or wants work carried from request to open pull request. Not for questions, one-line edits, or reviewing or shipping work that is already finished.
+description: Load before writing any plan for a feature, fix or new project, even if the user wants only the plan, says not to build yet, or there is no repo to look at, and before carrying a change from request to open pull request. Gives the steps, sized to the task — understand, plan with pass-or-fail criteria, branch, build, test, review once, changelog, PR, handoff. Also use when the user says 'orchestrate', 'go all-in', 'max effort', 'fix issue N', 'build this end to end', 'plan this out first', 'start a new project' or 'scaffold a repo'. Not for questions, one-line edits, or reviewing or shipping work that is already finished.
 argument-hint: >-
   [plan] [time budget e.g. 10m] [task or issue number]
 ---
