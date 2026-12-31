@@ -99,7 +99,15 @@ a rule and by review where it has none.
   never replaces a required or requested review.
 - After each fix, re-run affected checks and required reviews. P0/P1 blockers or
   a missing required review after 2 fix rounds: stop as blocked for the operator.
-  Merge once required reviews, human review threads and CI are clear.
+  Merge once the merge decision below is yes and required reviews, human review
+  threads and CI are clear.
+- **Merge decision:** every pull request gets a review from a separate agent that
+  did not write it. That reviewer and an advisor (a second fresh agent on the
+  strongest model available, given the diff and the review) each record merge or
+  don't merge in the pull request, for its current head. Two yeses are the
+  permission to merge. Ask the operator instead when they disagree, when either
+  could not run, or when the change has a database migration, changes live
+  settings or adds spending.
 - Do not finish with a check or gate unresolved. Run what fits in 10 minutes in
   the foreground; start longer ones in the background and wait for the result.
   Then land the work or write a blocker handoff.

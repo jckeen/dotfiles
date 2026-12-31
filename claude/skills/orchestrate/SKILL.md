@@ -152,8 +152,14 @@ A push needs only the secret scan, not a review.
   where that script is not installed. Fix the real ones, and never resolve one
   without a reply. An unresolved bot thread does not block a merge by itself;
   human review threads and required reviews do.
-- Merge or enable auto-merge only with
-  the user's permission or a standing order. Never force-push, bypass hooks or
+- Before merging any pull request, docs-only ones included, get the merge
+  decision: a separate agent that did not write the change reviews it, then that
+  reviewer and an advisor (a second fresh agent on the strongest model available,
+  given the diff and the review) each record merge or don't merge in the pull
+  request, for its current head. Two yeses are the permission to merge. Ask the
+  user instead when they disagree, when either could not run, or when the change
+  has a database migration, changes live settings or adds spending.
+- Never force-push, bypass hooks or
   push to the default branch.
 
 ## 8. Hand off

@@ -107,7 +107,16 @@ Claude Code carries the same ownership and verification rules in its fragment.
   required reviews remain unresolved after 2 fix rounds, stop as blocked and
   escalate to the operator rather than merging; once all required reviews,
   human review threads, and CI checks are clear, list optional non-blocking P2/P3
-  findings in the pull request, file no issues for them, and merge.
+  findings in the pull request, file no issues for them, and go to the merge
+  decision below.
+- **Merge decision:** every pull request gets a review from a separate agent that
+  did not write it. That reviewer and an advisor (a second fresh agent on the
+  strongest model available, given the diff and the review) each record merge or
+  don't merge in the pull request, for its current head. Two yeses are the
+  permission to merge once required reviews, human review threads and CI are
+  clear. Ask the operator instead when they disagree, when either could not run,
+  or when the change has a database migration, changes live settings or adds
+  spending.
 - **Codex bot threads:** before merging, read them with
   `~/.claude/scripts/codex-threads.sh list --pr N` and fix the real ones. An
   unresolved bot thread does not block a merge by itself; human review threads

@@ -87,7 +87,9 @@ Claude Code. A one-line fix needs none of this: just ask for it.
 > `codex review --base origin/main`. Its exit code is not a verdict, so read the
 > findings. Claude reviews work that Codex built. Review again after fixing a P0
 > or P1. `git push` does not require a review: the pre-push hook runs only the
-> secret scan, and merging depends on **CI green**. Before merging, read the
+> secret scan. Merging depends on **CI green** and on two recorded yeses, from a
+> separate reviewing agent and an advisor; the operator decides when they
+> disagree, and on migrations, live settings and new spending. Before merging, read the
 > Codex bot's threads with `codex-threads.sh list --pr N` and fix the real ones.
 > An unresolved bot thread does not block a merge by itself.
 
