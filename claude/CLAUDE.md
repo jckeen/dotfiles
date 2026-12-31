@@ -106,8 +106,8 @@ a rule and by review where it has none.
   strongest model available, given the diff and the review) each record merge or
   don't merge in the pull request, for its current head. Two yeses are the
   permission to merge. Ask the operator instead when they disagree, when either
-  could not run, or when the change has a database migration, changes live
-  settings or adds spending.
+  could not run, or when the change has a database migration for a live, heavily
+  used system, changes live settings or adds spending.
 - Do not finish with a check or gate unresolved. Run what fits in 10 minutes in
   the foreground; start longer ones in the background and wait for the result.
   Then land the work or write a blocker handoff.
