@@ -100,8 +100,8 @@ not set up, `claude/MULTI-AGENT.md` in the dotfiles checkout). The operative rul
   don't merge in the pull request, for its current head. Two yeses are the
   permission to merge once required reviews, human review threads and CI are
   clear. Ask the operator instead when they disagree, when either could not run,
-  or when the change has a database migration, changes live settings or adds
-  spending.
+  or when the change has a database migration for a live, heavily used system,
+  changes live settings or adds spending.
 - **Codex bot threads:** before merging, read them with
   `~/.claude/scripts/codex-threads.sh list --pr N` and fix the real ones. An
   unresolved bot thread does not block a merge by itself; human review threads

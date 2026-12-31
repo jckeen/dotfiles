@@ -158,7 +158,8 @@ A push needs only the secret scan, not a review.
   given the diff and the review) each record merge or don't merge in the pull
   request, for its current head. Two yeses are the permission to merge. Ask the
   user instead when they disagree, when either could not run, or when the change
-  has a database migration, changes live settings or adds spending.
+  has a database migration for a live, heavily used system, changes live
+  settings or adds spending.
 - Never force-push, bypass hooks or
   push to the default branch.
 
