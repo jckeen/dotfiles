@@ -349,9 +349,9 @@ jobs:
   # The bundled behavioral suites and policy checks, sharded (#472). Run
   # serially this was ~12.6 min of steps and a p90 job duration of 10.6 min.
   # Four shards, grouped so slow suites land in different ones, put the wall time
-  # at the slowest shard. `receipts` and `gates` are light since the local review
-  # gates were removed (2026-12-22); their names stay so no status context
-  # changes.
+  # at the slowest shard. The names are historical (the local review gates are
+  # gone); they stay so no status context changes, and say nothing about which
+  # suites belong where.
   #
   # Every suite step carries `if: ${{ !cancelled() && matrix.shard == '<name>' }}`.
   # The shard name decides where the step runs; `!cancelled()` keeps the
@@ -422,7 +422,7 @@ jobs:
       # a throwaway HOME with a crafted ~/.bashrc, and a from-scratch child
       # environment. Never launches the real CLI or needs auth.
       - name: claude-operator runner (mock suite)
-        if: ${{ !cancelled() && matrix.shard == 'runtime' }}
+        if: ${{ !cancelled() && matrix.shard == 'gates' }}
         run: python3 claude/scripts/tests/claude-operator-runner.test.py
       # SessionStart reminder: deadline-first ordering, past-due flags, and the
       # verified/added freshness rule are pinned against crafted queues.
@@ -436,7 +436,7 @@ jobs:
         if: ${{ !cancelled() && matrix.shard == 'runtime' }}
         run: claude/scripts/tests/git-hygiene-prune.test.sh
       - name: launcher and shell compatibility regressions
-        if: ${{ !cancelled() && matrix.shard == 'runtime' }}
+        if: ${{ !cancelled() && matrix.shard == 'receipts' }}
         run: python3 claude/scripts/tests/launcher-regressions.test.py
       - name: shared agent launcher preflight
         if: ${{ !cancelled() && matrix.shard == 'runtime' }}
@@ -535,7 +535,7 @@ jobs:
       # runs the installer against a throwaway HOME and asserts a
       # byte-identical before/after snapshot.
       - name: setup-dry-run (no-writes contract)
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
+        if: ${{ !cancelled() && matrix.shard == 'receipts' }}
         run: claude/scripts/tests/setup-dry-run.test.sh
 
       # The same contract, fuzzed: seeded pseudo-random $HOME layouts, each
@@ -596,7 +596,7 @@ jobs:
         run: bash claude/scripts/tests/claude-profile.test.sh
 
       - name: operator-queue reminder (self-test)
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
+        if: ${{ !cancelled() && matrix.shard == 'receipts' }}
         run: claude/scripts/tests/operator-queue-reminder.test.sh
 
       - name: unlanded-work reminder (self-test)
@@ -610,7 +610,7 @@ jobs:
       # Drift is measured against user-scope installs only: a `--scope project`
       # plugin is the target project's, not the manifest's.
       - name: plugin drift check (self-test)
-        if: ${{ !cancelled() && matrix.shard == 'checkers' }}
+        if: ${{ !cancelled() && matrix.shard == 'receipts' }}
         run: claude/scripts/tests/plugin-drift.test.sh
 
       # The pinned image bundles shellcheck and pyflakes, so every `run:`
